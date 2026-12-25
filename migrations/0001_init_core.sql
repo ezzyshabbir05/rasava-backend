@@ -177,13 +177,15 @@ CREATE TABLE license_transactions (
   outlet_id          UUID NOT NULL REFERENCES outlets(id) ON DELETE CASCADE,
   outlet_license_id  UUID NOT NULL REFERENCES outlet_licenses(id),
   plan_id            UUID REFERENCES license_plans(id),
-  action             TEXT NOT NULL,               -- ACTIVATE | RENEW | EXTEND_DAYS | SUSPEND | REACTIVATE
+  action             TEXT NOT NULL,               -- ACTIVATE | RENEW | EXTEND_DAYS | SUSPEND | REACTIVATE | VOID
   paid_months        SMALLINT NOT NULL DEFAULT 0,
   bonus_months       SMALLINT NOT NULL DEFAULT 0,
   extra_days         INTEGER NOT NULL DEFAULT 0,
   base_amount_minor  BIGINT NOT NULL DEFAULT 0,
+  discount_minor     BIGINT NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
   gst_amount_minor   BIGINT NOT NULL DEFAULT 0,   -- Always 0 while not GST-registered
   total_amount_minor BIGINT NOT NULL DEFAULT 0,
+  is_comp            BOOLEAN NOT NULL DEFAULT FALSE,
   payment_mode       TEXT,                        -- UPI | NEFT | IMPS | CARD | CASH | RAZORPAY | ADMIN_COMP
   payment_reference  TEXT,
   receipt_number     TEXT UNIQUE,                 -- RCP-2627-000001
@@ -191,9 +193,44 @@ CREATE TABLE license_transactions (
   new_valid_until    TIMESTAMPTZ,
   notes              TEXT,
   performed_by       UUID REFERENCES users(id),
+  is_voided          BOOLEAN NOT NULL DEFAULT FALSE,
+  voided_at          TIMESTAMPTZ,
+  voided_by          UUID REFERENCES users(id),
+  void_reason        TEXT,
+  voids_tx_id        UUID REFERENCES license_transactions(id),
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_license_tx_outlet ON license_transactions(outlet_id, created_at DESC);
+CREATE UNIQUE INDEX idx_license_tx_unique_payment_ref
+  ON license_transactions (upper(payment_reference))
+  WHERE payment_reference IS NOT NULL
+    AND payment_reference <> ''
+    AND is_voided = FALSE
+    AND action IN ('ACTIVATE', 'RENEW');
+
+-- 6b. Owner -> Admin Payment / Renewal Requests Queue
+CREATE TABLE license_payment_requests (
+  id                UUID PRIMARY KEY,
+  tenant_id         UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id         UUID NOT NULL REFERENCES outlets(id) ON DELETE CASCADE,
+  plan_id           UUID NOT NULL REFERENCES license_plans(id),
+  requested_by      UUID NOT NULL REFERENCES users(id),
+  payment_mode      TEXT NOT NULL,                -- UPI | NEFT | IMPS | CARD | CASH
+  payment_reference TEXT NOT NULL,
+  amount_minor      BIGINT NOT NULL CHECK (amount_minor >= 0),
+  notes             TEXT,
+  status            TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+  reviewed_by       UUID REFERENCES users(id),
+  reviewed_at       TIMESTAMPTZ,
+  rejection_reason  TEXT,
+  license_tx_id     UUID REFERENCES license_transactions(id),
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_payment_req_status ON license_payment_requests(status, created_at DESC);
+CREATE INDEX idx_payment_req_outlet ON license_payment_requests(outlet_id, created_at DESC);
+CREATE TRIGGER trg_license_payment_requests_updated_at
+  BEFORE UPDATE ON license_payment_requests FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- 7. Registered Devices / Terminals (strictly 1 active MASTER_PC per outlet)
 CREATE TABLE devices (
@@ -327,6 +364,7 @@ CREATE INDEX idx_idempotency_expires ON idempotency_keys(expires_at);
 ALTER TABLE outlets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE outlet_licenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE license_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_payment_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
 
@@ -343,6 +381,12 @@ CREATE POLICY outlet_licenses_isolation ON outlet_licenses
   );
 
 CREATE POLICY license_transactions_isolation ON license_transactions
+  USING (
+    current_setting('app.is_super_admin', true) = 'true'
+    OR tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
+  );
+
+CREATE POLICY license_payment_requests_isolation ON license_payment_requests
   USING (
     current_setting('app.is_super_admin', true) = 'true'
     OR tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid

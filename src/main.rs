@@ -116,6 +116,11 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets/{id}", patch(routes::outlets::update_outlet))
         .route("/outlets/{id}/license", get(routes::outlets::get_outlet_license))
         .route(
+            "/outlets/{id}/payment-requests",
+            get(routes::outlets::list_payment_requests).post(routes::outlets::create_payment_request),
+        )
+        .route("/receipts/{id}", get(routes::outlets::get_receipt))
+        .route(
             "/outlets/{id}/sync-codes",
             get(routes::outlets::list_sync_codes).post(routes::outlets::create_sync_code),
         )
@@ -131,6 +136,7 @@ fn build_router(state: AppState) -> Router {
         .route("/admin/overview", get(routes::admin::overview))
         .route("/admin/tenants", get(routes::admin::list_tenants))
         .route("/admin/outlets", get(routes::admin::list_outlets))
+        .route("/admin/outlets/bulk-license", post(routes::admin::bulk_license))
         .route("/admin/outlets/{id}", get(routes::admin::get_outlet_detail))
         .route("/admin/outlets/{id}/license/activate", post(routes::admin::activate_license))
         .route("/admin/outlets/{id}/license/renew", post(routes::admin::renew_license))
@@ -139,6 +145,11 @@ fn build_router(state: AppState) -> Router {
         .route("/admin/outlets/{id}/license/reactivate", post(routes::admin::reactivate_license))
         .route("/admin/outlets/{id}/sync-codes", post(routes::admin::create_sync_code_for_outlet))
         .route("/admin/outlets/{id}/pairing-attempts", get(routes::admin::list_pairing_attempts))
+        .route("/admin/outlets/{id}/audit-logs", get(routes::admin::list_outlet_audit_logs))
+        .route("/admin/license-transactions/{id}/void", post(routes::admin::void_license_transaction))
+        .route("/admin/payment-requests", get(routes::admin::list_all_payment_requests))
+        .route("/admin/payment-requests/{id}/approve", post(routes::admin::approve_payment_request))
+        .route("/admin/payment-requests/{id}/reject", post(routes::admin::reject_payment_request))
         .route("/admin/plans/{id}", patch(routes::admin::update_plan))
         .route("/admin/devices/{id}/revoke", post(routes::admin::revoke_device))
         .route("/admin/audit-logs", get(routes::admin::list_audit_logs));

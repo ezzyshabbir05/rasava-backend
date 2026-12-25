@@ -15,7 +15,7 @@ use crate::db::{
 };
 use crate::error::{AppError, AppResult};
 use crate::licensing::{fetch_outlet_license, parse_license_status, LicenseSummary};
-use crate::routes::outlets::{CreatedSyncCodeResponse, DeviceDto, LicenseTransactionDto};
+use crate::routes::outlets::{CreatedSyncCodeResponse, DeviceDto, LicenseTransactionDto, PaymentRequestDto};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -75,7 +75,31 @@ pub struct ActivateOrRenewRequest {
     pub plan_code: String, // "MONTHLY" | "QUARTERLY" | "YEARLY"
     pub payment_mode: Option<String>,
     pub payment_reference: Option<String>,
+    pub discount_minor: Option<i64>,
+    pub is_comp: Option<bool>,
+    pub starts_at: Option<DateTime<Utc>>,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct BulkLicenseRequest {
+    pub outlet_ids: Vec<Uuid>,
+    pub plan_code: String,
+    pub payment_mode: Option<String>,
+    pub payment_reference: Option<String>,
+    pub discount_per_outlet_minor: Option<i64>,
+    pub is_comp: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VoidTransactionRequest {
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RejectPaymentRequest {
+    pub reason: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -335,9 +359,10 @@ pub async fn get_outlet_detail(
         SELECT
           lt.id, lt.outlet_id, lp.code AS plan_code, lp.name AS plan_name, lt.action,
           lt.paid_months, lt.bonus_months, lt.extra_days,
-          lt.base_amount_minor, lt.gst_amount_minor, lt.total_amount_minor,
-          lt.payment_mode, lt.payment_reference, lt.receipt_number,
-          lt.prev_valid_until, lt.new_valid_until, lt.notes, lt.created_at
+          lt.base_amount_minor, lt.discount_minor, lt.gst_amount_minor, lt.total_amount_minor,
+          lt.is_comp, lt.payment_mode, lt.payment_reference, lt.receipt_number,
+          lt.prev_valid_until, lt.new_valid_until, lt.notes,
+          lt.is_voided, lt.void_reason, lt.created_at
         FROM license_transactions lt
         LEFT JOIN license_plans lp ON lp.id = lt.plan_id
         WHERE lt.outlet_id = $1
@@ -420,16 +445,51 @@ async fn apply_plan_activation_or_renewal(
 
     let stored_status = parse_license_status(&current.2);
     let effective = derive_effective_status(stored_status, current.3, current.4, now);
+    let start_anchor = req.starts_at.unwrap_or(now);
 
     let window = compute_license_window(
-        now,
+        start_anchor,
         current.3,
         Some(effective),
         plan.5 as u32,
         plan.6 as u32,
         plan.7 as i64,
     );
-    let (base_minor, gst_minor, total_minor) = compute_plan_amount(plan.2, plan.3, plan.4);
+    let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3, plan.4);
+    let is_comp = req.is_comp.unwrap_or(false);
+    let discount_minor = if is_comp {
+        base_minor
+    } else {
+        req.discount_minor.unwrap_or(0).clamp(0, base_minor)
+    };
+    let total_minor = (base_minor - discount_minor + gst_minor).max(0);
+    let payment_mode = if is_comp {
+        Some("ADMIN_COMP".to_string())
+    } else {
+        req.payment_mode.as_deref().map(|s| s.trim().to_ascii_uppercase())
+    };
+    let payment_ref = req
+        .payment_reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase());
+
+    if let Some(ref pref) = payment_ref {
+        let dup: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM license_transactions WHERE upper(payment_reference) = $1 AND is_voided = FALSE AND action IN ('ACTIVATE', 'RENEW')",
+        )
+        .bind(pref)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if dup.is_some() {
+            return Err(AppError::conflict(
+                "DUPLICATE_PAYMENT_REFERENCE",
+                format!("Payment reference '{pref}' is already recorded on an active transaction."),
+            ));
+        }
+    }
+
     let receipt_no = next_receipt_number(&mut tx, now).await?;
     let next_ver = current.5 + 1;
 
@@ -456,10 +516,10 @@ async fn apply_plan_activation_or_renewal(
         r#"
         INSERT INTO license_transactions
           (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, paid_months, bonus_months,
-           base_amount_minor, gst_amount_minor, total_amount_minor, payment_mode, payment_reference,
-           receipt_number, prev_valid_until, new_valid_until, notes, performed_by)
+           base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_comp,
+           payment_mode, payment_reference, receipt_number, prev_valid_until, new_valid_until, notes, performed_by)
         VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
         "#,
     )
     .bind(tx_id)
@@ -471,10 +531,12 @@ async fn apply_plan_activation_or_renewal(
     .bind(plan.5)
     .bind(plan.6)
     .bind(base_minor)
+    .bind(discount_minor)
     .bind(gst_minor)
     .bind(total_minor)
-    .bind(req.payment_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()))
-    .bind(req.payment_reference.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(is_comp)
+    .bind(payment_mode.as_deref())
+    .bind(payment_ref.as_deref())
     .bind(&receipt_no)
     .bind(current.3)
     .bind(window.valid_until)
@@ -497,6 +559,8 @@ async fn apply_plan_activation_or_renewal(
         serde_json::json!({
             "plan_code": req.plan_code,
             "receipt_number": receipt_no,
+            "discount_minor": discount_minor,
+            "is_comp": is_comp,
             "total_amount_minor": total_minor,
             "total_months": window.total_months,
             "new_valid_until": window.valid_until,
@@ -566,8 +630,17 @@ pub async fn extend_license_days(
         Some(v) if v > now => v,
         _ => now,
     };
+    let grace_days: i64 = match current.2 {
+        Some(pid) => sqlx::query_scalar::<_, i16>("SELECT grace_days FROM license_plans WHERE id = $1")
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(i64::from)
+            .unwrap_or(7),
+        None => 7,
+    };
     let new_valid = base + Duration::days(req.days);
-    let new_grace = new_valid + Duration::days(7);
+    let new_grace = new_valid + Duration::days(grace_days);
     let next_ver = current.4 + 1;
 
     sqlx::query(
@@ -1057,4 +1130,403 @@ pub async fn list_pairing_attempts(
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))
+}
+
+pub async fn list_outlet_audit_logs(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Path(outlet_id): Path<Uuid>,
+) -> AppResult<Json<Vec<AuditLogDto>>> {
+    let mut tx = begin_admin_tx(&state.db).await?;
+    let logs = sqlx::query_as::<_, AuditLogDto>(
+        r#"
+        SELECT id, tenant_id, outlet_id, actor_user_id, actor_role, action, entity_type, entity_id, metadata_json, ip_address, created_at
+        FROM audit_logs
+        WHERE outlet_id = $1
+        ORDER BY created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .bind(outlet_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(logs))
+}
+
+pub async fn bulk_license(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    admin: AdminUser,
+    Json(req): Json<BulkLicenseRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if req.outlet_ids.is_empty() || req.outlet_ids.len() > 50 {
+        return Err(AppError::bad_request(
+            "INVALID_BULK_COUNT",
+            "Select between 1 and 50 outlets for bulk activation/renewal.",
+        ));
+    }
+    let now = Utc::now();
+    let ip = extract_client_ip(&headers);
+    let is_comp = req.is_comp.unwrap_or(false);
+    let payment_mode = if is_comp {
+        Some("ADMIN_COMP".to_string())
+    } else {
+        req.payment_mode.as_deref().map(|s| s.trim().to_ascii_uppercase())
+    };
+    let shared_ref = req
+        .payment_reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase());
+
+    let mut tx = begin_admin_tx(&state.db).await?;
+    let plan: (Uuid, String, i64, bool, i32, i16, i16, i16) = sqlx::query_as(
+        "SELECT id, name, price_minor, is_tax_applicable, gst_rate_bps, paid_months, bonus_months, grace_days FROM license_plans WHERE code = $1 AND is_active = TRUE",
+    )
+    .bind(req.plan_code.trim().to_ascii_uppercase())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::bad_request("INVALID_PLAN", "Selected plan not found or inactive"))?;
+
+    let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3, plan.4);
+    let discount_minor = if is_comp {
+        base_minor
+    } else {
+        req.discount_per_outlet_minor.unwrap_or(0).clamp(0, base_minor)
+    };
+    let total_minor = (base_minor - discount_minor + gst_minor).max(0);
+    let mut processed = Vec::with_capacity(req.outlet_ids.len());
+
+    for (idx, outlet_id) in req.outlet_ids.iter().copied().enumerate() {
+        let current: (Uuid, Uuid, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64) =
+            sqlx::query_as(
+                "SELECT id, tenant_id, status::text, valid_until, grace_until, license_version FROM outlet_licenses WHERE outlet_id = $1 FOR UPDATE",
+            )
+            .bind(outlet_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+        let stored_status = parse_license_status(&current.2);
+        let effective = derive_effective_status(stored_status, current.3, current.4, now);
+        let action = if current.3.is_none() { "ACTIVATE" } else { "RENEW" };
+        let window = compute_license_window(
+            now,
+            current.3,
+            Some(effective),
+            plan.5 as u32,
+            plan.6 as u32,
+            plan.7 as i64,
+        );
+        let receipt_no = next_receipt_number(&mut tx, now).await?;
+        let item_ref = shared_ref.as_ref().map(|r| {
+            if req.outlet_ids.len() == 1 {
+                r.clone()
+            } else {
+                format!("{r}-{}", idx + 1)
+            }
+        });
+
+        sqlx::query(
+            "UPDATE outlet_licenses SET plan_id = $2, status = 'ACTIVE', starts_at = $3, valid_until = $4, grace_until = $5, license_version = $6, suspended_reason = NULL, updated_by = $7 WHERE id = $1",
+        )
+        .bind(current.0)
+        .bind(plan.0)
+        .bind(window.starts_at)
+        .bind(window.valid_until)
+        .bind(window.grace_until)
+        .bind(current.5 + 1)
+        .bind(admin.0.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let tx_id = new_id();
+        sqlx::query(
+            r#"
+            INSERT INTO license_transactions
+              (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, paid_months, bonus_months,
+               base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_comp,
+               payment_mode, payment_reference, receipt_number, prev_valid_until, new_valid_until, notes, performed_by)
+            VALUES
+              ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+            "#,
+        )
+        .bind(tx_id)
+        .bind(current.1)
+        .bind(outlet_id)
+        .bind(current.0)
+        .bind(plan.0)
+        .bind(action)
+        .bind(plan.5)
+        .bind(plan.6)
+        .bind(base_minor)
+        .bind(discount_minor)
+        .bind(gst_minor)
+        .bind(total_minor)
+        .bind(is_comp)
+        .bind(payment_mode.as_deref())
+        .bind(item_ref.as_deref())
+        .bind(&receipt_no)
+        .bind(current.3)
+        .bind(window.valid_until)
+        .bind(req.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(admin.0.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+        record_audit(
+            &mut tx,
+            Some(current.1),
+            Some(outlet_id),
+            Some(admin.0.user_id),
+            Some(admin.0.role.as_str()),
+            "LICENSE_BULK_APPLY",
+            "outlet_license",
+            Some(current.0),
+            serde_json::json!({ "plan_code": req.plan_code, "receipt_number": receipt_no, "total_amount_minor": total_minor }),
+            ip.as_deref(),
+        )
+        .await?;
+        processed.push(serde_json::json!({ "outlet_id": outlet_id, "receipt_number": receipt_no, "valid_until": window.valid_until }));
+    }
+
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "count": processed.len(), "results": processed })))
+}
+
+pub async fn void_license_transaction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    admin: AdminUser,
+    Path(tx_id): Path<Uuid>,
+    Json(req): Json<VoidTransactionRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if req.reason.trim().len() < 3 {
+        return Err(AppError::bad_request("REASON_REQUIRED", "A clear void reason is required."));
+    }
+    let now = Utc::now();
+    let mut tx = begin_admin_tx(&state.db).await?;
+
+    let orig: (Uuid, Uuid, Uuid, Option<Uuid>, String, bool, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"
+            SELECT tenant_id, outlet_id, outlet_license_id, plan_id, action, is_voided, prev_valid_until, new_valid_until
+            FROM license_transactions
+            WHERE id = $1
+            FOR UPDATE
+            "#,
+        )
+        .bind(tx_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::not_found("TX_NOT_FOUND", "License transaction not found"))?;
+
+    if orig.5 {
+        return Err(AppError::conflict("ALREADY_VOIDED", "This transaction has already been voided."));
+    }
+    if !matches!(orig.4.as_str(), "ACTIVATE" | "RENEW" | "EXTEND_DAYS") {
+        return Err(AppError::bad_request("CANNOT_VOID", "Only ACTIVATE, RENEW, or EXTEND_DAYS transactions can be voided."));
+    }
+
+    let lic: (i64,) = sqlx::query_as("SELECT license_version FROM outlet_licenses WHERE id = $1 FOR UPDATE")
+        .bind(orig.2)
+        .fetch_one(&mut *tx)
+        .await?;
+
+    sqlx::query("UPDATE license_transactions SET is_voided = TRUE, voided_at = now(), voided_by = $2, void_reason = $3 WHERE id = $1")
+        .bind(tx_id)
+        .bind(admin.0.user_id)
+        .bind(req.reason.trim())
+        .execute(&mut *tx)
+        .await?;
+
+    let restored_status = match orig.6 {
+        Some(v) if v > now => "ACTIVE",
+        Some(_) => "EXPIRED",
+        None => "PENDING_ACTIVATION",
+    };
+    let restored_grace = orig.6.map(|v| v + Duration::days(7));
+
+    sqlx::query(
+        "UPDATE outlet_licenses SET status = $2::license_status, valid_until = $3, grace_until = $4, license_version = $5, updated_by = $6 WHERE id = $1",
+    )
+    .bind(orig.2)
+    .bind(restored_status)
+    .bind(orig.6)
+    .bind(restored_grace)
+    .bind(lic.0 + 1)
+    .bind(admin.0.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO license_transactions
+          (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, prev_valid_until, new_valid_until, notes, performed_by, voids_tx_id)
+        VALUES
+          ($1, $2, $3, $4, $5, 'VOID', $6, $7, $8, $9, $10)
+        "#,
+    )
+    .bind(new_id())
+    .bind(orig.0)
+    .bind(orig.1)
+    .bind(orig.2)
+    .bind(orig.3)
+    .bind(orig.7)
+    .bind(orig.6)
+    .bind(req.reason.trim())
+    .bind(admin.0.user_id)
+    .bind(tx_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let updated = fetch_outlet_license(&mut tx, orig.1).await?.into_summary(now);
+    record_audit(
+        &mut tx,
+        Some(orig.0),
+        Some(orig.1),
+        Some(admin.0.user_id),
+        Some(admin.0.role.as_str()),
+        "LICENSE_TX_VOID",
+        "license_transaction",
+        Some(tx_id),
+        serde_json::json!({ "reason": req.reason.trim(), "restored_valid_until": orig.6 }),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(serde_json::json!({ "license": updated })))
+}
+
+pub async fn list_all_payment_requests(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+) -> AppResult<Json<Vec<PaymentRequestDto>>> {
+    let mut tx = begin_admin_tx(&state.db).await?;
+    let rows = sqlx::query_as::<_, PaymentRequestDto>(
+        r#"
+        SELECT
+          pr.id, pr.outlet_id, o.trade_name AS outlet_name, t.display_name AS tenant_name,
+          lp.code AS plan_code, lp.name AS plan_name,
+          pr.payment_mode, pr.payment_reference, pr.amount_minor, pr.notes,
+          pr.status, pr.rejection_reason, pr.created_at
+        FROM license_payment_requests pr
+        JOIN outlets o ON o.id = pr.outlet_id
+        JOIN tenants t ON t.id = pr.tenant_id
+        JOIN license_plans lp ON lp.id = pr.plan_id
+        ORDER BY CASE WHEN pr.status = 'PENDING' THEN 0 ELSE 1 END, pr.created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+pub async fn approve_payment_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    admin: AdminUser,
+    Path(req_id): Path<Uuid>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    let mut tx = begin_admin_tx(&state.db).await?;
+    let pr: (Uuid, String, String, String, Option<String>, String) = sqlx::query_as(
+        r#"
+        SELECT pr.outlet_id, lp.code, pr.payment_mode, pr.payment_reference, pr.notes, pr.status
+        FROM license_payment_requests pr
+        JOIN license_plans lp ON lp.id = pr.plan_id
+        WHERE pr.id = $1
+        FOR UPDATE OF pr
+        "#,
+    )
+    .bind(req_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("REQUEST_NOT_FOUND", "Payment request not found"))?;
+    if pr.5 != "PENDING" {
+        return Err(AppError::conflict("ALREADY_REVIEWED", "This payment request has already been reviewed."));
+    }
+    let has_prev: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT valid_until FROM outlet_licenses WHERE outlet_id = $1")
+            .bind(pr.0)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+
+    let action = if has_prev.is_none() { "ACTIVATE" } else { "RENEW" };
+    let (status, Json(res_json)) = apply_plan_activation_or_renewal(
+        &state,
+        &headers,
+        &admin,
+        pr.0,
+        action,
+        &ActivateOrRenewRequest {
+            plan_code: pr.1,
+            payment_mode: Some(pr.2),
+            payment_reference: Some(pr.3),
+            discount_minor: None,
+            is_comp: Some(false),
+            starts_at: None,
+            notes: pr.4,
+        },
+    )
+    .await?;
+
+    let tx_id: Option<Uuid> = res_json
+        .get("transaction_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
+
+    sqlx::query(
+        "UPDATE license_payment_requests SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now(), license_tx_id = $3 WHERE id = $1",
+    )
+    .bind(req_id)
+    .bind(admin.0.user_id)
+    .bind(tx_id)
+    .execute(&state.db)
+    .await?;
+
+    Ok((status, Json(res_json)))
+}
+
+pub async fn reject_payment_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    admin: AdminUser,
+    Path(req_id): Path<Uuid>,
+    Json(req): Json<RejectPaymentRequest>,
+) -> AppResult<StatusCode> {
+    if req.reason.trim().len() < 3 {
+        return Err(AppError::bad_request("REASON_REQUIRED", "A rejection reason is required."));
+    }
+    let mut tx = begin_admin_tx(&state.db).await?;
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE license_payment_requests SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3 WHERE id = $1 AND status = 'PENDING' RETURNING tenant_id, outlet_id",
+    )
+    .bind(req_id)
+    .bind(admin.0.user_id)
+    .bind(req.reason.trim())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((tenant_id, outlet_id)) = row else {
+        return Err(AppError::not_found("REQUEST_NOT_FOUND", "Pending payment request not found"));
+    };
+    record_audit(
+        &mut tx,
+        Some(tenant_id),
+        Some(outlet_id),
+        Some(admin.0.user_id),
+        Some(admin.0.role.as_str()),
+        "PAYMENT_REQUEST_REJECT",
+        "license_payment_request",
+        Some(req_id),
+        serde_json::json!({ "reason": req.reason.trim() }),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
