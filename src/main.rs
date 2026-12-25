@@ -131,6 +131,7 @@ fn build_router(state: AppState) -> Router {
         .route("/devices/pair/preview", post(routes::devices::preview_sync_code))
         .route("/devices/pair", post(routes::devices::pair_device))
         .route("/devices/heartbeat", post(routes::devices::heartbeat))
+        .route("/devices/events", get(routes::devices::device_events))
         .route("/devices/unlink", post(routes::devices::unlink_self))
         // Super-Admin Panel
         .route("/admin/overview", get(routes::admin::overview))
@@ -199,9 +200,11 @@ async fn main() -> Result<()> {
     let pool = create_pool(&config.database_url).await?;
     run_migrations(&pool).await?;
 
+    let (outlet_events, _) = tokio::sync::broadcast::channel(256);
     let state = AppState {
         db: pool,
         config: config.clone(),
+        outlet_events,
     };
     bootstrap_super_admin(&state).await?;
 

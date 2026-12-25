@@ -580,6 +580,7 @@ async fn apply_plan_activation_or_renewal(
         store_idempotency(&mut tx, k, Some(admin.0.user_id), &endpoint, &req_hash, 200, &body).await?;
     }
     tx.commit().await?;
+    state.notify_outlet(outlet_id, "LICENSE_UPDATED");
 
     Ok((StatusCode::OK, Json(body)))
 }
@@ -691,6 +692,7 @@ pub async fn extend_license_days(
     )
     .await?;
     tx.commit().await?;
+    state.notify_outlet(outlet_id, "LICENSE_UPDATED");
 
     Ok(Json(serde_json::json!({ "license": updated })))
 }
@@ -762,6 +764,7 @@ pub async fn suspend_license(
     )
     .await?;
     tx.commit().await?;
+    state.notify_outlet(outlet_id, "LICENSE_UPDATED");
 
     Ok(Json(serde_json::json!({ "license": updated })))
 }
@@ -825,6 +828,7 @@ pub async fn reactivate_license(
     )
     .await?;
     tx.commit().await?;
+    state.notify_outlet(outlet_id, "LICENSE_UPDATED");
 
     Ok(Json(serde_json::json!({ "license": updated })))
 }
@@ -1081,6 +1085,7 @@ pub async fn revoke_device(
     )
     .await?;
     tx.commit().await?;
+    state.notify_outlet(outlet_id, "DEVICE_REVOKED");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1292,6 +1297,9 @@ pub async fn bulk_license(
     }
 
     tx.commit().await?;
+    for oid in &req.outlet_ids {
+        state.notify_outlet(*oid, "LICENSE_UPDATED");
+    }
     Ok(Json(serde_json::json!({ "count": processed.len(), "results": processed })))
 }
 
@@ -1396,6 +1404,7 @@ pub async fn void_license_transaction(
     )
     .await?;
     tx.commit().await?;
+    state.notify_outlet(orig.1, "LICENSE_UPDATED");
 
     Ok(Json(serde_json::json!({ "license": updated })))
 }

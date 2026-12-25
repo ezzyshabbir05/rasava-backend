@@ -1,11 +1,15 @@
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::IntoResponse;
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier};
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use std::time::Duration;
 use crate::domain::lease::verifying_key_from_b64;
 use crate::domain::sync_code::{code_prefix, hash_sync_code, is_valid_sync_code_format};
 use crate::domain::{new_id, DeviceRole};
@@ -668,6 +672,9 @@ pub async fn pair_device(
     .await?;
     tx.commit().await?;
     record_pair_attempt(&state.db, ip_key, prefix_opt, "SUCCESS", Some(outlet_id)).await;
+    if transferred_from.is_some() {
+        state.notify_outlet(outlet_id, "DEVICE_REVOKED");
+    }
 
     Ok((
         StatusCode::OK,
@@ -822,4 +829,74 @@ pub async fn unlink_self(
     .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Real-time Server-Sent Events (SSE) push channel for paired Master Stations.
+/// Authenticated with Bearer DeviceAuth + Ed25519 Proof-of-Possession.
+/// Clients immediately run a signed heartbeat pull when an event arrives.
+pub async fn device_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    device: DeviceAuth,
+) -> AppResult<impl IntoResponse> {
+    let now = Utc::now();
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT status::text, device_pubkey_b64 FROM devices WHERE id = $1",
+    )
+    .bind(device.device_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some((status_text, stored_pubkey_b64)) = row else {
+        return Err(AppError::unauthorized("DEVICE_NOT_FOUND", "Device registration not found"));
+    };
+    verify_device_pop(&headers, device.device_id, &stored_pubkey_b64, now.timestamp())?;
+    if status_text != "ACTIVE" {
+        return Err(AppError::forbidden("DEVICE_REVOKED", "Device is no longer active"));
+    }
+
+    let outlet_id = device.outlet_id;
+    let rx = state.outlet_events.subscribe();
+
+    let stream = futures_util::stream::unfold(
+        (rx, false),
+        move |(mut rx, sent_hello)| async move {
+            if !sent_hello {
+                let hello = serde_json::json!({ "type": "CONNECTED", "outlet_id": outlet_id, "ts": Utc::now().timestamp() });
+                return Some((Ok::<Event, Infallible>(Event::default().data(hello.to_string())), (rx, true)));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(ev) if ev.outlet_id == outlet_id => {
+                        let payload = serde_json::json!({
+                            "type": ev.event_type,
+                            "outlet_id": ev.outlet_id,
+                            "ts": ev.ts,
+                        });
+                        return Some((Ok::<Event, Infallible>(Event::default().data(payload.to_string())), (rx, true)));
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let resync = serde_json::json!({ "type": "RESYNC", "outlet_id": outlet_id, "ts": Utc::now().timestamp() });
+                        return Some((Ok::<Event, Infallible>(Event::default().data(resync.to_string())), (rx, true)));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("ping"),
+    );
+
+    Ok((
+        [
+            ("cache-control", "no-cache"),
+            ("x-accel-buffering", "no"),
+        ],
+        sse,
+    ))
 }

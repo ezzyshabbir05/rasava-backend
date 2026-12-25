@@ -533,6 +533,7 @@ pub async fn update_outlet(
     )
     .await?;
     tx.commit().await?;
+    state.notify_outlet(outlet_id, "OUTLET_UPDATED");
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -1066,6 +1067,7 @@ pub async fn revoke_device(
     )
     .await?;
     tx.commit().await?;
+    state.notify_outlet(outlet_id, "DEVICE_REVOKED");
     Ok(StatusCode::NO_CONTENT)
 }
 
