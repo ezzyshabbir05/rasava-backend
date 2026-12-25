@@ -150,6 +150,14 @@ pub struct AppUpdateInfo {
 }
 
 #[derive(Debug, Serialize)]
+pub struct HeartbeatSyncCursors {
+    pub settings_version: i64,
+    pub staff_version: i64,
+    pub catalog_version: i64,
+    pub tables_version: i64,
+}
+
+#[derive(Debug, Serialize)]
 pub struct HeartbeatResponse {
     pub device_status: String,
     pub outlet: OutletSnapshot,
@@ -157,6 +165,7 @@ pub struct HeartbeatResponse {
     pub license_lease_jwt: String,
     pub server_time_utc: DateTime<Utc>,
     pub app_update: AppUpdateInfo,
+    pub sync_cursors: HeartbeatSyncCursors,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_device_token: Option<String>,
 }
@@ -791,6 +800,26 @@ pub async fn heartbeat(
 
     let outlet = load_outlet_snapshot(&mut tx, device.outlet_id).await?;
     let license = fetch_outlet_license(&mut tx, device.outlet_id).await?.into_summary(now);
+    let cursor_row: Option<(i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT settings_version, staff_version, catalog_version, tables_version FROM outlet_sync_cursors WHERE outlet_id = $1",
+    )
+    .bind(device.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let sync_cursors = match cursor_row {
+        Some((s, st, c, t)) => HeartbeatSyncCursors {
+            settings_version: s,
+            staff_version: st,
+            catalog_version: c,
+            tables_version: t,
+        },
+        None => HeartbeatSyncCursors {
+            settings_version: 0,
+            staff_version: 0,
+            catalog_version: 0,
+            tables_version: 0,
+        },
+    };
     let lease_jwt = issue_signed_lease(
         &state.config,
         device.device_id,
@@ -815,6 +844,7 @@ pub async fn heartbeat(
         license_lease_jwt: lease_jwt,
         server_time_utc: now,
         app_update,
+        sync_cursors,
         new_device_token,
     }))
 }
