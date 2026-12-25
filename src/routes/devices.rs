@@ -15,11 +15,24 @@ use crate::domain::sync_code::{code_prefix, hash_sync_code, is_valid_sync_code_f
 use crate::domain::{new_id, DeviceRole};
 use uuid::Uuid;
 
-use crate::auth::{extract_client_ip, sign_device_token, DeviceAuth};
+use crate::auth::{extract_client_ip, generate_device_token, DeviceAuth};
 use crate::db::{begin_admin_tx, record_audit};
 use crate::error::{AppError, AppResult};
-use crate::licensing::{fetch_outlet_license, issue_signed_lease, LicenseSummary};
+use crate::services::licensing::{fetch_outlet_license, issue_signed_lease, LicenseSummary};
 use crate::state::AppState;
+
+const DEVICE_TOKEN_ROTATE_DAYS: i64 = 30;
+const DEVICE_TOKEN_GRACE_MINUTES: i64 = 10;
+
+/// Public read-only server clock endpoint so drifted POS PCs (>5 min skew) can diagnose
+/// `DEVICE_POP_EXPIRED` errors and prompt the operator to enable automatic date & time.
+pub async fn server_time() -> Json<serde_json::Value> {
+    let now = Utc::now();
+    Json(serde_json::json!({
+        "server_time_utc": now,
+        "server_unix": now.timestamp(),
+    }))
+}
 
 #[derive(Debug, Deserialize)]
 pub struct PairDeviceRequest {
@@ -144,6 +157,8 @@ pub struct HeartbeatResponse {
     pub license_lease_jwt: String,
     pub server_time_utc: DateTime<Utc>,
     pub app_update: AppUpdateInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_device_token: Option<String>,
 }
 
 fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
@@ -176,7 +191,16 @@ fn evaluate_app_update(client_ver: Option<&str>, min_ver: &str, latest_ver: &str
     }
 }
 
-/// Verifies Ed25519 Proof-of-Possession on heartbeat so a stolen bearer JWT alone cannot impersonate a Master Station.
+/// Verifies Ed25519 Proof-of-Possession on device requests so stolen bearer tokens alone cannot impersonate a Master Station.
+pub fn verify_device_pop_public(
+    headers: &HeaderMap,
+    device_id: Uuid,
+    stored_pubkey_b64: &str,
+    now_ts: i64,
+) -> AppResult<()> {
+    verify_device_pop(headers, device_id, stored_pubkey_b64, now_ts)
+}
+
 fn verify_device_pop(
     headers: &HeaderMap,
     device_id: Uuid,
@@ -645,7 +669,14 @@ pub async fn pair_device(
         &license,
         now,
     )?;
-    let device_token = sign_device_token(&state.config, device_id, tenant_id, outlet_id, device_role)?;
+    let (device_token, token_hash) = generate_device_token();
+    sqlx::query(
+        "INSERT INTO device_tokens (device_id, token_hash, rotated_at) VALUES ($1, $2, now())",
+    )
+    .bind(device_id)
+    .bind(&token_hash)
+    .execute(&mut *tx)
+    .await?;
 
     record_audit(
         &mut tx,
@@ -703,34 +734,25 @@ pub async fn heartbeat(
     let ip = extract_client_ip(&headers);
     let now = Utc::now();
 
-    let mut tx = begin_admin_tx(&state.db).await?;
-    let row: Option<(String, Option<String>, String)> = sqlx::query_as(
-        "SELECT status::text, revoked_reason, device_pubkey_b64 FROM devices WHERE id = $1",
-    )
-    .bind(device.device_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    // Require Ed25519 Proof-of-Possession signature so stolen bearer tokens cannot impersonate a device.
+    verify_device_pop(&headers, device.device_id, &device.pubkey_b64, now.timestamp())?;
 
-    let Some((status_text, revoked_reason, stored_pubkey_b64)) = row else {
-        return Err(AppError::unauthorized("DEVICE_NOT_FOUND", "Device registration not found"));
-    };
-
-    // Require Ed25519 Proof-of-Possession signature so stolen bearer JWTs cannot impersonate a device
-    verify_device_pop(&headers, device.device_id, &stored_pubkey_b64, now.timestamp())?;
-
-    if status_text == "REVOKED" {
+    if device.status == "REVOKED" {
         return Err(AppError::forbidden(
             "DEVICE_REVOKED",
-            revoked_reason.unwrap_or_else(|| "This Master Station has been revoked from the dashboard.".into()),
+            device
+                .revoked_reason
+                .unwrap_or_else(|| "This Master Station has been revoked from the dashboard.".into()),
         ));
     }
-    if status_text == "UNLINKED" {
+    if device.status == "UNLINKED" {
         return Err(AppError::forbidden(
             "DEVICE_UNLINKED",
             "This Master Station has been unlinked.",
         ));
     }
 
+    let mut tx = begin_admin_tx(&state.db).await?;
     sqlx::query(
         "UPDATE devices SET last_seen_at = now(), last_ip = COALESCE($2, last_ip), app_version = COALESCE($3, app_version), os_info = COALESCE($4, os_info) WHERE id = $1",
     )
@@ -740,6 +762,32 @@ pub async fn heartbeat(
     .bind(req.os_info.as_deref())
     .execute(&mut *tx)
     .await?;
+
+    // Transparently rotate opaque device token every 30 days (or immediately if client retried with previous grace token)
+    let needs_rotation = device.used_previous_token
+        || (now - device.rotated_at) >= chrono::Duration::days(DEVICE_TOKEN_ROTATE_DAYS);
+    let new_device_token = if needs_rotation {
+        let (raw, new_hash) = generate_device_token();
+        let grace_until = now + chrono::Duration::minutes(DEVICE_TOKEN_GRACE_MINUTES);
+        sqlx::query(
+            r#"
+            UPDATE device_tokens
+            SET prev_token_hash = token_hash,
+                prev_token_grace_until = $3,
+                token_hash = $2,
+                rotated_at = now()
+            WHERE device_id = $1
+            "#,
+        )
+        .bind(device.device_id)
+        .bind(&new_hash)
+        .bind(grace_until)
+        .execute(&mut *tx)
+        .await?;
+        Some(raw)
+    } else {
+        None
+    };
 
     let outlet = load_outlet_snapshot(&mut tx, device.outlet_id).await?;
     let license = fetch_outlet_license(&mut tx, device.outlet_id).await?.into_summary(now);
@@ -761,12 +809,13 @@ pub async fn heartbeat(
     );
 
     Ok(Json(HeartbeatResponse {
-        device_status: status_text,
+        device_status: device.status,
         outlet,
         license,
         license_lease_jwt: lease_jwt,
         server_time_utc: now,
         app_update,
+        new_device_token,
     }))
 }
 
@@ -809,8 +858,16 @@ pub async fn unlink_self(
     headers: HeaderMap,
     device: DeviceAuth,
 ) -> AppResult<StatusCode> {
+    let now = Utc::now();
+    // Require Ed25519 Proof-of-Possession so a leaked bearer token alone cannot unlink a live Master Station.
+    verify_device_pop(&headers, device.device_id, &device.pubkey_b64, now.timestamp())?;
+
     let mut tx = begin_admin_tx(&state.db).await?;
-    sqlx::query("UPDATE devices SET status = 'UNLINKED', revoked_at = now(), revoked_reason = 'Self-unlinked by client PC' WHERE id = $1")
+    sqlx::query("UPDATE devices SET status = 'UNLINKED', revoked_at = now(), revoked_reason = 'Self-unlinked by client PC' WHERE id = $1 AND status = 'ACTIVE'")
+        .bind(device.device_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM device_tokens WHERE device_id = $1")
         .bind(device.device_id)
         .execute(&mut *tx)
         .await?;
@@ -828,6 +885,7 @@ pub async fn unlink_self(
     )
     .await?;
     tx.commit().await?;
+    state.notify_outlet(device.outlet_id, "DEVICE_REVOKED");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -840,18 +898,8 @@ pub async fn device_events(
     device: DeviceAuth,
 ) -> AppResult<impl IntoResponse> {
     let now = Utc::now();
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT status::text, device_pubkey_b64 FROM devices WHERE id = $1",
-    )
-    .bind(device.device_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let Some((status_text, stored_pubkey_b64)) = row else {
-        return Err(AppError::unauthorized("DEVICE_NOT_FOUND", "Device registration not found"));
-    };
-    verify_device_pop(&headers, device.device_id, &stored_pubkey_b64, now.timestamp())?;
-    if status_text != "ACTIVE" {
+    verify_device_pop(&headers, device.device_id, &device.pubkey_b64, now.timestamp())?;
+    if device.status != "ACTIVE" {
         return Err(AppError::forbidden("DEVICE_REVOKED", "Device is no longer active"));
     }
 

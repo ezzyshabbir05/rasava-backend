@@ -1,18 +1,18 @@
-﻿use axum::extract::{Path, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use crate::domain::india::{normalize_phone, state_name_from_code, validate_fssai, validate_gstin, validate_pan, validate_pincode};
-use crate::domain::sync_code::{generate_sync_code, hash_sync_code, mask_sync_code};
-use crate::domain::new_id;
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use crate::auth::{extract_client_ip, AuthUser, TenantUser};
-use crate::db::{begin_admin_tx, begin_tenant_tx, record_audit};
+use crate::auth::{extract_client_ip, TenantUser};
+use crate::db::{begin_tenant_tx, record_audit};
+use crate::domain::india::{normalize_phone, state_name_from_code, validate_fssai, validate_gstin, validate_pan, validate_pincode};
+use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
-use crate::licensing::{fetch_outlet_license, LicenseSummary};
+use crate::services::device_ops::{issue_sync_code_tx, revoke_device_tx, IssueSyncCodeParams};
+use crate::services::licensing::{fetch_outlet_license, LicenseSummary};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -157,89 +157,6 @@ pub struct DeviceDto {
     pub revoked_reason: Option<String>,
 }
 
-#[derive(Debug, Serialize, FromRow)]
-pub struct LicenseTransactionDto {
-    pub id: Uuid,
-    pub outlet_id: Uuid,
-    pub plan_code: Option<String>,
-    pub plan_name: Option<String>,
-    pub action: String,
-    pub paid_months: i16,
-    pub bonus_months: i16,
-    pub extra_days: i32,
-    pub base_amount_minor: i64,
-    pub discount_minor: i64,
-    pub gst_amount_minor: i64,
-    pub total_amount_minor: i64,
-    pub is_comp: bool,
-    pub payment_mode: Option<String>,
-    pub payment_reference: Option<String>,
-    pub receipt_number: Option<String>,
-    pub prev_valid_until: Option<DateTime<Utc>>,
-    pub new_valid_until: Option<DateTime<Utc>>,
-    pub notes: Option<String>,
-    pub is_voided: bool,
-    pub void_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CreatePaymentRequest {
-    pub plan_code: String,
-    pub payment_mode: String,
-    pub payment_reference: String,
-    pub notes: Option<String>,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct PaymentRequestDto {
-    pub id: Uuid,
-    pub outlet_id: Uuid,
-    pub outlet_name: String,
-    pub tenant_name: String,
-    pub plan_code: String,
-    pub plan_name: String,
-    pub payment_mode: String,
-    pub payment_reference: String,
-    pub amount_minor: i64,
-    pub notes: Option<String>,
-    pub status: String,
-    pub rejection_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct ReceiptDto {
-    pub id: Uuid,
-    pub receipt_number: String,
-    pub action: String,
-    pub trade_name: String,
-    pub legal_name: String,
-    pub outlet_code: String,
-    pub gstin: Option<String>,
-    pub address_line1: String,
-    pub city: String,
-    pub state_name: String,
-    pub pincode: String,
-    pub phone: String,
-    pub plan_name: Option<String>,
-    pub paid_months: i16,
-    pub bonus_months: i16,
-    pub base_amount_minor: i64,
-    pub discount_minor: i64,
-    pub gst_amount_minor: i64,
-    pub total_amount_minor: i64,
-    pub is_comp: bool,
-    pub is_voided: bool,
-    pub void_reason: Option<String>,
-    pub payment_mode: Option<String>,
-    pub payment_reference: Option<String>,
-    pub prev_valid_until: Option<DateTime<Utc>>,
-    pub new_valid_until: Option<DateTime<Utc>>,
-    pub notes: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
-
 pub async fn list_outlets(
     State(state): State<AppState>,
     user: TenantUser,
@@ -382,6 +299,8 @@ pub async fn create_outlet(
         .execute(&mut *tx)
         .await?;
 
+    crate::services::outlet_defaults::ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
+
     record_audit(
         &mut tx,
         Some(user.tenant_id),
@@ -441,13 +360,51 @@ pub async fn update_outlet(
     }
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM outlets WHERE id = $1")
-        .bind(outlet_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if exists.is_none() {
+    let existing: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT legal_name, gstin::text FROM outlets WHERE id = $1",
+    )
+    .bind(outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((existing_legal_name, existing_gstin)) = existing else {
         return Err(AppError::not_found("OUTLET_NOT_FOUND", "Outlet not found"));
+    };
+
+    // Enforce Petpooja-style compliance locks: Legal Name & established GSTIN are Admin/Support-only edits.
+    if let Some(ref next_legal) = req.legal_name {
+        if !next_legal.trim().is_empty() && next_legal.trim() != existing_legal_name.trim() {
+            return Err(AppError::forbidden(
+                "COMPLIANCE_LOCKED",
+                "Legal Name changes require verification. Contact Rasava Support to update Legal Name.",
+            ));
+        }
     }
+    if let (Some(curr_gstin), Some(next_gstin)) = (existing_gstin.as_deref(), req.gstin.as_deref()) {
+        if !curr_gstin.trim().is_empty() && next_gstin.trim().to_ascii_uppercase() != curr_gstin.trim().to_ascii_uppercase() {
+            return Err(AppError::forbidden(
+                "COMPLIANCE_LOCKED",
+                "GSTIN changes require verification. Contact Rasava Support to update an existing GSTIN.",
+            ));
+        }
+    }
+
+    let clean_non_empty = |val: Option<&str>, field: &str| -> AppResult<Option<String>> {
+        match val {
+            Some(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    return Err(AppError::bad_request("INVALID_FIELD", format!("{field} cannot be blank")));
+                }
+                Ok(Some(t.to_string()))
+            }
+            None => Ok(None),
+        }
+    };
+    let trade_name = clean_non_empty(req.trade_name.as_deref(), "Trade name")?;
+    let legal_name = clean_non_empty(req.legal_name.as_deref(), "Legal name")?;
+    let address_line1 = clean_non_empty(req.address_line1.as_deref(), "Address")?;
+    let city = clean_non_empty(req.city.as_deref(), "City")?;
+    let explicit_state = clean_non_empty(req.state_name.as_deref(), "State")?;
 
     let phone = match req.phone.as_deref() {
         Some(p) => Some(normalize_phone(p).map_err(|e| AppError::bad_request("INVALID_PHONE", e.to_string()))?),
@@ -457,14 +414,16 @@ pub async fn update_outlet(
         Some(p) => Some(validate_pincode(p).map_err(|e| AppError::bad_request("INVALID_PINCODE", e.to_string()))?),
         None => None,
     };
-    let (gstin, gst_state_code) = match req.gstin.as_deref() {
+    let (gstin, gst_state_code, derived_state) = match req.gstin.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
             let (norm, sc) = validate_gstin(raw)
                 .map_err(|e| AppError::bad_request("INVALID_GSTIN", e.to_string()))?;
-            (Some(norm), Some(sc))
+            let sn = state_name_from_code(&sc).map(str::to_string);
+            (Some(norm), Some(sc), sn)
         }
-        _ => (None, None),
+        _ => (None, None, None),
     };
+    let resolved_state = derived_state.or(explicit_state);
     let pan_number = match req.pan_number.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
             Some(validate_pan(raw).map_err(|e| AppError::bad_request("INVALID_PAN", e.to_string()))?)
@@ -499,8 +458,8 @@ pub async fn update_outlet(
         "#,
     )
     .bind(outlet_id)
-    .bind(req.trade_name.as_deref().map(str::trim))
-    .bind(req.legal_name.as_deref().map(str::trim))
+    .bind(trade_name)
+    .bind(legal_name)
     .bind(req.gstin.is_some())
     .bind(gstin)
     .bind(gst_state_code)
@@ -508,10 +467,10 @@ pub async fn update_outlet(
     .bind(pan_number)
     .bind(req.fssai_number.is_some())
     .bind(fssai_number)
-    .bind(req.address_line1.as_deref().map(str::trim))
+    .bind(address_line1)
     .bind(req.address_line2.as_deref().map(str::trim))
-    .bind(req.city.as_deref().map(str::trim))
-    .bind(req.state_name.as_deref().map(str::trim))
+    .bind(city)
+    .bind(resolved_state)
     .bind(pincode)
     .bind(phone)
     .bind(req.email.as_deref().map(str::trim))
@@ -538,36 +497,6 @@ pub async fn update_outlet(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-pub async fn get_outlet_license(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-) -> AppResult<Json<serde_json::Value>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let summary = fetch_outlet_license(&mut tx, outlet_id).await?.into_summary(Utc::now());
-    let history = sqlx::query_as::<_, LicenseTransactionDto>(
-        r#"
-        SELECT
-          lt.id, lt.outlet_id, lp.code AS plan_code, lp.name AS plan_name, lt.action,
-          lt.paid_months, lt.bonus_months, lt.extra_days,
-          lt.base_amount_minor, lt.discount_minor, lt.gst_amount_minor, lt.total_amount_minor,
-          lt.is_comp, lt.payment_mode, lt.payment_reference, lt.receipt_number,
-          lt.prev_valid_until, lt.new_valid_until, lt.notes,
-          lt.is_voided, lt.void_reason, lt.created_at
-        FROM license_transactions lt
-        LEFT JOIN license_plans lp ON lp.id = lt.plan_id
-        WHERE lt.outlet_id = $1
-        ORDER BY lt.created_at DESC
-        "#,
-    )
-    .bind(outlet_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-
-    Ok(Json(serde_json::json!({ "license": summary, "history": history })))
-}
-
 pub async fn create_sync_code(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -580,158 +509,24 @@ pub async fn create_sync_code(
     }
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    // Lock outlet_licenses row to serialize sync-code issuance against concurrent pairing/transfers
-    let _lock: (Uuid,) = sqlx::query_as("SELECT id FROM outlet_licenses WHERE outlet_id = $1 FOR UPDATE")
-        .bind(outlet_id)
-        .fetch_one(&mut *tx)
-        .await?;
-
-    let lic = fetch_outlet_license(&mut tx, outlet_id).await?.into_summary(Utc::now());
-    if !lic.allows_pos_access {
-        return Err(AppError::forbidden(
-            "LICENSE_NOT_ACTIVE",
-            "An active outlet license is required to generate a Sync Code. Please contact support to activate your outlet.",
-        ));
-    }
-
-    // Check if this outlet already has an active Master Station
-    let active_master: Option<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT id, device_code, device_name FROM devices WHERE outlet_id = $1 AND role = 'MASTER_PC' AND status = 'ACTIVE'",
-    )
-    .bind(outlet_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let replace_existing = req.replace_existing_master.unwrap_or(false);
-    let (is_transfer, replaces_device_id) = match active_master {
-        Some((master_id, master_code, master_name)) => {
-            if !replace_existing {
-                return Err(AppError::conflict(
-                    "MASTER_ALREADY_ACTIVE",
-                    format!(
-                        "Master Station {master_code} ({master_name}) is already active for this outlet. Use Transfer Master Station to replace it safely without downtime."
-                    ),
-                ));
-            }
-            (true, Some(master_id))
-        }
-        None => (false, None),
-    };
-
-    // Expire stale codes and supersede any prior unused ACTIVE code so only 1 live code exists per outlet
-    sqlx::query(
-        "UPDATE sync_codes SET status = 'EXPIRED' WHERE outlet_id = $1 AND status = 'ACTIVE' AND expires_at <= now()",
-    )
-    .bind(outlet_id)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        "UPDATE sync_codes SET status = 'REVOKED', revoked_at = now(), revoked_by = $2, revoked_reason = $3 WHERE outlet_id = $1 AND status = 'ACTIVE'",
-    )
-    .bind(outlet_id)
-    .bind(user.user_id)
-    .bind(if is_transfer {
-        "Superseded by Master Station transfer code"
-    } else {
-        "Superseded by newer Sync Code"
-    })
-    .execute(&mut *tx)
-    .await?;
-
-    let terminal_name = req.terminal_name.trim().to_string();
-    if terminal_name.chars().count() < 2 || terminal_name.chars().count() > 80 {
-        return Err(AppError::bad_request(
-            "INVALID_TERMINAL_NAME",
-            "Terminal name must be between 2 and 80 characters.",
-        ));
-    }
-
-    let ttl_mins = req.ttl_minutes.unwrap_or(15).clamp(5, 1440);
-    let raw_code = generate_sync_code();
-    let code_hash = hash_sync_code(&raw_code);
-    let masked = mask_sync_code(&raw_code);
-    let id = new_id();
-    let id_str = id.simple().to_string();
-    let assigned_device_code = format!("POS-M-{}", &id_str[id_str.len() - 5..].to_ascii_uppercase());
-    let expires_at = Utc::now() + Duration::minutes(ttl_mins);
-
-    sqlx::query(
-        r#"
-        INSERT INTO sync_codes
-          (id, tenant_id, outlet_id, code_hash, code_masked, status, expires_at, created_by,
-           assigned_device_code, assigned_device_name, is_transfer, replaces_device_id)
-        VALUES
-          ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7, $8, $9, $10, $11)
-        "#,
-    )
-    .bind(id)
-    .bind(user.tenant_id)
-    .bind(outlet_id)
-    .bind(&code_hash)
-    .bind(&masked)
-    .bind(expires_at)
-    .bind(user.user_id)
-    .bind(&assigned_device_code)
-    .bind(&terminal_name)
-    .bind(is_transfer)
-    .bind(replaces_device_id)
-    .execute(&mut *tx)
-    .await?;
-
-    record_audit(
+    let resp = issue_sync_code_tx(
         &mut tx,
-        Some(user.tenant_id),
-        Some(outlet_id),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        if is_transfer {
-            "SYNC_CODE_TRANSFER_CREATE"
-        } else {
-            "SYNC_CODE_CREATE"
+        IssueSyncCodeParams {
+            public_api_url: &state.config.public_api_url,
+            tenant_id: user.tenant_id,
+            outlet_id,
+            actor_user_id: user.user_id,
+            actor_role: user.role.as_str(),
+            terminal_name: &req.terminal_name,
+            ttl_minutes: req.ttl_minutes,
+            replace_existing_master: req.replace_existing_master.unwrap_or(false),
+            is_admin_actor: false,
+            ip_address: extract_client_ip(&headers).as_deref(),
         },
-        "sync_code",
-        Some(id),
-        serde_json::json!({
-            "ttl_minutes": ttl_mins,
-            "masked": masked,
-            "device_code": assigned_device_code,
-            "device_name": terminal_name,
-            "is_transfer": is_transfer,
-            "replaces_device_id": replaces_device_id,
-        }),
-        extract_client_ip(&headers).as_deref(),
     )
     .await?;
     tx.commit().await?;
-
-    let qr_payload = serde_json::json!({
-        "api": state.config.public_api_url,
-        "code": raw_code,
-        "outlet_id": outlet_id,
-        "device_code": assigned_device_code,
-        "device_name": terminal_name,
-        "role": "MASTER_PC",
-        "transfer": is_transfer,
-    })
-    .to_string();
-
-    Ok((
-        StatusCode::CREATED,
-        Json(CreatedSyncCodeResponse {
-            id,
-            outlet_id,
-            code: raw_code,
-            code_masked: masked,
-            device_code: assigned_device_code,
-            device_name: terminal_name,
-            role: "MASTER_PC".to_string(),
-            is_transfer,
-            replaces_device_id,
-            qr_payload,
-            expires_at,
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(resp)))
 }
 
 pub async fn list_sync_codes(
@@ -807,203 +602,6 @@ pub async fn revoke_sync_code(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn create_payment_request(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<CreatePaymentRequest>,
-) -> AppResult<(StatusCode, Json<PaymentRequestDto>)> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can submit payment requests"));
-    }
-    let payment_ref = req.payment_reference.trim().to_ascii_uppercase();
-    if payment_ref.len() < 4 || payment_ref.len() > 80 {
-        return Err(AppError::bad_request(
-            "INVALID_PAYMENT_REF",
-            "Enter a valid UTR / transaction reference (4â€“80 characters).",
-        ));
-    }
-    let payment_mode = req.payment_mode.trim().to_ascii_uppercase();
-    if !matches!(payment_mode.as_str(), "UPI" | "NEFT" | "IMPS" | "CARD" | "CASH") {
-        return Err(AppError::bad_request("INVALID_PAYMENT_MODE", "Choose a valid payment mode."));
-    }
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let outlet: (String, String) = sqlx::query_as(
-        "SELECT o.trade_name, t.display_name FROM outlets o JOIN tenants t ON t.id = o.tenant_id WHERE o.id = $1",
-    )
-    .bind(outlet_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let plan: (Uuid, String, String, i64) = sqlx::query_as(
-        "SELECT id, code, name, price_minor FROM license_plans WHERE code = $1 AND is_active = TRUE",
-    )
-    .bind(req.plan_code.trim().to_ascii_uppercase())
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::bad_request("INVALID_PLAN", "Selected plan not found or inactive"))?;
-
-    let existing_ref: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM license_payment_requests WHERE upper(payment_reference) = $1 AND status = 'PENDING'",
-    )
-    .bind(&payment_ref)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if existing_ref.is_some() {
-        return Err(AppError::conflict(
-            "DUPLICATE_PAYMENT_REFERENCE",
-            "A pending request with this UTR / payment reference already exists.",
-        ));
-    }
-
-    let id = new_id();
-    let notes = req.notes.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let created_at: DateTime<Utc> = sqlx::query_scalar(
-        r#"
-        INSERT INTO license_payment_requests
-          (id, tenant_id, outlet_id, plan_id, requested_by, payment_mode, payment_reference, amount_minor, notes)
-        VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        RETURNING created_at
-        "#,
-    )
-    .bind(id)
-    .bind(user.tenant_id)
-    .bind(outlet_id)
-    .bind(plan.0)
-    .bind(user.user_id)
-    .bind(&payment_mode)
-    .bind(&payment_ref)
-    .bind(plan.3)
-    .bind(notes)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        Some(outlet_id),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "PAYMENT_REQUEST_CREATE",
-        "license_payment_request",
-        Some(id),
-        serde_json::json!({ "plan_code": plan.1, "payment_ref": payment_ref, "amount_minor": plan.3 }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-
-    Ok((
-        StatusCode::CREATED,
-        Json(PaymentRequestDto {
-            id,
-            outlet_id,
-            outlet_name: outlet.0,
-            tenant_name: outlet.1,
-            plan_code: plan.1,
-            plan_name: plan.2,
-            payment_mode,
-            payment_reference: payment_ref,
-            amount_minor: plan.3,
-            notes: notes.map(str::to_string),
-            status: "PENDING".to_string(),
-            rejection_reason: None,
-            created_at,
-        }),
-    ))
-}
-
-pub async fn list_payment_requests(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-) -> AppResult<Json<Vec<PaymentRequestDto>>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let rows = sqlx::query_as::<_, PaymentRequestDto>(
-        r#"
-        SELECT
-          pr.id, pr.outlet_id, o.trade_name AS outlet_name, t.display_name AS tenant_name,
-          lp.code AS plan_code, lp.name AS plan_name,
-          pr.payment_mode, pr.payment_reference, pr.amount_minor, pr.notes,
-          pr.status, pr.rejection_reason, pr.created_at
-        FROM license_payment_requests pr
-        JOIN outlets o ON o.id = pr.outlet_id
-        JOIN tenants t ON t.id = pr.tenant_id
-        JOIN license_plans lp ON lp.id = pr.plan_id
-        WHERE pr.outlet_id = $1
-        ORDER BY pr.created_at DESC
-        LIMIT 30
-        "#,
-    )
-    .bind(outlet_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Json(rows))
-}
-
-pub async fn get_receipt(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Path(tx_id): Path<Uuid>,
-) -> AppResult<Json<ReceiptDto>> {
-    let mut tx = if user.role.is_platform_admin() {
-        begin_admin_tx(&state.db).await?
-    } else {
-        let tid = user
-            .tenant_id
-            .ok_or_else(|| AppError::forbidden("FORBIDDEN", "Tenant context required"))?;
-        begin_tenant_tx(&state.db, tid).await?
-    };
-
-    let row = sqlx::query_as::<_, ReceiptDto>(
-        r#"
-        SELECT
-          lt.id,
-          COALESCE(lt.receipt_number, 'UNNUMBERED') AS receipt_number,
-          lt.action,
-          o.trade_name,
-          o.legal_name,
-          o.outlet_code,
-          o.gstin::text,
-          o.address_line1,
-          o.city,
-          o.state_name,
-          o.pincode::text,
-          o.phone,
-          lp.name AS plan_name,
-          lt.paid_months,
-          lt.bonus_months,
-          lt.base_amount_minor,
-          lt.discount_minor,
-          lt.gst_amount_minor,
-          lt.total_amount_minor,
-          lt.is_comp,
-          lt.is_voided,
-          lt.void_reason,
-          lt.payment_mode,
-          lt.payment_reference,
-          lt.prev_valid_until,
-          lt.new_valid_until,
-          lt.notes,
-          lt.created_at
-        FROM license_transactions lt
-        JOIN outlets o ON o.id = lt.outlet_id
-        LEFT JOIN license_plans lp ON lp.id = lt.plan_id
-        WHERE lt.id = $1
-        "#,
-    )
-    .bind(tx_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::not_found("RECEIPT_NOT_FOUND", "Receipt not found"))?;
-    tx.commit().await?;
-    Ok(Json(row))
-}
-
 pub async fn list_devices(
     State(state): State<AppState>,
     user: TenantUser,
@@ -1037,32 +635,13 @@ pub async fn revoke_device(
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
     }
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let updated: Option<(Uuid,)> = sqlx::query_as(
-        "UPDATE devices SET status = 'REVOKED', revoked_at = now(), revoked_reason = 'Revoked from Owner Dashboard' WHERE id = $1 AND status = 'ACTIVE' RETURNING outlet_id",
-    )
-    .bind(device_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((outlet_id,)) = updated else {
-        return Err(AppError::not_found("DEVICE_NOT_FOUND", "Active device not found"));
-    };
-    sqlx::query(
-        "UPDATE sync_codes SET status = 'REVOKED', revoked_at = now(), revoked_by = $2, revoked_reason = 'Target Master Station revoked' WHERE replaces_device_id = $1 AND status = 'ACTIVE'",
-    )
-    .bind(device_id)
-    .bind(user.user_id)
-    .execute(&mut *tx)
-    .await?;
-    record_audit(
+    let outlet_id = revoke_device_tx(
         &mut tx,
-        Some(user.tenant_id),
-        Some(outlet_id),
-        Some(user.user_id),
-        Some(user.role.as_str()),
+        device_id,
+        user.user_id,
+        user.role.as_str(),
+        "Revoked from Owner Dashboard",
         "DEVICE_REVOKE",
-        "device",
-        Some(device_id),
-        serde_json::json!({}),
         extract_client_ip(&headers).as_deref(),
     )
     .await?;
@@ -1070,4 +649,3 @@ pub async fn revoke_device(
     state.notify_outlet(outlet_id, "DEVICE_REVOKED");
     Ok(StatusCode::NO_CONTENT)
 }
-

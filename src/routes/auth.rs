@@ -1,4 +1,3 @@
-use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -11,8 +10,7 @@ use uuid::Uuid;
 
 use crate::auth::{
     build_refresh_cookie, extract_client_ip, generate_opaque_token, hash_password, hash_token,
-    parse_user_role, sign_access_token, verify_password, AuthUser, ADMIN_REFRESH_COOKIE,
-    OWNER_REFRESH_COOKIE,
+    parse_user_role, sign_access_token, verify_password, AuthUser, REFRESH_COOKIE,
 };
 use crate::db::record_audit;
 use crate::error::{AppError, AppResult};
@@ -42,13 +40,6 @@ pub struct RegisterRequest {
 pub struct LoginRequest {
     pub email: String,
     pub password: String,
-    /// Optional explicit portal scope ("OWNER" | "ADMIN"). Defaults to auto from role.
-    pub scope: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RefreshRequest {
-    pub scope: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -255,13 +246,15 @@ pub async fn register(
     .execute(&mut *tx)
     .await?;
 
+    crate::services::outlet_defaults::ensure_outlet_defaults(&mut tx, tenant_id, outlet_id).await?;
+
     let raw_refresh = generate_opaque_token();
     let refresh_hash = hash_token(&raw_refresh);
     let expires_at = Utc::now() + Duration::days(state.config.refresh_ttl_days);
     sqlx::query(
         r#"
-        INSERT INTO user_sessions (id, user_id, family_id, cookie_scope, refresh_token_hash, user_agent, ip_address, expires_at)
-        VALUES ($1, $2, $3, 'OWNER', $4, $5, $6, $7)
+        INSERT INTO user_sessions (id, user_id, family_id, refresh_token_hash, user_agent, ip_address, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         "#,
     )
     .bind(new_id())
@@ -292,7 +285,7 @@ pub async fn register(
     record_auth_attempt(&state.db, "REGISTER", ip_key, Some(&email), "SUCCESS").await;
 
     let access_token = sign_access_token(&state.config, user_id, Some(tenant_id), UserRole::TenantOwner)?;
-    let jar = jar.add(build_refresh_cookie(&state.config, "OWNER", raw_refresh, false));
+    let jar = jar.add(build_refresh_cookie(&state.config, raw_refresh, false));
 
     Ok((
         StatusCode::CREATED,
@@ -345,10 +338,10 @@ pub async fn login(
         ));
     }
 
-    let row: Option<(Uuid, Option<Uuid>, Option<String>, String, Option<String>, String, String, String, bool)> =
+    let row: Option<(Uuid, Option<Uuid>, Option<String>, String, Option<String>, String, String, String, bool, bool)> =
         sqlx::query_as(
             r#"
-            SELECT u.id, u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.password_hash, u.role::text, u.is_active
+            SELECT u.id, u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.password_hash, u.role::text, u.is_active, COALESCE(t.is_active, TRUE)
             FROM users u
             LEFT JOIN tenants t ON t.id = u.tenant_id
             WHERE u.email = $1
@@ -358,7 +351,7 @@ pub async fn login(
         .fetch_optional(&state.db)
         .await?;
 
-    let Some((user_id, tenant_id, tenant_name, user_email, phone, full_name, password_hash, role_text, is_active)) = row
+    let Some((user_id, tenant_id, tenant_name, user_email, phone, full_name, password_hash, role_text, is_active, tenant_active)) = row
     else {
         record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "INVALID").await;
         return Err(AppError::unauthorized("INVALID_CREDENTIALS", "Invalid email or password"));
@@ -368,6 +361,10 @@ pub async fn login(
         record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "DISABLED").await;
         return Err(AppError::forbidden("ACCOUNT_DISABLED", "This account has been disabled"));
     }
+    if !tenant_active {
+        record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "TENANT_DISABLED").await;
+        return Err(AppError::forbidden("TENANT_DISABLED", "This restaurant account has been disabled"));
+    }
 
     if !verify_password(&req.password, &password_hash) {
         record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "INVALID").await;
@@ -375,15 +372,6 @@ pub async fn login(
     }
 
     let role = parse_user_role(&role_text);
-    let requested_scope = req.scope.as_deref().unwrap_or(if role.is_platform_admin() { "ADMIN" } else { "OWNER" });
-    if requested_scope == "ADMIN" && !role.is_platform_admin() {
-        return Err(AppError::forbidden("ADMIN_REQUIRED", "Administrator account required for Admin Panel"));
-    }
-    if requested_scope == "OWNER" && role.is_platform_admin() {
-        return Err(AppError::forbidden("OWNER_PORTAL_MISMATCH", "Please sign in via admin.rasava.in"));
-    }
-
-    let cookie_scope = if requested_scope == "ADMIN" { "ADMIN" } else { "OWNER" };
     let raw_refresh = generate_opaque_token();
     let refresh_hash = hash_token(&raw_refresh);
     let expires_at = Utc::now() + Duration::days(state.config.refresh_ttl_days);
@@ -401,14 +389,13 @@ pub async fn login(
 
     sqlx::query(
         r#"
-        INSERT INTO user_sessions (id, user_id, family_id, cookie_scope, refresh_token_hash, user_agent, ip_address, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO user_sessions (id, user_id, family_id, refresh_token_hash, user_agent, ip_address, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         "#,
     )
     .bind(new_id())
     .bind(user_id)
     .bind(new_id())
-    .bind(cookie_scope)
     .bind(&refresh_hash)
     .bind(ua)
     .bind(ip.as_deref())
@@ -425,7 +412,7 @@ pub async fn login(
         "USER_LOGIN",
         "user",
         Some(user_id),
-        serde_json::json!({ "scope": cookie_scope }),
+        serde_json::json!({}),
         ip.as_deref(),
     )
     .await?;
@@ -433,7 +420,7 @@ pub async fn login(
     record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "SUCCESS").await;
 
     let access_token = sign_access_token(&state.config, user_id, tenant_id, role)?;
-    let jar = jar.add(build_refresh_cookie(&state.config, cookie_scope, raw_refresh, false));
+    let jar = jar.add(build_refresh_cookie(&state.config, raw_refresh, false));
 
     Ok((
         jar,
@@ -457,25 +444,9 @@ pub async fn refresh(
     State(state): State<AppState>,
     headers: HeaderMap,
     jar: CookieJar,
-    body: Bytes,
 ) -> AppResult<(CookieJar, Json<AuthResponse>)> {
-    let parsed_req: Option<RefreshRequest> = if body.is_empty() {
-        None
-    } else {
-        serde_json::from_slice(&body).ok()
-    };
-    let scope = parsed_req
-        .and_then(|r| r.scope)
-        .unwrap_or_else(|| "OWNER".to_string());
-    let cookie_scope = if scope == "ADMIN" { "ADMIN" } else { "OWNER" };
-    let cookie_name = if cookie_scope == "ADMIN" {
-        ADMIN_REFRESH_COOKIE
-    } else {
-        OWNER_REFRESH_COOKIE
-    };
-
     let raw_token = jar
-        .get(cookie_name)
+        .get(REFRESH_COOKIE)
         .map(|c| c.value().to_string())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::unauthorized("MISSING_REFRESH", "No refresh session found"))?;
@@ -488,10 +459,10 @@ pub async fn refresh(
         .map(str::to_string);
 
     let mut tx = state.db.begin().await?;
-    let sess: Option<(Uuid, Uuid, Uuid, Option<chrono::DateTime<Utc>>, chrono::DateTime<Utc>, String)> =
+    let sess: Option<(Uuid, Uuid, Uuid, Option<chrono::DateTime<Utc>>, chrono::DateTime<Utc>)> =
         sqlx::query_as(
             r#"
-            SELECT id, user_id, family_id, revoked_at, expires_at, cookie_scope
+            SELECT id, user_id, family_id, revoked_at, expires_at
             FROM user_sessions
             WHERE refresh_token_hash = $1
             FOR UPDATE
@@ -501,7 +472,7 @@ pub async fn refresh(
         .fetch_optional(&mut *tx)
         .await?;
 
-    let Some((sess_id, user_id, family_id, revoked_at, expires_at, stored_scope)) = sess else {
+    let Some((sess_id, user_id, family_id, revoked_at, expires_at)) = sess else {
         return Err(AppError::unauthorized("INVALID_REFRESH", "Refresh session is invalid"));
     };
 
@@ -520,7 +491,7 @@ pub async fn refresh(
             "REFRESH_TOKEN_REUSE_DETECTED",
             "user_session",
             Some(family_id),
-            serde_json::json!({ "scope": stored_scope }),
+            serde_json::json!({}),
             ip.as_deref(),
         )
         .await?;
@@ -528,14 +499,14 @@ pub async fn refresh(
         return Err(AppError::unauthorized("SESSION_COMPROMISED", "Session revoked due to reuse detection. Please sign in again."));
     }
 
-    if expires_at <= Utc::now() || stored_scope != cookie_scope {
+    if expires_at <= Utc::now() {
         return Err(AppError::unauthorized("REFRESH_EXPIRED", "Refresh session expired"));
     }
 
-    let user_row: (Option<Uuid>, Option<String>, String, Option<String>, String, String, bool) =
+    let user_row: (Option<Uuid>, Option<String>, String, Option<String>, String, String, bool, bool) =
         sqlx::query_as(
             r#"
-            SELECT u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.role::text, u.is_active
+            SELECT u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.role::text, u.is_active, COALESCE(t.is_active, TRUE)
             FROM users u
             LEFT JOIN tenants t ON t.id = u.tenant_id
             WHERE u.id = $1
@@ -547,6 +518,9 @@ pub async fn refresh(
 
     if !user_row.6 {
         return Err(AppError::forbidden("ACCOUNT_DISABLED", "Account disabled"));
+    }
+    if !user_row.7 {
+        return Err(AppError::forbidden("TENANT_DISABLED", "This restaurant account has been disabled"));
     }
 
     let new_sess_id = new_id();
@@ -562,14 +536,13 @@ pub async fn refresh(
 
     sqlx::query(
         r#"
-        INSERT INTO user_sessions (id, user_id, family_id, cookie_scope, refresh_token_hash, user_agent, ip_address, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO user_sessions (id, user_id, family_id, refresh_token_hash, user_agent, ip_address, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         "#,
     )
     .bind(new_sess_id)
     .bind(user_id)
     .bind(family_id)
-    .bind(cookie_scope)
     .bind(&new_hash)
     .bind(ua)
     .bind(ip.as_deref())
@@ -581,7 +554,7 @@ pub async fn refresh(
 
     let role = parse_user_role(&user_row.5);
     let access_token = sign_access_token(&state.config, user_id, user_row.0, role)?;
-    let jar = jar.add(build_refresh_cookie(&state.config, cookie_scope, new_raw, false));
+    let jar = jar.add(build_refresh_cookie(&state.config, new_raw, false));
 
     Ok((
         jar,
@@ -604,32 +577,18 @@ pub async fn refresh(
 pub async fn logout(
     State(state): State<AppState>,
     jar: CookieJar,
-    body: Bytes,
 ) -> AppResult<(CookieJar, StatusCode)> {
-    let parsed_req: Option<RefreshRequest> = if body.is_empty() {
-        None
-    } else {
-        serde_json::from_slice(&body).ok()
-    };
-    let scope = parsed_req
-        .and_then(|r| r.scope)
-        .unwrap_or_else(|| "OWNER".to_string());
-    let cookie_scope = if scope == "ADMIN" { "ADMIN" } else { "OWNER" };
-    let cookie_name = if cookie_scope == "ADMIN" {
-        ADMIN_REFRESH_COOKIE
-    } else {
-        OWNER_REFRESH_COOKIE
-    };
-
-    if let Some(cookie) = jar.get(cookie_name) {
-        let token_hash = hash_token(cookie.value());
-        sqlx::query("UPDATE user_sessions SET revoked_at = now() WHERE refresh_token_hash = $1 AND revoked_at IS NULL")
-            .bind(token_hash)
-            .execute(&state.db)
-            .await?;
+    if let Some(cookie) = jar.get(REFRESH_COOKIE) {
+        let val = cookie.value().to_string();
+        if !val.is_empty() {
+            let token_hash = hash_token(&val);
+            sqlx::query("UPDATE user_sessions SET revoked_at = now() WHERE refresh_token_hash = $1 AND revoked_at IS NULL")
+                .bind(token_hash)
+                .execute(&state.db)
+                .await?;
+        }
     }
-
-    let jar = jar.add(build_refresh_cookie(&state.config, cookie_scope, String::new(), true));
+    let jar = jar.add(build_refresh_cookie(&state.config, String::new(), true));
     Ok((jar, StatusCode::NO_CONTENT))
 }
 
@@ -742,7 +701,6 @@ pub async fn logout_all(
     .await?;
     tx.commit().await?;
 
-    let scope = if user.role.is_platform_admin() { "ADMIN" } else { "OWNER" };
-    let jar = jar.add(build_refresh_cookie(&state.config, scope, String::new(), true));
+    let jar = jar.add(build_refresh_cookie(&state.config, String::new(), true));
     Ok((jar, StatusCode::NO_CONTENT))
 }

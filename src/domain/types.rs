@@ -90,14 +90,3 @@ pub enum DeviceRole {
     Captain,
     Kds,
 }
-
-impl DeviceRole {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::MasterPc => "MASTER_PC",
-            Self::SecondaryPc => "SECONDARY_PC",
-            Self::Captain => "CAPTAIN",
-            Self::Kds => "KDS",
-        }
-    }
-}

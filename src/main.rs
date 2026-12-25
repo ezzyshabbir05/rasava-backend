@@ -3,8 +3,8 @@ mod config;
 mod db;
 mod domain;
 mod error;
-mod licensing;
 mod routes;
+mod services;
 mod state;
 
 use anyhow::Result;
@@ -109,17 +109,18 @@ fn build_router(state: AppState) -> Router {
         .route("/auth/logout-all", post(routes::auth::logout_all))
         .route("/auth/change-password", post(routes::auth::change_password))
         .route("/auth/me", get(routes::auth::me))
-        // Public plans
+        // Public plans & server time (used by clock-skewed POS PCs to diagnose PoP drift)
         .route("/plans", get(routes::plans::list_plans))
+        .route("/time", get(routes::devices::server_time))
         // Tenant owner outlets, sync codes, devices
         .route("/outlets", get(routes::outlets::list_outlets).post(routes::outlets::create_outlet))
         .route("/outlets/{id}", patch(routes::outlets::update_outlet))
-        .route("/outlets/{id}/license", get(routes::outlets::get_outlet_license))
+        .route("/outlets/{id}/license", get(routes::outlets_billing::get_outlet_license))
         .route(
             "/outlets/{id}/payment-requests",
-            get(routes::outlets::list_payment_requests).post(routes::outlets::create_payment_request),
+            get(routes::outlets_billing::list_payment_requests).post(routes::outlets_billing::create_payment_request),
         )
-        .route("/receipts/{id}", get(routes::outlets::get_receipt))
+        .route("/receipts/{id}", get(routes::outlets_billing::get_receipt))
         .route(
             "/outlets/{id}/sync-codes",
             get(routes::outlets::list_sync_codes).post(routes::outlets::create_sync_code),
@@ -132,25 +133,45 @@ fn build_router(state: AppState) -> Router {
         .route("/devices/pair", post(routes::devices::pair_device))
         .route("/devices/heartbeat", post(routes::devices::heartbeat))
         .route("/devices/events", get(routes::devices::device_events))
+        .route("/devices/sync/pull", get(routes::outlet_config::device_sync_pull))
         .route("/devices/unlink", post(routes::devices::unlink_self))
+        // Outlet Billing Settings, Tax Groups, Roles & Staff PINs
+        .route(
+            "/outlets/{id}/settings",
+            get(routes::outlet_config::get_outlet_settings)
+                .put(routes::outlet_config::update_outlet_settings),
+        )
+        .route("/roles", get(routes::outlet_config::list_roles))
+        .route(
+            "/tax-groups",
+            get(routes::outlet_config::list_tax_groups)
+                .post(routes::outlet_config::create_tax_group),
+        )
+        .route(
+            "/staff",
+            get(routes::outlet_config::list_staff)
+                .post(routes::outlet_config::create_staff),
+        )
+        .route("/staff/{id}", patch(routes::outlet_config::update_staff))
         // Super-Admin Panel
         .route("/admin/overview", get(routes::admin::overview))
         .route("/admin/tenants", get(routes::admin::list_tenants))
         .route("/admin/outlets", get(routes::admin::list_outlets))
-        .route("/admin/outlets/bulk-license", post(routes::admin::bulk_license))
+        .route("/admin/outlets/bulk-license", post(routes::admin_licenses::bulk_license))
         .route("/admin/outlets/{id}", get(routes::admin::get_outlet_detail))
-        .route("/admin/outlets/{id}/license/activate", post(routes::admin::activate_license))
-        .route("/admin/outlets/{id}/license/renew", post(routes::admin::renew_license))
-        .route("/admin/outlets/{id}/license/extend", post(routes::admin::extend_license_days))
-        .route("/admin/outlets/{id}/license/suspend", post(routes::admin::suspend_license))
-        .route("/admin/outlets/{id}/license/reactivate", post(routes::admin::reactivate_license))
+        .route("/admin/outlets/{id}/compliance", patch(routes::admin::update_outlet_compliance))
+        .route("/admin/outlets/{id}/license/activate", post(routes::admin_licenses::activate_license))
+        .route("/admin/outlets/{id}/license/renew", post(routes::admin_licenses::renew_license))
+        .route("/admin/outlets/{id}/license/extend", post(routes::admin_licenses::extend_license_days))
+        .route("/admin/outlets/{id}/license/suspend", post(routes::admin_licenses::suspend_license))
+        .route("/admin/outlets/{id}/license/reactivate", post(routes::admin_licenses::reactivate_license))
         .route("/admin/outlets/{id}/sync-codes", post(routes::admin::create_sync_code_for_outlet))
         .route("/admin/outlets/{id}/pairing-attempts", get(routes::admin::list_pairing_attempts))
         .route("/admin/outlets/{id}/audit-logs", get(routes::admin::list_outlet_audit_logs))
-        .route("/admin/license-transactions/{id}/void", post(routes::admin::void_license_transaction))
-        .route("/admin/payment-requests", get(routes::admin::list_all_payment_requests))
-        .route("/admin/payment-requests/{id}/approve", post(routes::admin::approve_payment_request))
-        .route("/admin/payment-requests/{id}/reject", post(routes::admin::reject_payment_request))
+        .route("/admin/license-transactions/{id}/void", post(routes::admin_licenses::void_license_transaction))
+        .route("/admin/payment-requests", get(routes::admin_licenses::list_all_payment_requests))
+        .route("/admin/payment-requests/{id}/approve", post(routes::admin_licenses::approve_payment_request))
+        .route("/admin/payment-requests/{id}/reject", post(routes::admin_licenses::reject_payment_request))
         .route("/admin/plans/{id}", patch(routes::admin::update_plan))
         .route("/admin/devices/{id}/revoke", post(routes::admin::revoke_device))
         .route("/admin/audit-logs", get(routes::admin::list_audit_logs));

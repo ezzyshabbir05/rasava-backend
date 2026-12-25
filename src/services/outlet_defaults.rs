@@ -1,0 +1,237 @@
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::domain::new_id;
+use crate::error::AppResult;
+
+/// Idempotently seeds sensible India-first defaults for a tenant & outlet.
+pub async fn ensure_outlet_defaults(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO outlet_sync_cursors (outlet_id, tenant_id) VALUES ($1, $2) ON CONFLICT (outlet_id) DO NOTHING",
+    )
+    .bind(outlet_id)
+    .bind(tenant_id)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO outlet_settings (outlet_id, tenant_id) VALUES ($1, $2) ON CONFLICT (outlet_id) DO NOTHING",
+    )
+    .bind(outlet_id)
+    .bind(tenant_id)
+    .execute(&mut **tx)
+    .await?;
+
+    let default_taxes = [
+        ("Exempt 0%", "EXEMPT", serde_json::json!([]), false, false),
+        (
+            "GST 5%",
+            "GST",
+            serde_json::json!([
+                { "code": "CGST", "name": "CGST", "rate_bps": 250 },
+                { "code": "SGST", "name": "SGST", "rate_bps": 250 }
+            ]),
+            false,
+            true,
+        ),
+        (
+            "GST 18%",
+            "GST",
+            serde_json::json!([
+                { "code": "CGST", "name": "CGST", "rate_bps": 900 },
+                { "code": "SGST", "name": "SGST", "rate_bps": 900 }
+            ]),
+            false,
+            false,
+        ),
+    ];
+    for (name, regime, comps, inclusive, is_def) in default_taxes {
+        sqlx::query(
+            r#"
+            INSERT INTO tax_groups (id, tenant_id, name, tax_regime, components_json, is_inclusive, is_default)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (tenant_id, name) DO NOTHING
+            "#,
+        )
+        .bind(new_id())
+        .bind(tenant_id)
+        .bind(name)
+        .bind(regime)
+        .bind(comps)
+        .bind(inclusive)
+        .bind(is_def)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for (code, label, req_tbl, req_addr, req_ph, order) in [
+        ("DINE_IN", "Dine-In", true, false, false, 1i16),
+        ("TAKEAWAY", "Takeaway", false, false, false, 2i16),
+        ("DELIVERY", "Delivery", false, true, true, 3i16),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO order_channels (id, tenant_id, code, label, requires_table, requires_address, requires_phone, display_order)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT (tenant_id, code) DO NOTHING
+            "#,
+        )
+        .bind(new_id())
+        .bind(tenant_id)
+        .bind(code)
+        .bind(label)
+        .bind(req_tbl)
+        .bind(req_addr)
+        .bind(req_ph)
+        .bind(order)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for (code, name, is_credit, req_ref, req_cust, order) in [
+        ("CASH", "Cash", false, false, false, 1i16),
+        ("UPI", "UPI", false, true, false, 2i16),
+        ("CARD", "Card", false, true, false, 3i16),
+        ("CREDIT", "Credit / Khata", true, false, true, 4i16),
+        ("COMP", "Complimentary", false, false, false, 5i16),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO payment_methods (id, tenant_id, code, name, is_credit, requires_reference, requires_customer, display_order)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT (tenant_id, code) DO NOTHING
+            "#,
+        )
+        .bind(new_id())
+        .bind(tenant_id)
+        .bind(code)
+        .bind(name)
+        .bind(is_credit)
+        .bind(req_ref)
+        .bind(req_cust)
+        .bind(order)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for (code, name, order) in [
+        ("MAIN", "Main Kitchen", 1i16),
+        ("TANDOOR", "Tandoor", 2i16),
+        ("BAR", "Bar & Beverages", 3i16),
+        ("DESSERT", "Desserts", 4i16),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO kitchen_stations (id, tenant_id, outlet_id, code, name, display_order)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (outlet_id, code) DO NOTHING
+            "#,
+        )
+        .bind(new_id())
+        .bind(tenant_id)
+        .bind(outlet_id)
+        .bind(code)
+        .bind(name)
+        .bind(order)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for (reason, order) in [
+        ("Guest changed mind", 1i16),
+        ("Wrong item punched", 2i16),
+        ("Out of stock", 3i16),
+        ("Duplicate order", 4i16),
+        ("Delayed preparation", 5i16),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO cancellation_reasons (id, tenant_id, reason, display_order)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (tenant_id, reason) DO NOTHING
+            "#,
+        )
+        .bind(new_id())
+        .bind(tenant_id)
+        .bind(reason)
+        .bind(order)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let existing_presets: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM cooking_instruction_presets WHERE tenant_id = $1 AND outlet_id IS NULL",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if existing_presets == 0 {
+        for (i, label) in ["Jain", "No Onion / Garlic", "Less Spicy", "Extra Spicy", "No Sugar", "Kids Mild"]
+            .iter()
+            .enumerate()
+        {
+            sqlx::query(
+                "INSERT INTO cooking_instruction_presets (id, tenant_id, outlet_id, label, display_order) VALUES ($1, $2, NULL, $3, $4)",
+            )
+            .bind(new_id())
+            .bind(tenant_id)
+            .bind(*label)
+            .bind(i as i16 + 1)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+
+    for (name, desc, is_sys, is_super, perms, max_disc, max_void) in [
+        ("Owner", "Full outlet control", true, true, serde_json::json!(["*"]), 100.0f64, 1_000_000_00i64),
+        (
+            "Manager",
+            "Daily ops, discounts, cancellations & day-end",
+            true,
+            false,
+            serde_json::json!([
+                "pos.order", "pos.settle", "pos.refund", "pos.void_item", "pos.reopen",
+                "pos.discount", "kds.manage", "menu.manage", "reports.view",
+                "customers.manage", "reservations.manage"
+            ]),
+            50.0f64,
+            500_000i64,
+        ),
+        (
+            "Biller",
+            "Billing, payments & order punching",
+            true,
+            false,
+            serde_json::json!(["pos.order", "pos.settle", "pos.discount", "customers.manage", "reservations.manage"]),
+            10.0f64,
+            0i64,
+        ),
+        ("Captain", "Table orders & KOT punching", true, false, serde_json::json!(["pos.order", "kds.manage", "reservations.manage"]), 0.0f64, 0i64),
+        ("Chef", "Kitchen Display (KDS) only", true, false, serde_json::json!(["kds.manage"]), 0.0f64, 0i64),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO roles (id, tenant_id, name, description, is_system, is_super_role, permissions_json, max_discount_pct, max_void_minor)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (tenant_id, name) DO NOTHING
+            "#,
+        )
+        .bind(new_id())
+        .bind(tenant_id)
+        .bind(name)
+        .bind(desc)
+        .bind(is_sys)
+        .bind(is_super)
+        .bind(perms)
+        .bind(max_disc)
+        .bind(max_void)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
+}

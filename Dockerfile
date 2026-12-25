@@ -8,7 +8,7 @@ COPY Cargo.toml Cargo.lock* ./
 COPY migrations ./migrations
 COPY src ./src
 
-RUN cargo build --release --locked || cargo build --release
+RUN cargo build --release --locked
 
 # Minimal runtime image
 FROM debian:bookworm-slim AS runtime

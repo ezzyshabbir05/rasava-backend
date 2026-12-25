@@ -17,8 +17,7 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::domain::{DeviceRole, UserRole};
 
-pub const OWNER_REFRESH_COOKIE: &str = "rasava_owner_rt";
-pub const ADMIN_REFRESH_COOKIE: &str = "rasava_admin_rt";
+pub const REFRESH_COOKIE: &str = "rasava_rt";
 
 pub fn hash_password(plain: &str) -> AppResult<String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -85,18 +84,6 @@ pub struct AccessClaims {
     pub exp: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceClaims {
-    pub did: Uuid,
-    pub tid: Uuid,
-    pub oid: Uuid,
-    pub drole: String,
-    pub typ: String, // "DEVICE"
-    pub iss: String,
-    pub iat: i64,
-    pub exp: i64,
-}
-
 pub fn sign_access_token(
     config: &AppConfig,
     user_id: Uuid,
@@ -122,45 +109,20 @@ pub fn sign_access_token(
     .map_err(|e| AppError::internal(format!("jwt sign failed: {e}")))
 }
 
-pub fn sign_device_token(
-    config: &AppConfig,
-    device_id: Uuid,
-    tenant_id: Uuid,
-    outlet_id: Uuid,
-    role: DeviceRole,
-) -> AppResult<String> {
-    let now = Utc::now();
-    let exp = now + Duration::days(30);
-    let claims = DeviceClaims {
-        did: device_id,
-        tid: tenant_id,
-        oid: outlet_id,
-        drole: role.as_str().to_string(),
-        typ: "DEVICE".to_string(),
-        iss: config.public_api_url.clone(),
-        iat: now.timestamp(),
-        exp: exp.timestamp(),
-    };
-    encode(
-        &Header::default(),
-        &claims,
-        &EncodingKey::from_secret(config.jwt_secret.as_bytes()),
-    )
-    .map_err(|e| AppError::internal(format!("device jwt sign failed: {e}")))
+/// Issues a fresh opaque 256-bit device bearer token (`rdt_<hex>`).
+/// Only its SHA-256 hash is ever persisted in PostgreSQL `device_tokens`.
+pub fn generate_device_token() -> (String, String) {
+    let raw = format!("rdt_{}", generate_opaque_token());
+    let hash = hash_token(&raw);
+    (raw, hash)
 }
 
 pub fn build_refresh_cookie(
     config: &AppConfig,
-    scope: &str,
     raw_token: String,
     clear: bool,
 ) -> Cookie<'static> {
-    let name = if scope == "ADMIN" {
-        ADMIN_REFRESH_COOKIE
-    } else {
-        OWNER_REFRESH_COOKIE
-    };
-    let mut b = Cookie::build((name, if clear { String::new() } else { raw_token }))
+    let mut b = Cookie::build((REFRESH_COOKIE, if clear { String::new() } else { raw_token }))
         .path("/api/v1/auth")
         .http_only(true)
         .secure(config.cookie_secure)
@@ -234,10 +196,36 @@ impl FromRequestParts<AppState> for AuthUser {
             return Err(AppError::unauthorized("INVALID_TOKEN_TYPE", "Invalid token type"));
         }
 
+        // Lightweight indexed DB check so disabled users/tenants or role changes take effect immediately.
+        let active_row: Option<(bool, String, Option<Uuid>, bool)> = sqlx::query_as(
+            r#"
+            SELECT u.is_active, u.role::text, u.tenant_id, COALESCE(t.is_active, TRUE)
+            FROM users u
+            LEFT JOIN tenants t ON t.id = u.tenant_id
+            WHERE u.id = $1
+            "#,
+        )
+        .bind(decoded.claims.sub)
+        .fetch_optional(&state.db)
+        .await?;
+
+        let Some((user_active, db_role, db_tenant_id, tenant_active)) = active_row else {
+            return Err(AppError::unauthorized("USER_NOT_FOUND", "Account no longer exists"));
+        };
+        if !user_active {
+            return Err(AppError::forbidden("ACCOUNT_DISABLED", "This account has been disabled"));
+        }
+        if !tenant_active {
+            return Err(AppError::forbidden("TENANT_DISABLED", "This restaurant account has been disabled"));
+        }
+        if db_role != decoded.claims.role || db_tenant_id != decoded.claims.tid {
+            return Err(AppError::unauthorized("TOKEN_STALE", "Account permissions changed. Please sign in again."));
+        }
+
         Ok(Self {
             user_id: decoded.claims.sub,
-            tenant_id: decoded.claims.tid,
-            role: parse_user_role(&decoded.claims.role),
+            tenant_id: db_tenant_id,
+            role: parse_user_role(&db_role),
         })
     }
 }
@@ -285,13 +273,18 @@ impl FromRequestParts<AppState> for TenantUser {
     }
 }
 
-/// Paired POS Device extractor from Bearer device JWT.
+/// Paired POS Device extracted from opaque DB-backed rotating bearer token (`device_tokens`).
 #[derive(Debug, Clone)]
 pub struct DeviceAuth {
     pub device_id: Uuid,
     pub tenant_id: Uuid,
     pub outlet_id: Uuid,
     pub role: DeviceRole,
+    pub status: String,
+    pub revoked_reason: Option<String>,
+    pub pubkey_b64: String,
+    pub rotated_at: chrono::DateTime<Utc>,
+    pub used_previous_token: bool,
 }
 
 impl FromRequestParts<AppState> for DeviceAuth {
@@ -300,22 +293,53 @@ impl FromRequestParts<AppState> for DeviceAuth {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
         let token = extract_bearer(&parts.headers)
             .ok_or_else(|| AppError::unauthorized("MISSING_DEVICE_TOKEN", "Missing device Bearer token"))?;
-        let mut validation = Validation::default();
-        validation.set_issuer(&[&state.config.public_api_url]);
-        let decoded = decode::<DeviceClaims>(
-            token,
-            &DecodingKey::from_secret(state.config.jwt_secret.as_bytes()),
-            &validation,
-        )
-        .map_err(|_| AppError::unauthorized("INVALID_DEVICE_TOKEN", "Device token is invalid or expired"))?;
-        if decoded.claims.typ != "DEVICE" {
-            return Err(AppError::unauthorized("INVALID_TOKEN_TYPE", "Expected device token"));
+        let tok_hash = hash_token(token);
+
+        let row: Option<(Uuid, Uuid, Uuid, String, String, Option<String>, String, chrono::DateTime<Utc>, bool)> =
+            sqlx::query_as(
+                r#"
+                SELECT
+                  d.id, d.tenant_id, d.outlet_id, d.role::text, d.status::text,
+                  d.revoked_reason, d.device_pubkey_b64, dt.rotated_at,
+                  (dt.prev_token_hash = $1) AS used_prev
+                FROM device_tokens dt
+                JOIN devices d ON d.id = dt.device_id
+                WHERE dt.token_hash = $1
+                   OR (dt.prev_token_hash = $1 AND dt.prev_token_grace_until > now())
+                "#,
+            )
+            .bind(&tok_hash)
+            .fetch_optional(&state.db)
+            .await?;
+
+        let Some((device_id, tenant_id, outlet_id, role_str, status, revoked_reason, pubkey_b64, rotated_at, used_previous_token)) = row
+        else {
+            return Err(AppError::unauthorized(
+                "INVALID_DEVICE_TOKEN",
+                "Device credentials are invalid or have been replaced.",
+            ));
+        };
+
+        // Once the client presents the latest token, immediately expire any previous grace token.
+        if !used_previous_token {
+            let _ = sqlx::query(
+                "UPDATE device_tokens SET prev_token_hash = NULL, prev_token_grace_until = NULL WHERE device_id = $1 AND prev_token_hash IS NOT NULL",
+            )
+            .bind(device_id)
+            .execute(&state.db)
+            .await;
         }
+
         Ok(Self {
-            device_id: decoded.claims.did,
-            tenant_id: decoded.claims.tid,
-            outlet_id: decoded.claims.oid,
-            role: parse_device_role(&decoded.claims.drole),
+            device_id,
+            tenant_id,
+            outlet_id,
+            role: parse_device_role(&role_str),
+            status,
+            revoked_reason,
+            pubkey_b64,
+            rotated_at,
+            used_previous_token,
         })
     }
 }
