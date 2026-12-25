@@ -51,6 +51,32 @@ pub struct RefreshRequest {
     pub scope: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+async fn record_auth_attempt(
+    pool: &sqlx::PgPool,
+    action: &str,
+    ip: &str,
+    email: Option<&str>,
+    outcome: &str,
+) {
+    let email_hash = email.map(|e| hash_token(&e.trim().to_lowercase()));
+    let _ = sqlx::query(
+        "INSERT INTO auth_attempts (id, action, ip_address, email_hash, outcome) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(new_id())
+    .bind(action)
+    .bind(ip)
+    .bind(email_hash)
+    .bind(outcome)
+    .execute(pool)
+    .await;
+}
+
 #[derive(Debug, Serialize)]
 pub struct UserProfile {
     pub id: Uuid,
@@ -80,6 +106,22 @@ pub async fn register(
     jar: CookieJar,
     Json(req): Json<RegisterRequest>,
 ) -> AppResult<(StatusCode, CookieJar, Json<AuthResponse>)> {
+    let ip_opt = extract_client_ip(&headers);
+    let ip_key = ip_opt.as_deref().unwrap_or("unknown");
+    let reg_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM auth_attempts WHERE action = 'REGISTER' AND ip_address = $1 AND attempted_at > now() - interval '60 minutes'",
+    )
+    .bind(ip_key)
+    .fetch_one(&state.db)
+    .await?;
+    if reg_count >= 10 {
+        record_auth_attempt(&state.db, "REGISTER", ip_key, Some(&req.email), "RATE_LIMITED").await;
+        return Err(AppError::too_many_requests(
+            "REGISTER_RATE_LIMITED",
+            "Too many registration attempts from this network. Please try again later.",
+        ));
+    }
+
     let email = req.email.trim().to_lowercase();
     if !email.contains('@') || email.len() < 5 {
         return Err(AppError::bad_request("INVALID_EMAIL", "Please provide a valid email address"));
@@ -247,6 +289,7 @@ pub async fn register(
     .await?;
 
     tx.commit().await?;
+    record_auth_attempt(&state.db, "REGISTER", ip_key, Some(&email), "SUCCESS").await;
 
     let access_token = sign_access_token(&state.config, user_id, Some(tenant_id), UserRole::TenantOwner)?;
     let jar = jar.add(build_refresh_cookie(&state.config, "OWNER", raw_refresh, false));
@@ -277,6 +320,31 @@ pub async fn login(
     Json(req): Json<LoginRequest>,
 ) -> AppResult<(CookieJar, Json<AuthResponse>)> {
     let email = req.email.trim().to_lowercase();
+    let ip = extract_client_ip(&headers);
+    let ip_key = ip.as_deref().unwrap_or("unknown");
+
+    let (failed_cnt, total_cnt): (i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+          COUNT(*) FILTER (WHERE outcome <> 'SUCCESS')::bigint,
+          COUNT(*)::bigint
+        FROM auth_attempts
+        WHERE action = 'LOGIN'
+          AND ip_address = $1
+          AND attempted_at > now() - interval '15 minutes'
+        "#,
+    )
+    .bind(ip_key)
+    .fetch_one(&state.db)
+    .await?;
+    if failed_cnt >= 10 || total_cnt >= 30 {
+        record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "RATE_LIMITED").await;
+        return Err(AppError::too_many_requests(
+            "LOGIN_RATE_LIMITED",
+            "Too many sign-in attempts. Please wait 15 minutes and try again.",
+        ));
+    }
+
     let row: Option<(Uuid, Option<Uuid>, Option<String>, String, Option<String>, String, String, String, bool)> =
         sqlx::query_as(
             r#"
@@ -292,14 +360,17 @@ pub async fn login(
 
     let Some((user_id, tenant_id, tenant_name, user_email, phone, full_name, password_hash, role_text, is_active)) = row
     else {
+        record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "INVALID").await;
         return Err(AppError::unauthorized("INVALID_CREDENTIALS", "Invalid email or password"));
     };
 
     if !is_active {
+        record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "DISABLED").await;
         return Err(AppError::forbidden("ACCOUNT_DISABLED", "This account has been disabled"));
     }
 
     if !verify_password(&req.password, &password_hash) {
+        record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "INVALID").await;
         return Err(AppError::unauthorized("INVALID_CREDENTIALS", "Invalid email or password"));
     }
 
@@ -359,6 +430,7 @@ pub async fn login(
     )
     .await?;
     tx.commit().await?;
+    record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "SUCCESS").await;
 
     let access_token = sign_access_token(&state.config, user_id, tenant_id, role)?;
     let jar = jar.add(build_refresh_cookie(&state.config, cookie_scope, raw_refresh, false));
@@ -586,4 +658,91 @@ pub async fn me(
         full_name: row.4,
         role: parse_user_role(&row.5),
     }))
+}
+
+pub async fn change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: AuthUser,
+    Json(req): Json<ChangePasswordRequest>,
+) -> AppResult<StatusCode> {
+    if req.new_password.len() < 8 {
+        return Err(AppError::bad_request(
+            "WEAK_PASSWORD",
+            "New password must be at least 8 characters long",
+        ));
+    }
+    let ip = extract_client_ip(&headers);
+    let ip_key = ip.as_deref().unwrap_or("unknown");
+
+    let (password_hash, email): (String, String) =
+        sqlx::query_as("SELECT password_hash, email::text FROM users WHERE id = $1")
+            .bind(user.user_id)
+            .fetch_one(&state.db)
+            .await?;
+
+    if !verify_password(&req.current_password, &password_hash) {
+        record_auth_attempt(&state.db, "CHANGE_PASSWORD", ip_key, Some(&email), "INVALID").await;
+        return Err(AppError::unauthorized("INVALID_CREDENTIALS", "Current password is incorrect"));
+    }
+
+    let new_hash = hash_password(&req.new_password)?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(user.user_id)
+        .bind(&new_hash)
+        .execute(&mut *tx)
+        .await?;
+    // Revoke all refresh sessions so stolen sessions cannot persist after password change
+    sqlx::query("UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user.user_id)
+        .execute(&mut *tx)
+        .await?;
+    record_audit(
+        &mut tx,
+        user.tenant_id,
+        None,
+        Some(user.user_id),
+        Some(user.role.as_str()),
+        "USER_PASSWORD_CHANGE",
+        "user",
+        Some(user.user_id),
+        serde_json::json!({}),
+        ip.as_deref(),
+    )
+    .await?;
+    tx.commit().await?;
+    record_auth_attempt(&state.db, "CHANGE_PASSWORD", ip_key, Some(&email), "SUCCESS").await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn logout_all(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    user: AuthUser,
+) -> AppResult<(CookieJar, StatusCode)> {
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user.user_id)
+        .execute(&mut *tx)
+        .await?;
+    record_audit(
+        &mut tx,
+        user.tenant_id,
+        None,
+        Some(user.user_id),
+        Some(user.role.as_str()),
+        "USER_LOGOUT_ALL",
+        "user",
+        Some(user.user_id),
+        serde_json::json!({}),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let scope = if user.role.is_platform_admin() { "ADMIN" } else { "OWNER" };
+    let jar = jar.add(build_refresh_cookie(&state.config, scope, String::new(), true));
+    Ok((jar, StatusCode::NO_CONTENT))
 }

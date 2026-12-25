@@ -8,8 +8,6 @@ pub const MONTHLY_PRICE_PAISE: i64 = 74_900; // ₹749
 pub const QUARTERLY_PRICE_PAISE: i64 = 209_900; // ₹2,099
 pub const YEARLY_PRICE_PAISE: i64 = 829_900; // ₹8,299 (12 + 1 free = 13 months)
 
-pub const DEFAULT_GRACE_DAYS: i64 = 7;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LicenseWindow {
     pub starts_at: DateTime<Utc>,

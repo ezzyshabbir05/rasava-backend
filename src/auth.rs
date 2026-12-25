@@ -183,11 +183,16 @@ pub fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 pub fn extract_client_ip(headers: &HeaderMap) -> Option<String> {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        return xff.split(',').next().map(|s| s.trim().to_string());
-    }
+    // Prefer proxy-overwritten X-Real-IP (set by Caddy `header_up X-Real-IP {remote_host}`)
+    // so clients cannot spoof X-Forwarded-For to bypass pairing rate limits.
     if let Some(real) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        return Some(real.trim().to_string());
+        let ip = real.trim();
+        if !ip.is_empty() {
+            return Some(ip.to_string());
+        }
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        return xff.split(',').next_back().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     }
     None
 }

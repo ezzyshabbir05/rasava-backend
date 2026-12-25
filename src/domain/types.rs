@@ -101,29 +101,3 @@ impl DeviceRole {
         }
     }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DeviceStatus {
-    Active,
-    Revoked,
-    Unlinked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SyncCodeStatus {
-    Active,
-    Used,
-    Expired,
-    Revoked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum BillingCycle {
-    Monthly,
-    Quarterly,
-    Yearly,
-    Custom,
-}

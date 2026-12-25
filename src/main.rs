@@ -106,6 +106,8 @@ fn build_router(state: AppState) -> Router {
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/refresh", post(routes::auth::refresh))
         .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/logout-all", post(routes::auth::logout_all))
+        .route("/auth/change-password", post(routes::auth::change_password))
         .route("/auth/me", get(routes::auth::me))
         // Public plans
         .route("/plans", get(routes::plans::list_plans))
@@ -121,6 +123,7 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets/{id}/devices", get(routes::outlets::list_devices))
         .route("/devices/{id}/revoke", post(routes::outlets::revoke_device))
         // Client PC / Device API
+        .route("/devices/pair/preview", post(routes::devices::preview_sync_code))
         .route("/devices/pair", post(routes::devices::pair_device))
         .route("/devices/heartbeat", post(routes::devices::heartbeat))
         .route("/devices/unlink", post(routes::devices::unlink_self))
@@ -135,6 +138,7 @@ fn build_router(state: AppState) -> Router {
         .route("/admin/outlets/{id}/license/suspend", post(routes::admin::suspend_license))
         .route("/admin/outlets/{id}/license/reactivate", post(routes::admin::reactivate_license))
         .route("/admin/outlets/{id}/sync-codes", post(routes::admin::create_sync_code_for_outlet))
+        .route("/admin/outlets/{id}/pairing-attempts", get(routes::admin::list_pairing_attempts))
         .route("/admin/plans/{id}", patch(routes::admin::update_plan))
         .route("/admin/devices/{id}/revoke", post(routes::admin::revoke_device))
         .route("/admin/audit-logs", get(routes::admin::list_audit_logs));
@@ -189,6 +193,27 @@ async fn main() -> Result<()> {
         config: config.clone(),
     };
     bootstrap_super_admin(&state).await?;
+
+    // Daily hygiene job: prune expired idempotency keys, old rate-limit logs & revoked sessions
+    let cleanup_db = state.db.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+        loop {
+            interval.tick().await;
+            let _ = sqlx::query("DELETE FROM idempotency_keys WHERE expires_at < now()")
+                .execute(&cleanup_db)
+                .await;
+            let _ = sqlx::query("DELETE FROM sync_code_attempts WHERE attempted_at < now() - interval '30 days'")
+                .execute(&cleanup_db)
+                .await;
+            let _ = sqlx::query("DELETE FROM auth_attempts WHERE attempted_at < now() - interval '30 days'")
+                .execute(&cleanup_db)
+                .await;
+            let _ = sqlx::query("DELETE FROM user_sessions WHERE (expires_at < now() - interval '30 days') OR (revoked_at < now() - interval '30 days')")
+                .execute(&cleanup_db)
+                .await;
+        }
+    });
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;

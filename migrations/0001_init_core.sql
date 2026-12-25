@@ -1,12 +1,12 @@
 -- =====================================================================
--- Rasava POS Cloud — Initial PostgreSQL 19 Schema (Phase 1)
+-- Rasava POS Cloud — Clean PostgreSQL 19 Schema (Phase 1)
 -- Multi-tenant, India-first, No GST on SaaS billing, Unlimited devices,
--- No free trial (new outlets start PENDING_ACTIVATION).
+-- Strictly 1 active Master Station per outlet, Server-assigned terminal
+-- identity, No free trial (new outlets start PENDING_ACTIVATION).
 -- =====================================================================
 
 CREATE EXTENSION IF NOT EXISTS citext;
 
--- Enums (kept clean; status/role strings also work smoothly via ::text casts in SQLx)
 CREATE TYPE user_role AS ENUM (
   'SUPER_ADMIN',
   'SUPPORT_ADMIN',
@@ -52,7 +52,6 @@ CREATE TYPE billing_cycle AS ENUM (
   'CUSTOM'
 );
 
--- Utility trigger for updated_at
 CREATE OR REPLACE FUNCTION set_updated_at()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -130,27 +129,23 @@ CREATE TRIGGER trg_outlets_updated_at BEFORE UPDATE ON outlets FOR EACH ROW EXEC
 
 -- 4. License Plan Catalog (Flat ₹749 / ₹2,099 / ₹8,299 + 1 free month, No GST, Unlimited devices)
 CREATE TABLE license_plans (
-  id                       UUID PRIMARY KEY,
-  code                     TEXT UNIQUE NOT NULL,
-  name                     TEXT NOT NULL,
-  description              TEXT NOT NULL DEFAULT '',
-  billing_cycle            billing_cycle NOT NULL,
-  price_minor              BIGINT NOT NULL CHECK (price_minor >= 0),
-  currency_code            CHAR(3) NOT NULL DEFAULT 'INR',
-  is_tax_applicable        BOOLEAN NOT NULL DEFAULT FALSE,
-  gst_rate_bps             INTEGER NOT NULL DEFAULT 0 CHECK (gst_rate_bps >= 0 AND gst_rate_bps <= 5000),
-  paid_months              SMALLINT NOT NULL CHECK (paid_months > 0),
-  bonus_months             SMALLINT NOT NULL DEFAULT 0 CHECK (bonus_months >= 0),
-  grace_days               SMALLINT NOT NULL DEFAULT 7 CHECK (grace_days >= 0),
-  max_master_terminals     SMALLINT,              -- NULL = Unlimited
-  max_secondary_terminals  SMALLINT,              -- NULL = Unlimited
-  max_captain_devices      SMALLINT,              -- NULL = Unlimited
-  max_kds_devices          SMALLINT,              -- NULL = Unlimited
-  features_json            JSONB NOT NULL DEFAULT '{}'::jsonb,
-  is_active                BOOLEAN NOT NULL DEFAULT TRUE,
-  sort_order               SMALLINT NOT NULL DEFAULT 0,
-  created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
+  id                UUID PRIMARY KEY,
+  code              TEXT UNIQUE NOT NULL,
+  name              TEXT NOT NULL,
+  description       TEXT NOT NULL DEFAULT '',
+  billing_cycle     billing_cycle NOT NULL,
+  price_minor       BIGINT NOT NULL CHECK (price_minor >= 0),
+  currency_code     CHAR(3) NOT NULL DEFAULT 'INR',
+  is_tax_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  gst_rate_bps      INTEGER NOT NULL DEFAULT 0 CHECK (gst_rate_bps >= 0 AND gst_rate_bps <= 5000),
+  paid_months       SMALLINT NOT NULL CHECK (paid_months > 0),
+  bonus_months      SMALLINT NOT NULL DEFAULT 0 CHECK (bonus_months >= 0),
+  grace_days        SMALLINT NOT NULL DEFAULT 7 CHECK (grace_days >= 0),
+  features_json     JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_active         BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order        SMALLINT NOT NULL DEFAULT 0,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TRIGGER trg_license_plans_updated_at BEFORE UPDATE ON license_plans FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
@@ -200,24 +195,7 @@ CREATE TABLE license_transactions (
 );
 CREATE INDEX idx_license_tx_outlet ON license_transactions(outlet_id, created_at DESC);
 
--- 7. Sync Codes (Single-use, CSPRNG, SHA-256 hashed device pairing tokens)
-CREATE TABLE sync_codes (
-  id               UUID PRIMARY KEY,
-  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  outlet_id        UUID NOT NULL REFERENCES outlets(id) ON DELETE CASCADE,
-  code_hash        TEXT UNIQUE NOT NULL,
-  code_masked      TEXT NOT NULL,                 -- e.g. ABCD-****-9MPX
-  target_role      device_role NOT NULL DEFAULT 'MASTER_PC',
-  status           sync_code_status NOT NULL DEFAULT 'ACTIVE',
-  expires_at       TIMESTAMPTZ NOT NULL,
-  used_at          TIMESTAMPTZ,
-  used_by_device   UUID,
-  created_by       UUID REFERENCES users(id),
-  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_sync_codes_outlet ON sync_codes(outlet_id, created_at DESC);
-
--- 8. Registered Devices / Terminals
+-- 7. Registered Devices / Terminals (strictly 1 active MASTER_PC per outlet)
 CREATE TABLE devices (
   id                 UUID PRIMARY KEY,
   tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -227,7 +205,7 @@ CREATE TABLE devices (
   role               device_role NOT NULL,
   status             device_status NOT NULL DEFAULT 'ACTIVE',
   device_pubkey_b64  TEXT NOT NULL,
-  refresh_token_hash TEXT,
+  hardware_id_hash   TEXT,
   os_info            TEXT,
   app_version        TEXT,
   last_ip            TEXT,
@@ -238,8 +216,59 @@ CREATE TABLE devices (
   UNIQUE (outlet_id, device_code)
 );
 CREATE INDEX idx_devices_outlet ON devices(outlet_id, paired_at DESC);
+CREATE UNIQUE INDEX idx_devices_active_pubkey ON devices(device_pubkey_b64) WHERE status = 'ACTIVE';
+CREATE UNIQUE INDEX idx_devices_one_active_master_per_outlet ON devices(outlet_id) WHERE role = 'MASTER_PC' AND status = 'ACTIVE';
 
--- 9. User Refresh Sessions (Rotation + Family Reuse Detection per OWASP)
+-- 8. Master Station Sync Codes (Single-use, CSPRNG, SHA-256 hashed, server-assigned identity)
+CREATE TABLE sync_codes (
+  id                   UUID PRIMARY KEY,
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id            UUID NOT NULL REFERENCES outlets(id) ON DELETE CASCADE,
+  code_hash            TEXT UNIQUE NOT NULL,
+  code_masked          TEXT NOT NULL,             -- e.g. ABCD-****-9MPX
+  assigned_device_code TEXT NOT NULL,             -- e.g. POS-M-AB12C
+  assigned_device_name TEXT NOT NULL,             -- e.g. Main Cash Counter
+  is_transfer          BOOLEAN NOT NULL DEFAULT FALSE,
+  replaces_device_id   UUID REFERENCES devices(id) ON DELETE SET NULL,
+  status               sync_code_status NOT NULL DEFAULT 'ACTIVE',
+  expires_at           TIMESTAMPTZ NOT NULL,
+  used_at              TIMESTAMPTZ,
+  used_by_device       UUID REFERENCES devices(id) ON DELETE SET NULL,
+  used_ip              TEXT,
+  revoked_at           TIMESTAMPTZ,
+  revoked_by           UUID REFERENCES users(id),
+  revoked_reason       TEXT,
+  created_by           UUID REFERENCES users(id),
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, assigned_device_code)
+);
+CREATE INDEX idx_sync_codes_outlet ON sync_codes(outlet_id, created_at DESC);
+CREATE INDEX idx_sync_codes_active_outlet ON sync_codes(outlet_id, expires_at) WHERE status = 'ACTIVE';
+
+-- 9. Persistent Rate Limiting & Forensic Logs (Pairing + Auth)
+CREATE TABLE sync_code_attempts (
+  id           UUID PRIMARY KEY,
+  ip_address   TEXT NOT NULL,
+  code_prefix  TEXT,
+  outcome      TEXT NOT NULL,
+  outlet_id    UUID,
+  attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_sync_attempts_ip_time ON sync_code_attempts(ip_address, attempted_at DESC);
+CREATE INDEX idx_sync_attempts_time ON sync_code_attempts(attempted_at DESC);
+
+CREATE TABLE auth_attempts (
+  id           UUID PRIMARY KEY,
+  action       TEXT NOT NULL,                     -- LOGIN | REGISTER | CHANGE_PASSWORD
+  ip_address   TEXT NOT NULL,
+  email_hash   TEXT,                              -- SHA-256 hex of lowercased email (no PII)
+  outcome      TEXT NOT NULL,
+  attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_auth_attempts_ip_time ON auth_attempts(action, ip_address, attempted_at DESC);
+CREATE INDEX idx_auth_attempts_time ON auth_attempts(attempted_at DESC);
+
+-- 10. User Refresh Sessions (Rotation + Family Reuse Detection per OWASP)
 CREATE TABLE user_sessions (
   id                 UUID PRIMARY KEY,
   user_id            UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -256,7 +285,7 @@ CREATE TABLE user_sessions (
 CREATE INDEX idx_user_sessions_family ON user_sessions(family_id);
 CREATE INDEX idx_user_sessions_user ON user_sessions(user_id);
 
--- 10. Audit Logs (Immutable security & billing event log)
+-- 11. Audit Logs (Immutable security & billing event log)
 CREATE TABLE audit_logs (
   id            UUID PRIMARY KEY,
   tenant_id     UUID,
@@ -273,13 +302,13 @@ CREATE TABLE audit_logs (
 CREATE INDEX idx_audit_logs_created ON audit_logs(created_at DESC);
 CREATE INDEX idx_audit_logs_outlet ON audit_logs(outlet_id, created_at DESC) WHERE outlet_id IS NOT NULL;
 
--- 11. Atomic Receipt Sequences (India FY, gap-free Payment Receipts / Bill of Supply)
+-- 12. Atomic Receipt Sequences (India FY, gap-free Payment Receipts / Bill of Supply)
 CREATE TABLE receipt_sequences (
   fy_code   TEXT PRIMARY KEY,
   last_seq  BIGINT NOT NULL DEFAULT 0
 );
 
--- 12. Idempotency Keys (prevents double-activation / double-renewal on retries)
+-- 13. Idempotency Keys (prevents double-activation / double-renewal on retries)
 CREATE TABLE idempotency_keys (
   key             TEXT PRIMARY KEY,
   actor_user_id   UUID,
@@ -294,8 +323,6 @@ CREATE INDEX idx_idempotency_expires ON idempotency_keys(expires_at);
 
 -- =====================================================================
 -- Row-Level Security (RLS) for multi-tenant isolation
--- Requests set `app.is_super_admin = 'true'` OR `app.tenant_id = '<uuid>'`
--- inside each DB transaction.
 -- =====================================================================
 ALTER TABLE outlets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE outlet_licenses ENABLE ROW LEVEL SECURITY;

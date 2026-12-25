@@ -5,7 +5,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use crate::domain::india::{normalize_phone, state_name_from_code, validate_fssai, validate_gstin, validate_pan, validate_pincode};
 use crate::domain::sync_code::{generate_sync_code, hash_sync_code, mask_sync_code};
-use crate::domain::{new_id, DeviceRole};
+use crate::domain::new_id;
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -105,8 +105,9 @@ pub struct UpdateOutletRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateSyncCodeRequest {
-    pub target_role: Option<DeviceRole>,
+    pub terminal_name: String,
     pub ttl_minutes: Option<i64>,
+    pub replace_existing_master: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,7 +116,11 @@ pub struct CreatedSyncCodeResponse {
     pub outlet_id: Uuid,
     pub code: String, // Returned ONLY ONCE at creation
     pub code_masked: String,
-    pub target_role: DeviceRole,
+    pub device_code: String, // Server-assigned reference ID (e.g. POS-M-AB12C)
+    pub device_name: String, // Server-assigned terminal name
+    pub role: String,        // Always MASTER_PC
+    pub is_transfer: bool,
+    pub replaces_device_id: Option<Uuid>,
     pub qr_payload: String,
     pub expires_at: DateTime<Utc>,
 }
@@ -125,7 +130,10 @@ pub struct SyncCodeDto {
     pub id: Uuid,
     pub outlet_id: Uuid,
     pub code_masked: String,
-    pub target_role: String,
+    pub assigned_device_code: String,
+    pub assigned_device_name: String,
+    pub is_transfer: bool,
+    pub replaces_device_id: Option<Uuid>,
     pub status: String,
     pub expires_at: DateTime<Utc>,
     pub used_at: Option<DateTime<Utc>>,
@@ -146,6 +154,7 @@ pub struct DeviceDto {
     pub last_seen_at: Option<DateTime<Utc>>,
     pub paired_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_reason: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -508,6 +517,12 @@ pub async fn create_sync_code(
     }
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    // Lock outlet_licenses row to serialize sync-code issuance against concurrent pairing/transfers
+    let _lock: (Uuid,) = sqlx::query_as("SELECT id FROM outlet_licenses WHERE outlet_id = $1 FOR UPDATE")
+        .bind(outlet_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
     let lic = fetch_outlet_license(&mut tx, outlet_id).await?.into_summary(Utc::now());
     if !lic.allows_pos_access {
         return Err(AppError::forbidden(
@@ -516,18 +531,75 @@ pub async fn create_sync_code(
         ));
     }
 
-    let target_role = req.target_role.unwrap_or(DeviceRole::MasterPc);
+    // Check if this outlet already has an active Master Station
+    let active_master: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, device_code, device_name FROM devices WHERE outlet_id = $1 AND role = 'MASTER_PC' AND status = 'ACTIVE'",
+    )
+    .bind(outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let replace_existing = req.replace_existing_master.unwrap_or(false);
+    let (is_transfer, replaces_device_id) = match active_master {
+        Some((master_id, master_code, master_name)) => {
+            if !replace_existing {
+                return Err(AppError::conflict(
+                    "MASTER_ALREADY_ACTIVE",
+                    format!(
+                        "Master Station {master_code} ({master_name}) is already active for this outlet. Use Transfer Master Station to replace it safely without downtime."
+                    ),
+                ));
+            }
+            (true, Some(master_id))
+        }
+        None => (false, None),
+    };
+
+    // Expire stale codes and supersede any prior unused ACTIVE code so only 1 live code exists per outlet
+    sqlx::query(
+        "UPDATE sync_codes SET status = 'EXPIRED' WHERE outlet_id = $1 AND status = 'ACTIVE' AND expires_at <= now()",
+    )
+    .bind(outlet_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE sync_codes SET status = 'REVOKED', revoked_at = now(), revoked_by = $2, revoked_reason = $3 WHERE outlet_id = $1 AND status = 'ACTIVE'",
+    )
+    .bind(outlet_id)
+    .bind(user.user_id)
+    .bind(if is_transfer {
+        "Superseded by Master Station transfer code"
+    } else {
+        "Superseded by newer Sync Code"
+    })
+    .execute(&mut *tx)
+    .await?;
+
+    let terminal_name = req.terminal_name.trim().to_string();
+    if terminal_name.chars().count() < 2 || terminal_name.chars().count() > 80 {
+        return Err(AppError::bad_request(
+            "INVALID_TERMINAL_NAME",
+            "Terminal name must be between 2 and 80 characters.",
+        ));
+    }
+
     let ttl_mins = req.ttl_minutes.unwrap_or(15).clamp(5, 1440);
     let raw_code = generate_sync_code();
     let code_hash = hash_sync_code(&raw_code);
     let masked = mask_sync_code(&raw_code);
     let id = new_id();
+    let id_str = id.simple().to_string();
+    let assigned_device_code = format!("POS-M-{}", &id_str[id_str.len() - 5..].to_ascii_uppercase());
     let expires_at = Utc::now() + Duration::minutes(ttl_mins);
 
     sqlx::query(
         r#"
-        INSERT INTO sync_codes (id, tenant_id, outlet_id, code_hash, code_masked, target_role, status, expires_at, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6::device_role, 'ACTIVE', $7, $8)
+        INSERT INTO sync_codes
+          (id, tenant_id, outlet_id, code_hash, code_masked, status, expires_at, created_by,
+           assigned_device_code, assigned_device_name, is_transfer, replaces_device_id)
+        VALUES
+          ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7, $8, $9, $10, $11)
         "#,
     )
     .bind(id)
@@ -535,9 +607,12 @@ pub async fn create_sync_code(
     .bind(outlet_id)
     .bind(&code_hash)
     .bind(&masked)
-    .bind(target_role.as_str())
     .bind(expires_at)
     .bind(user.user_id)
+    .bind(&assigned_device_code)
+    .bind(&terminal_name)
+    .bind(is_transfer)
+    .bind(replaces_device_id)
     .execute(&mut *tx)
     .await?;
 
@@ -547,10 +622,21 @@ pub async fn create_sync_code(
         Some(outlet_id),
         Some(user.user_id),
         Some(user.role.as_str()),
-        "SYNC_CODE_CREATE",
+        if is_transfer {
+            "SYNC_CODE_TRANSFER_CREATE"
+        } else {
+            "SYNC_CODE_CREATE"
+        },
         "sync_code",
         Some(id),
-        serde_json::json!({ "role": target_role.as_str(), "ttl_minutes": ttl_mins, "masked": masked }),
+        serde_json::json!({
+            "ttl_minutes": ttl_mins,
+            "masked": masked,
+            "device_code": assigned_device_code,
+            "device_name": terminal_name,
+            "is_transfer": is_transfer,
+            "replaces_device_id": replaces_device_id,
+        }),
         extract_client_ip(&headers).as_deref(),
     )
     .await?;
@@ -559,8 +645,11 @@ pub async fn create_sync_code(
     let qr_payload = serde_json::json!({
         "api": state.config.public_api_url,
         "code": raw_code,
-        "role": target_role.as_str(),
         "outlet_id": outlet_id,
+        "device_code": assigned_device_code,
+        "device_name": terminal_name,
+        "role": "MASTER_PC",
+        "transfer": is_transfer,
     })
     .to_string();
 
@@ -571,7 +660,11 @@ pub async fn create_sync_code(
             outlet_id,
             code: raw_code,
             code_masked: masked,
-            target_role,
+            device_code: assigned_device_code,
+            device_name: terminal_name,
+            role: "MASTER_PC".to_string(),
+            is_transfer,
+            replaces_device_id,
             qr_payload,
             expires_at,
         }),
@@ -590,7 +683,10 @@ pub async fn list_sync_codes(
           id,
           outlet_id,
           code_masked,
-          target_role::text AS target_role,
+          assigned_device_code,
+          assigned_device_name,
+          is_transfer,
+          replaces_device_id,
           CASE
             WHEN status = 'ACTIVE' AND expires_at <= now() THEN 'EXPIRED'
             ELSE status::text
@@ -622,9 +718,10 @@ pub async fn revoke_sync_code(
     }
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     let updated: Option<(Uuid,)> = sqlx::query_as(
-        "UPDATE sync_codes SET status = 'REVOKED' WHERE id = $1 AND status = 'ACTIVE' RETURNING outlet_id",
+        "UPDATE sync_codes SET status = 'REVOKED', revoked_at = now(), revoked_by = $2, revoked_reason = 'Revoked from Owner Dashboard' WHERE id = $1 AND status = 'ACTIVE' RETURNING outlet_id",
     )
     .bind(code_id)
+    .bind(user.user_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((outlet_id,)) = updated else {
@@ -657,7 +754,7 @@ pub async fn list_devices(
         r#"
         SELECT
           id, outlet_id, device_code, device_name, role::text AS role, status::text AS status,
-          os_info, app_version, last_ip, last_seen_at, paired_at, revoked_at
+          os_info, app_version, last_ip, last_seen_at, paired_at, revoked_at, revoked_reason
         FROM devices
         WHERE outlet_id = $1
         ORDER BY paired_at DESC
@@ -689,6 +786,13 @@ pub async fn revoke_device(
     let Some((outlet_id,)) = updated else {
         return Err(AppError::not_found("DEVICE_NOT_FOUND", "Active device not found"));
     };
+    sqlx::query(
+        "UPDATE sync_codes SET status = 'REVOKED', revoked_at = now(), revoked_by = $2, revoked_reason = 'Target Master Station revoked' WHERE replaces_device_id = $1 AND status = 'ACTIVE'",
+    )
+    .bind(device_id)
+    .bind(user.user_id)
+    .execute(&mut *tx)
+    .await?;
     record_audit(
         &mut tx,
         Some(user.tenant_id),

@@ -38,6 +38,19 @@ pub fn normalize_sync_code(raw: &str) -> String {
         .collect()
 }
 
+/// Validates that a raw user-typed Sync Code normalizes to exactly 12 characters
+/// from the unambiguous Base32 alphabet (catching typos like `0/O/1/I` before DB lookup).
+pub fn is_valid_sync_code_format(raw: &str) -> bool {
+    let norm = normalize_sync_code(raw);
+    norm.len() == 12 && norm.bytes().all(|b| ALPHABET.contains(&b))
+}
+
+/// Returns up to the first 4 normalized characters for safe audit/rate-limit logging.
+pub fn code_prefix(raw: &str) -> String {
+    let norm = normalize_sync_code(raw);
+    norm.chars().take(4).collect()
+}
+
 /// Computes SHA-256 hex digest of the normalized Sync Code (only the hash is stored in DB).
 pub fn hash_sync_code(raw: &str) -> String {
     let normalized = normalize_sync_code(raw);
@@ -65,6 +78,8 @@ mod tests {
         assert_eq!(code.len(), 14);
         assert_eq!(code.as_bytes()[4], b'-');
         assert_eq!(code.as_bytes()[9], b'-');
+        assert!(is_valid_sync_code_format(&code));
+        assert!(is_valid_sync_code_format(&code.to_lowercase().replace('-', " ")));
 
         let h1 = hash_sync_code(&code);
         let h2 = hash_sync_code(&code.to_lowercase().replace('-', " "));
@@ -73,5 +88,17 @@ mod tests {
         let masked = mask_sync_code(&code);
         assert!(masked.contains("****"));
         assert_eq!(masked.len(), 14);
+    }
+
+    #[test]
+    fn rejects_invalid_format_and_ambiguous_chars() {
+        assert!(!is_valid_sync_code_format(""));
+        assert!(!is_valid_sync_code_format("ABCD-EFGH"));
+        assert!(!is_valid_sync_code_format("ABCD-EFGH-JKLM-NOPQ"));
+        assert!(!is_valid_sync_code_format("0BCD-EFGH-JKLM")); // 0 disallowed
+        assert!(!is_valid_sync_code_format("OBCD-EFGH-JKLM")); // O disallowed
+        assert!(!is_valid_sync_code_format("1BCD-EFGH-JKLM")); // 1 disallowed
+        assert!(!is_valid_sync_code_format("IBCD-EFGH-JKLM")); // I disallowed
+        assert_eq!(code_prefix("ab-cd-ef"), "ABCD");
     }
 }

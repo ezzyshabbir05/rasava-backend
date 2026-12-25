@@ -19,6 +19,8 @@ pub struct AppConfig {
     pub license_signing_kid: String,
     pub license_signing_key: SigningKey,
     pub license_public_key_b64: String,
+    pub min_pos_app_version: String,
+    pub latest_pos_app_version: String,
     pub bootstrap_admin_email: Option<String>,
     pub bootstrap_admin_password: Option<String>,
     pub bootstrap_admin_name: String,
@@ -83,6 +85,11 @@ impl AppConfig {
         let license_public_key_b64 =
             URL_SAFE_NO_PAD.encode(license_signing_key.verifying_key().to_bytes());
 
+        let min_pos_app_version =
+            env::var("MIN_POS_APP_VERSION").unwrap_or_else(|_| "0.1.0".to_string()).trim().to_string();
+        let latest_pos_app_version =
+            env::var("LATEST_POS_APP_VERSION").unwrap_or_else(|_| "0.1.0".to_string()).trim().to_string();
+
         let bootstrap_admin_email = env::var("BOOTSTRAP_ADMIN_EMAIL")
             .ok()
             .map(|s| s.trim().to_lowercase())
@@ -106,6 +113,8 @@ impl AppConfig {
             license_signing_kid,
             license_signing_key,
             license_public_key_b64,
+            min_pos_app_version,
+            latest_pos_app_version,
             bootstrap_admin_email,
             bootstrap_admin_password,
             bootstrap_admin_name,

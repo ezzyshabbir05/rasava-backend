@@ -22,10 +22,6 @@ pub struct PlanDto {
     pub bonus_months: i16,
     pub total_months: i32,
     pub grace_days: i16,
-    pub max_master_terminals: Option<i16>,
-    pub max_secondary_terminals: Option<i16>,
-    pub max_captain_devices: Option<i16>,
-    pub max_kds_devices: Option<i16>,
     pub is_active: bool,
 }
 
@@ -46,10 +42,6 @@ pub async fn list_plans(State(state): State<AppState>) -> AppResult<Json<Vec<Pla
           bonus_months,
           (paid_months + bonus_months)::int AS total_months,
           grace_days,
-          max_master_terminals,
-          max_secondary_terminals,
-          max_captain_devices,
-          max_kds_devices,
           is_active
         FROM license_plans
         WHERE is_active = TRUE
