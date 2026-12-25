@@ -107,6 +107,8 @@ fn build_router(state: AppState) -> Router {
         .route("/auth/refresh", post(routes::auth::refresh))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/logout-all", post(routes::auth::logout_all))
+        .route("/auth/sessions", get(routes::auth::list_sessions))
+        .route("/auth/sessions/{id}", delete(routes::auth::revoke_session))
         .route("/auth/change-password", post(routes::auth::change_password))
         .route("/auth/me", get(routes::auth::me))
         // Public plans & server time (used by clock-skewed POS PCs to diagnose PoP drift)

@@ -332,9 +332,10 @@ CREATE TABLE auth_attempts (
   attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_auth_attempts_ip_time ON auth_attempts(action, ip_address, attempted_at DESC);
+CREATE INDEX idx_auth_attempts_ip_email_time ON auth_attempts(action, ip_address, email_hash, attempted_at DESC);
 CREATE INDEX idx_auth_attempts_time ON auth_attempts(attempted_at DESC);
 
--- 10. User Refresh Sessions (Rotation + Family Reuse Detection per OWASP)
+-- 10. User Refresh Sessions (Multi-device Rotation + Grace Window + Reuse Detection)
 CREATE TABLE user_sessions (
   id                 UUID PRIMARY KEY,
   user_id            UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -345,10 +346,12 @@ CREATE TABLE user_sessions (
   ip_address         TEXT,
   expires_at         TIMESTAMPTZ NOT NULL,
   revoked_at         TIMESTAMPTZ,
+  last_used_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_user_sessions_family ON user_sessions(family_id);
 CREATE INDEX idx_user_sessions_user ON user_sessions(user_id);
+CREATE INDEX idx_user_sessions_active ON user_sessions(user_id, family_id) WHERE revoked_at IS NULL;
 
 -- 11. Audit Logs (Immutable security & billing event log)
 CREATE TABLE audit_logs (
