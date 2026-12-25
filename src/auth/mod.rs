@@ -43,11 +43,16 @@ pub fn build_refresh_cookie(
     raw_token: String,
     clear: bool,
 ) -> Cookie<'static> {
+    let same_site = match config.cookie_same_site.as_str() {
+        "strict" => SameSite::Strict,
+        "none" if config.cookie_secure => SameSite::None,
+        _ => SameSite::Lax,
+    };
     let mut b = Cookie::build((REFRESH_COOKIE, if clear { String::new() } else { raw_token }))
         .path("/api/v1/auth")
         .http_only(true)
         .secure(config.cookie_secure)
-        .same_site(SameSite::Lax);
+        .same_site(same_site);
 
     if let Some(ref domain) = config.cookie_domain {
         b = b.domain(domain.clone());
@@ -58,6 +63,28 @@ pub fn build_refresh_cookie(
         b = b.max_age(time::Duration::days(config.refresh_ttl_days));
     }
     b.build()
+}
+
+/// Extracts all candidate `rasava_rt` cookie values (newest/last first),
+/// defending against stale duplicate cookies when COOKIE_DOMAIN changes.
+pub fn extract_refresh_candidates(headers: &HeaderMap) -> Vec<String> {
+    let mut out = Vec::new();
+    for hdr in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(raw) = hdr.to_str() else { continue };
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if let Some((name, val)) = trimmed.split_once('=') {
+                if name.trim() == REFRESH_COOKIE {
+                    let v = val.trim();
+                    if !v.is_empty() {
+                        out.push(v.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out.reverse();
+    out
 }
 
 pub fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
@@ -96,4 +123,20 @@ pub fn extract_idempotency_key(headers: &HeaderMap) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn extracts_refresh_cookie_candidates_newest_first() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("rasava_rt=old_tok; other=1; rasava_rt=new_tok"),
+        );
+        assert_eq!(extract_refresh_candidates(&h), vec!["new_tok", "old_tok"]);
+    }
 }

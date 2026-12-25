@@ -12,8 +12,8 @@ use crate::auth::sessions::{
     SessionMeta,
 };
 use crate::auth::{
-    build_refresh_cookie, extract_client_ip, extract_user_agent, hash_password, hash_token,
-    parse_user_role, sign_access_token, verify_password, AuthUser, REFRESH_COOKIE,
+    build_refresh_cookie, extract_client_ip, extract_refresh_candidates, extract_user_agent,
+    hash_password, hash_token, parse_user_role, sign_access_token, verify_password, AuthUser,
 };
 use crate::db::record_audit;
 use crate::domain::india::{
@@ -437,33 +437,50 @@ pub async fn refresh(
     headers: HeaderMap,
     jar: CookieJar,
 ) -> AppResult<(CookieJar, Json<AuthResponse>)> {
-    let raw_token = jar
-        .get(REFRESH_COOKIE)
-        .map(|c| c.value().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AppError::unauthorized("MISSING_REFRESH", "No refresh session found"))?;
+    let candidates = extract_refresh_candidates(&headers);
+    if candidates.is_empty() {
+        return Err(AppError::unauthorized("MISSING_REFRESH", "No refresh session found"));
+    }
 
     let meta = session_meta(&headers);
     let now = Utc::now();
-    let mut tx = state.db.begin().await?;
+    let mut last_err: Option<AppError> = None;
+    let mut resolved = None;
 
-    let res = match rotate_or_grace_session_tx(
-        &mut tx,
-        &raw_token,
-        state.config.refresh_ttl_days,
-        &meta,
-        now,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(err) => {
-            // Persist family revocation if reuse detection fired.
-            if err.code == "SESSION_COMPROMISED" {
-                tx.commit().await?;
+    // Try newest-first so stale duplicate cookies from an old COOKIE_DOMAIN never break refresh.
+    for raw_token in &candidates {
+        let mut tx = state.db.begin().await?;
+        match rotate_or_grace_session_tx(
+            &mut tx,
+            raw_token,
+            state.config.refresh_ttl_days,
+            &meta,
+            now,
+        )
+        .await
+        {
+            Ok(r) => {
+                resolved = Some((tx, r));
+                break;
             }
-            return Err(err);
+            Err(err) => {
+                if err.code == "SESSION_COMPROMISED" {
+                    tx.commit().await?;
+                }
+                let try_next = candidates.len() > 1
+                    && matches!(err.code, "INVALID_REFRESH" | "SESSION_REVOKED" | "REFRESH_EXPIRED");
+                last_err = Some(err);
+                if !try_next {
+                    break;
+                }
+            }
         }
+    }
+
+    let Some((mut tx, res)) = resolved else {
+        return Err(last_err.unwrap_or_else(|| {
+            AppError::unauthorized("INVALID_REFRESH", "Refresh session is invalid")
+        }));
     };
 
     let user_row: (Option<Uuid>, Option<String>, String, Option<String>, String, String, bool, bool) =
@@ -516,13 +533,11 @@ pub async fn refresh(
 
 pub async fn logout(
     State(state): State<AppState>,
+    headers: HeaderMap,
     jar: CookieJar,
 ) -> AppResult<(CookieJar, StatusCode)> {
-    if let Some(cookie) = jar.get(REFRESH_COOKIE) {
-        let val = cookie.value().to_string();
-        if !val.is_empty() {
-            revoke_session_by_token(&state.db, &val).await?;
-        }
+    for val in extract_refresh_candidates(&headers) {
+        revoke_session_by_token(&state.db, &val).await?;
     }
     let jar = jar.add(build_refresh_cookie(&state.config, String::new(), true));
     Ok((jar, StatusCode::NO_CONTENT))

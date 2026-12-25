@@ -15,6 +15,7 @@ pub struct AppConfig {
     pub jwt_access_ttl_secs: i64,
     pub refresh_ttl_days: i64,
     pub cookie_secure: bool,
+    pub cookie_same_site: String,
     pub cookie_domain: Option<String>,
     pub license_signing_kid: String,
     pub license_signing_key: SigningKey,
@@ -68,6 +69,12 @@ impl AppConfig {
         let cookie_secure = env::var("COOKIE_SECURE")
             .map(|v| matches!(v.as_str(), "true" | "1" | "yes"))
             .unwrap_or(true);
+        // Default to "none" when COOKIE_SECURE=true so localhost / Firebase Hosting dev origins
+        // talking to https://api.rasava.in retain the HttpOnly refresh cookie across page reloads.
+        let cookie_same_site = env::var("COOKIE_SAME_SITE")
+            .unwrap_or_else(|_| if cookie_secure { "none".to_string() } else { "lax".to_string() })
+            .trim()
+            .to_ascii_lowercase();
         let cookie_domain = env::var("COOKIE_DOMAIN")
             .ok()
             .map(|s| s.trim().to_string())
@@ -109,6 +116,7 @@ impl AppConfig {
             jwt_access_ttl_secs,
             refresh_ttl_days,
             cookie_secure,
+            cookie_same_site,
             cookie_domain,
             license_signing_kid,
             license_signing_key,

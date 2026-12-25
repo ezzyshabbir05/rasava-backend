@@ -150,7 +150,7 @@ impl FromRequestParts<AppState> for DeviceAuth {
                 SELECT
                   d.id, d.tenant_id, d.outlet_id, d.role::text, d.status::text,
                   d.revoked_reason, d.device_pubkey_b64, dt.rotated_at,
-                  (dt.prev_token_hash = $1) AS used_prev
+                  COALESCE(dt.prev_token_hash = $1, FALSE) AS used_prev
                 FROM device_tokens dt
                 JOIN devices d ON d.id = dt.device_id
                 WHERE dt.token_hash = $1
