@@ -142,22 +142,33 @@ pub async fn rotate_or_grace_session_tx(
     now: DateTime<Utc>,
 ) -> AppResult<RefreshSessionResult> {
     let token_hash = hash_token(raw_token);
-    let row: Option<(Uuid, Uuid, Uuid, Option<Uuid>, Option<DateTime<Utc>>, DateTime<Utc>)> =
-        sqlx::query_as(
-            r#"
-            SELECT id, user_id, family_id, replaced_by_id, revoked_at, expires_at
-            FROM user_sessions
-            WHERE refresh_token_hash = $1
-            FOR UPDATE
-            "#,
-        )
-        .bind(&token_hash)
-        .fetch_optional(&mut **tx)
-        .await?;
+    #[derive(sqlx::FromRow)]
+    struct RefreshLookupRow {
+        id: Uuid,
+        user_id: Uuid,
+        family_id: Uuid,
+        replaced_by_id: Option<Uuid>,
+        revoked_at: Option<DateTime<Utc>>,
+        expires_at: DateTime<Utc>,
+    }
 
-    let Some((sess_id, user_id, family_id, replaced_by_id, revoked_at, expires_at)) = row else {
+    let row = sqlx::query_as::<_, RefreshLookupRow>(
+        r#"
+        SELECT id, user_id, family_id, replaced_by_id, revoked_at, expires_at
+        FROM user_sessions
+        WHERE refresh_token_hash = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let Some(r) = row else {
         return Err(AppError::unauthorized("INVALID_REFRESH", "Refresh session is invalid"));
     };
+    let (sess_id, user_id, family_id, replaced_by_id, revoked_at, expires_at) =
+        (r.id, r.user_id, r.family_id, r.replaced_by_id, r.revoked_at, r.expires_at);
 
     if let Some(rev_at) = revoked_at {
         match classify_revoked_refresh(replaced_by_id, rev_at, now) {
@@ -325,38 +336,47 @@ pub async fn list_active_sessions(
     user_id: Uuid,
     current_family_id: Uuid,
 ) -> AppResult<Vec<ActiveSessionDto>> {
-    let rows: Vec<(Uuid, Option<String>, Option<String>, DateTime<Utc>, DateTime<Utc>, DateTime<Utc>)> =
-        sqlx::query_as(
-            r#"
-            SELECT
-              family_id,
-              user_agent,
-              ip_address,
-              (SELECT MIN(s2.created_at) FROM user_sessions s2 WHERE s2.family_id = s.family_id) AS started_at,
-              last_used_at,
-              expires_at
-            FROM user_sessions s
-            WHERE s.user_id = $1
-              AND s.revoked_at IS NULL
-              AND s.expires_at > now()
-            ORDER BY (s.family_id = $2) DESC, s.last_used_at DESC
-            "#,
-        )
-        .bind(user_id)
-        .bind(current_family_id)
-        .fetch_all(pool)
-        .await?;
+    #[derive(sqlx::FromRow)]
+    struct ActiveSessionRow {
+        family_id: Uuid,
+        user_agent: Option<String>,
+        ip_address: Option<String>,
+        started_at: DateTime<Utc>,
+        last_used_at: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+    }
+
+    let rows = sqlx::query_as::<_, ActiveSessionRow>(
+        r#"
+        SELECT
+          family_id,
+          user_agent,
+          ip_address,
+          (SELECT MIN(s2.created_at) FROM user_sessions s2 WHERE s2.family_id = s.family_id) AS started_at,
+          last_used_at,
+          expires_at
+        FROM user_sessions s
+        WHERE s.user_id = $1
+          AND s.revoked_at IS NULL
+          AND s.expires_at > now()
+        ORDER BY (s.family_id = $2) DESC, s.last_used_at DESC
+        "#,
+    )
+    .bind(user_id)
+    .bind(current_family_id)
+    .fetch_all(pool)
+    .await?;
 
     Ok(rows
         .into_iter()
-        .map(|(family_id, ua, ip_address, created_at, last_used_at, expires_at)| ActiveSessionDto {
-            family_id,
-            device_label: parse_device_label(ua.as_deref()),
-            ip_address,
-            created_at,
-            last_used_at,
-            expires_at,
-            is_current: family_id == current_family_id,
+        .map(|r| ActiveSessionDto {
+            family_id: r.family_id,
+            device_label: parse_device_label(r.user_agent.as_deref()),
+            ip_address: r.ip_address,
+            created_at: r.started_at,
+            last_used_at: r.last_used_at,
+            expires_at: r.expires_at,
+            is_current: r.family_id == current_family_id,
         })
         .collect())
 }

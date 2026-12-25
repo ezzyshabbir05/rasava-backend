@@ -16,6 +16,16 @@ use crate::routes::outlets_billing::PaymentRequestDto;
 use crate::services::licensing::{fetch_outlet_license, parse_license_status};
 use crate::state::AppState;
 
+#[derive(sqlx::FromRow)]
+struct LicenseLockRow {
+    id: Uuid,
+    tenant_id: Uuid,
+    status: String,
+    valid_until: Option<DateTime<Utc>>,
+    grace_until: Option<DateTime<Utc>>,
+    license_version: i64,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ActivateOrRenewRequest {
     pub plan_code: String, // "MONTHLY" | "QUARTERLY" | "YEARLY"
@@ -100,9 +110,9 @@ async fn apply_plan_tx(
     .ok_or_else(|| AppError::bad_request("INVALID_PLAN", "Selected license plan was not found or is inactive"))?;
 
     // Lock the outlet_licenses row to eliminate race conditions on concurrent renewals.
-    let current: (Uuid, Uuid, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64) = sqlx::query_as(
+    let current = sqlx::query_as::<_, LicenseLockRow>(
         r#"
-        SELECT id, tenant_id, status::text, valid_until, grace_until, license_version
+        SELECT id, tenant_id, status::text AS status, valid_until, grace_until, license_version
         FROM outlet_licenses
         WHERE outlet_id = $1
         FOR UPDATE
@@ -112,6 +122,7 @@ async fn apply_plan_tx(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| AppError::not_found("OUTLET_NOT_FOUND", "Outlet license record not found"))?;
+    let current = (current.id, current.tenant_id, current.status, current.valid_until, current.grace_until, current.license_version);
 
     let stored_status = parse_license_status(&current.2);
     let effective = derive_effective_status(stored_status, current.3, current.4, now);
@@ -286,11 +297,11 @@ async fn apply_plan_activation_or_renewal(
     let now = Utc::now();
 
     let mut tx = begin_admin_tx(&state.db).await?;
-    if let Some(ref k) = idem_key {
-        if let Some((status, json)) = lookup_idempotency(&mut tx, k, &endpoint, &req_hash).await? {
-            tx.commit().await?;
-            return Ok((StatusCode::from_u16(status as u16).unwrap_or(StatusCode::OK), Json(json)));
-        }
+    if let Some(ref k) = idem_key
+        && let Some((status, json)) = lookup_idempotency(&mut tx, k, &endpoint, &req_hash).await?
+    {
+        tx.commit().await?;
+        return Ok((StatusCode::from_u16(status as u16).unwrap_or(StatusCode::OK), Json(json)));
     }
 
     let body = apply_plan_tx(&mut tx, admin, ip.as_deref(), outlet_id, action, req, now).await?;
@@ -647,13 +658,13 @@ pub async fn bulk_license(
     let mut processed = Vec::with_capacity(unique_outlet_ids.len());
 
     for outlet_id in unique_outlet_ids.iter().copied() {
-        let current: (Uuid, Uuid, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64) =
-            sqlx::query_as(
-                "SELECT id, tenant_id, status::text, valid_until, grace_until, license_version FROM outlet_licenses WHERE outlet_id = $1 FOR UPDATE",
-            )
-            .bind(outlet_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let current = sqlx::query_as::<_, LicenseLockRow>(
+            "SELECT id, tenant_id, status::text AS status, valid_until, grace_until, license_version FROM outlet_licenses WHERE outlet_id = $1 FOR UPDATE",
+        )
+        .bind(outlet_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let current = (current.id, current.tenant_id, current.status, current.valid_until, current.grace_until, current.license_version);
 
         let stored_status = parse_license_status(&current.2);
         let effective = derive_effective_status(stored_status, current.3, current.4, now);
@@ -758,19 +769,31 @@ pub async fn void_license_transaction(
     let now = Utc::now();
     let mut tx = begin_admin_tx(&state.db).await?;
 
-    let orig: (Uuid, Uuid, Uuid, Option<Uuid>, Option<Uuid>, String, bool, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
-        sqlx::query_as(
-            r#"
-            SELECT tenant_id, outlet_id, outlet_license_id, payment_batch_id, plan_id, action, is_voided, prev_valid_until, new_valid_until
-            FROM license_transactions
-            WHERE id = $1
-            FOR UPDATE
-            "#,
-        )
-        .bind(tx_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| AppError::not_found("TX_NOT_FOUND", "License transaction not found"))?;
+    #[derive(sqlx::FromRow)]
+    struct VoidTxRow {
+        tenant_id: Uuid,
+        outlet_id: Uuid,
+        outlet_license_id: Uuid,
+        payment_batch_id: Option<Uuid>,
+        plan_id: Option<Uuid>,
+        action: String,
+        is_voided: bool,
+        prev_valid_until: Option<DateTime<Utc>>,
+        new_valid_until: Option<DateTime<Utc>>,
+    }
+    let orig = sqlx::query_as::<_, VoidTxRow>(
+        r#"
+        SELECT tenant_id, outlet_id, outlet_license_id, payment_batch_id, plan_id, action, is_voided, prev_valid_until, new_valid_until
+        FROM license_transactions
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(tx_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("TX_NOT_FOUND", "License transaction not found"))?;
+    let orig = (orig.tenant_id, orig.outlet_id, orig.outlet_license_id, orig.payment_batch_id, orig.plan_id, orig.action, orig.is_voided, orig.prev_valid_until, orig.new_valid_until);
 
     if orig.6 {
         return Err(AppError::conflict("ALREADY_VOIDED", "This transaction has already been voided."));

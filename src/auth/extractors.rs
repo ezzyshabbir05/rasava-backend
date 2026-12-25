@@ -144,25 +144,36 @@ impl FromRequestParts<AppState> for DeviceAuth {
             .ok_or_else(|| AppError::unauthorized("MISSING_DEVICE_TOKEN", "Missing device Bearer token"))?;
         let tok_hash = hash_token(token);
 
-        let row: Option<(Uuid, Uuid, Uuid, String, String, Option<String>, String, DateTime<Utc>, bool)> =
-            sqlx::query_as(
-                r#"
-                SELECT
-                  d.id, d.tenant_id, d.outlet_id, d.role::text, d.status::text,
-                  d.revoked_reason, d.device_pubkey_b64, dt.rotated_at,
-                  COALESCE(dt.prev_token_hash = $1, FALSE) AS used_prev
-                FROM device_tokens dt
-                JOIN devices d ON d.id = dt.device_id
-                WHERE dt.token_hash = $1
-                   OR (dt.prev_token_hash = $1 AND dt.prev_token_grace_until > now())
-                "#,
-            )
-            .bind(&tok_hash)
-            .fetch_optional(&state.db)
-            .await?;
+        #[derive(sqlx::FromRow)]
+        struct DeviceAuthRow {
+            id: Uuid,
+            tenant_id: Uuid,
+            outlet_id: Uuid,
+            role: String,
+            status: String,
+            revoked_reason: Option<String>,
+            device_pubkey_b64: String,
+            rotated_at: DateTime<Utc>,
+            used_prev: bool,
+        }
 
-        let Some((device_id, tenant_id, outlet_id, role_str, status, revoked_reason, pubkey_b64, rotated_at, used_previous_token)) = row
-        else {
+        let row = sqlx::query_as::<_, DeviceAuthRow>(
+            r#"
+            SELECT
+              d.id, d.tenant_id, d.outlet_id, d.role::text AS role, d.status::text AS status,
+              d.revoked_reason, d.device_pubkey_b64, dt.rotated_at,
+              COALESCE(dt.prev_token_hash = $1, FALSE) AS used_prev
+            FROM device_tokens dt
+            JOIN devices d ON d.id = dt.device_id
+            WHERE dt.token_hash = $1
+               OR (dt.prev_token_hash = $1 AND dt.prev_token_grace_until > now())
+            "#,
+        )
+        .bind(&tok_hash)
+        .fetch_optional(&state.db)
+        .await?;
+
+        let Some(r) = row else {
             return Err(AppError::unauthorized(
                 "INVALID_DEVICE_TOKEN",
                 "Device credentials are invalid or have been replaced.",
@@ -170,25 +181,25 @@ impl FromRequestParts<AppState> for DeviceAuth {
         };
 
         // Once the client presents the latest token, immediately expire any previous grace token.
-        if !used_previous_token {
+        if !r.used_prev {
             let _ = sqlx::query(
                 "UPDATE device_tokens SET prev_token_hash = NULL, prev_token_grace_until = NULL WHERE device_id = $1 AND prev_token_hash IS NOT NULL",
             )
-            .bind(device_id)
+            .bind(r.id)
             .execute(&state.db)
             .await;
         }
 
         Ok(Self {
-            device_id,
-            tenant_id,
-            outlet_id,
-            role: parse_device_role(&role_str),
-            status,
-            revoked_reason,
-            pubkey_b64,
-            rotated_at,
-            used_previous_token,
+            device_id: r.id,
+            tenant_id: r.tenant_id,
+            outlet_id: r.outlet_id,
+            role: parse_device_role(&r.role),
+            status: r.status,
+            revoked_reason: r.revoked_reason,
+            pubkey_b64: r.device_pubkey_b64,
+            rotated_at: r.rotated_at,
+            used_previous_token: r.used_prev,
         })
     }
 }

@@ -1,12 +1,7 @@
-use chrono::{DateTime, Datelike, Duration, Months, TimeZone, Utc};
+use chrono::{DateTime, Duration, Months, TimeZone, Utc};
 use chrono_tz::Asia::Kolkata;
 
 use crate::domain::types::LicenseStatus;
-
-/// Exact Phase 1 flat plan pricing constants (minor units = paise, GST = 0).
-pub const MONTHLY_PRICE_PAISE: i64 = 74_900; // ₹749
-pub const QUARTERLY_PRICE_PAISE: i64 = 209_900; // ₹2,099
-pub const YEARLY_PRICE_PAISE: i64 = 829_900; // ₹8,299 (12 + 1 free = 13 months)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LicenseWindow {
@@ -128,15 +123,15 @@ pub fn format_receipt_number(fy_short: &str, seq: i64) -> String {
     format!("RCP-{fy_short}-{seq:06}")
 }
 
-/// Returns IST date string `YYYY-MM-DD`.
-pub fn format_ist_date(at_utc: DateTime<Utc>) -> String {
-    let ist = at_utc.with_timezone(&Kolkata);
-    format!("{:04}-{:02}-{:02}", ist.year(), ist.month(), ist.day())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Datelike;
+
+    fn format_ist_date(at_utc: DateTime<Utc>) -> String {
+        let ist = at_utc.with_timezone(&Kolkata);
+        format!("{:04}-{:02}-{:02}", ist.year(), ist.month(), ist.day())
+    }
 
     #[test]
     fn yearly_plan_grants_13_months() {
@@ -185,15 +180,15 @@ mod tests {
     #[test]
     fn zero_gst_for_unregistered_supplier() {
         assert_eq!(
-            compute_plan_amount(MONTHLY_PRICE_PAISE, false, 0),
+            compute_plan_amount(74_900, false, 0),
             (74_900, 0, 74_900)
         );
         assert_eq!(
-            compute_plan_amount(QUARTERLY_PRICE_PAISE, false, 0),
+            compute_plan_amount(209_900, false, 0),
             (209_900, 0, 209_900)
         );
         assert_eq!(
-            compute_plan_amount(YEARLY_PRICE_PAISE, false, 0),
+            compute_plan_amount(829_900, false, 0),
             (829_900, 0, 829_900)
         );
     }

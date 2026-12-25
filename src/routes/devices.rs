@@ -256,8 +256,8 @@ async fn load_outlet_snapshot(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     outlet_id: Uuid,
 ) -> AppResult<OutletSnapshot> {
-    let row: (Uuid, Uuid, String, String, String, Option<String>, Option<String>, Option<String>, String, String, String, String, String, String, i16, i16) =
-        sqlx::query_as(
+    type OutletSnapRow = (Uuid, Uuid, String, String, String, Option<String>, Option<String>, Option<String>, String, String, String, String, String, String, i16, i16);
+    let row: OutletSnapRow = sqlx::query_as(
             r#"
             SELECT
               id, tenant_id, outlet_code, trade_name, legal_name,
@@ -339,8 +339,8 @@ pub async fn preview_sync_code(
     let now = Utc::now();
     let mut tx = begin_admin_tx(&state.db).await?;
 
-    let sc: Option<(Uuid, Uuid, String, DateTime<Utc>, bool, Option<Uuid>, String, String)> =
-        sqlx::query_as(
+    type PreviewSyncRow = (Uuid, Uuid, String, DateTime<Utc>, bool, Option<Uuid>, String, String);
+    let sc: Option<PreviewSyncRow> = sqlx::query_as(
             r#"
             SELECT id, outlet_id, status::text, expires_at, is_transfer, replaces_device_id,
                    assigned_device_code, assigned_device_name
@@ -486,7 +486,8 @@ pub async fn pair_device(
     let now = Utc::now();
 
     let mut tx = begin_admin_tx(&state.db).await?;
-    let sc: Option<(Uuid, Uuid, Uuid, String, DateTime<Utc>, bool, Option<Uuid>, String, String)> = sqlx::query_as(
+    type PairSyncRow = (Uuid, Uuid, Uuid, String, DateTime<Utc>, bool, Option<Uuid>, String, String);
+    let sc: Option<PairSyncRow> = sqlx::query_as(
         r#"
         SELECT id, tenant_id, outlet_id, status::text, expires_at, is_transfer, replaces_device_id,
                assigned_device_code, assigned_device_name
@@ -511,15 +512,15 @@ pub async fn pair_device(
         .fetch_one(&mut *tx)
         .await?;
 
-    if let Some(expected_oid) = req.expected_outlet_id {
-        if expected_oid != outlet_id {
-            drop(tx);
-            record_pair_attempt(&state.db, ip_key, prefix_opt, "OUTLET_MISMATCH", Some(outlet_id)).await;
-            return Err(AppError::bad_request(
-                "OUTLET_MISMATCH",
-                "This Sync Code does not belong to the expected outlet.",
-            ));
-        }
+    if let Some(expected_oid) = req.expected_outlet_id
+        && expected_oid != outlet_id
+    {
+        drop(tx);
+        record_pair_attempt(&state.db, ip_key, prefix_opt, "OUTLET_MISMATCH", Some(outlet_id)).await;
+        return Err(AppError::bad_request(
+            "OUTLET_MISMATCH",
+            "This Sync Code does not belong to the expected outlet.",
+        ));
     }
 
     match status_text.as_str() {
@@ -849,40 +850,6 @@ pub async fn heartbeat(
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::lease::generate_ed25519_keypair_b64;
-    use ed25519_dalek::{Signer, SigningKey};
-
-    #[test]
-    fn evaluates_semver_app_updates() {
-        assert_eq!(evaluate_app_update(Some("0.2.0"), "0.1.0", "0.2.0").status, "OK");
-        assert_eq!(evaluate_app_update(Some("0.1.5"), "0.1.0", "0.2.0").status, "RECOMMENDED");
-        assert_eq!(evaluate_app_update(Some("0.0.9"), "0.1.0", "0.2.0").status, "REQUIRED");
-        assert_eq!(evaluate_app_update(None, "0.1.0", "0.2.0").status, "OK");
-    }
-
-    #[test]
-    fn verifies_device_pop_signature_and_rejects_replay() {
-        let (priv_b64, pub_b64) = generate_ed25519_keypair_b64();
-        let sk_bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(&priv_b64).unwrap().try_into().unwrap();
-        let sk = SigningKey::from_bytes(&sk_bytes);
-        let device_id = new_id();
-        let now = 1_800_000_000;
-
-        let sig = sk.sign(format!("{now}.{device_id}").as_bytes());
-        let mut headers = HeaderMap::new();
-        headers.insert("x-device-timestamp", now.to_string().parse().unwrap());
-        headers.insert("x-device-signature", URL_SAFE_NO_PAD.encode(sig.to_bytes()).parse().unwrap());
-
-        assert!(verify_device_pop(&headers, device_id, &pub_b64, now + 30).is_ok());
-        assert!(verify_device_pop(&headers, device_id, &pub_b64, now + 600).is_err()); // stale replay
-        assert!(verify_device_pop(&headers, new_id(), &pub_b64, now).is_err()); // wrong device
-        assert!(verify_device_pop(&HeaderMap::new(), device_id, &pub_b64, now).is_err()); // missing headers
-    }
-}
-
 pub async fn unlink_self(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -977,4 +944,38 @@ pub async fn device_events(
         ],
         sse,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::lease::generate_ed25519_keypair_b64;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn evaluates_semver_app_updates() {
+        assert_eq!(evaluate_app_update(Some("0.2.0"), "0.1.0", "0.2.0").status, "OK");
+        assert_eq!(evaluate_app_update(Some("0.1.5"), "0.1.0", "0.2.0").status, "RECOMMENDED");
+        assert_eq!(evaluate_app_update(Some("0.0.9"), "0.1.0", "0.2.0").status, "REQUIRED");
+        assert_eq!(evaluate_app_update(None, "0.1.0", "0.2.0").status, "OK");
+    }
+
+    #[test]
+    fn verifies_device_pop_signature_and_rejects_replay() {
+        let (priv_b64, pub_b64) = generate_ed25519_keypair_b64();
+        let sk_bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(&priv_b64).unwrap().try_into().unwrap();
+        let sk = SigningKey::from_bytes(&sk_bytes);
+        let device_id = new_id();
+        let now = 1_800_000_000;
+
+        let sig = sk.sign(format!("{now}.{device_id}").as_bytes());
+        let mut headers = HeaderMap::new();
+        headers.insert("x-device-timestamp", now.to_string().parse().unwrap());
+        headers.insert("x-device-signature", URL_SAFE_NO_PAD.encode(sig.to_bytes()).parse().unwrap());
+
+        assert!(verify_device_pop(&headers, device_id, &pub_b64, now + 30).is_ok());
+        assert!(verify_device_pop(&headers, device_id, &pub_b64, now + 600).is_err()); // stale replay
+        assert!(verify_device_pop(&headers, new_id(), &pub_b64, now).is_err()); // wrong device
+        assert!(verify_device_pop(&HeaderMap::new(), device_id, &pub_b64, now).is_err()); // missing headers
+    }
 }

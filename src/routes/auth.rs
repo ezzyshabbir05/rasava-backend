@@ -76,7 +76,7 @@ pub struct AuthResponse {
 
 fn generate_code(prefix: &str) -> String {
     let id = new_id().simple().to_string();
-    format!("{prefix}-{}", &id[id.len() - 6..].to_ascii_uppercase())
+    format!("{prefix}-{}", id[id.len() - 6..].to_ascii_uppercase())
 }
 
 fn session_meta(headers: &HeaderMap) -> SessionMeta {
@@ -353,8 +353,8 @@ pub async fn login(
         ));
     }
 
-    let row: Option<(Uuid, Option<Uuid>, Option<String>, String, Option<String>, String, String, String, bool, bool)> =
-        sqlx::query_as(
+    type LoginUserRow = (Uuid, Option<Uuid>, Option<String>, String, Option<String>, String, String, String, bool, bool);
+    let row: Option<LoginUserRow> = sqlx::query_as(
             r#"
             SELECT u.id, u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.password_hash, u.role::text, u.is_active, COALESCE(t.is_active, TRUE)
             FROM users u
@@ -483,8 +483,8 @@ pub async fn refresh(
         }));
     };
 
-    let user_row: (Option<Uuid>, Option<String>, String, Option<String>, String, String, bool, bool) =
-        sqlx::query_as(
+    type RefreshUserRow = (Option<Uuid>, Option<String>, String, Option<String>, String, String, bool, bool);
+    let user_row: RefreshUserRow = sqlx::query_as(
             r#"
             SELECT u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.role::text, u.is_active, COALESCE(t.is_active, TRUE)
             FROM users u

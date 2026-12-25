@@ -48,6 +48,7 @@ pub fn state_name_from_code(code: &str) -> Option<&'static str> {
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub enum IndiaValidationError {
     #[error("Invalid GSTIN format or checksum")]
     InvalidGstin,

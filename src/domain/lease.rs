@@ -1,9 +1,8 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -38,14 +37,6 @@ pub struct LicenseLeaseClaims {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum LeaseError {
-    #[error("Malformed lease token")]
-    Malformed,
-    #[error("Unsupported algorithm")]
-    UnsupportedAlg,
-    #[error("Unknown signing key ID: {0}")]
-    UnknownKid(String),
-    #[error("Invalid Ed25519 signature")]
-    InvalidSignature,
     #[error("Key encoding error: {0}")]
     KeyError(String),
 }
@@ -103,56 +94,50 @@ pub fn sign_license_lease(
     Ok(format!("{signing_input}.{s_b64}"))
 }
 
-/// Verifies a compact lease token against a keyset (`kid -> VerifyingKey`) for zero-downtime rotation.
-pub fn verify_license_lease(
-    token: &str,
-    trusted_keys: &HashMap<String, VerifyingKey>,
-) -> Result<(LeaseHeader, LicenseLeaseClaims), LeaseError> {
-    let mut parts = token.split('.');
-    let (Some(h_b64), Some(p_b64), Some(s_b64), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(LeaseError::Malformed);
-    };
-
-    let h_bytes = URL_SAFE_NO_PAD
-        .decode(h_b64)
-        .map_err(|_| LeaseError::Malformed)?;
-    let header: LeaseHeader =
-        serde_json::from_slice(&h_bytes).map_err(|_| LeaseError::Malformed)?;
-    if header.alg != "EdDSA" || header.typ != "RASAVA-LEASE" {
-        return Err(LeaseError::UnsupportedAlg);
-    }
-
-    let key = trusted_keys
-        .get(&header.kid)
-        .ok_or_else(|| LeaseError::UnknownKid(header.kid.clone()))?;
-
-    let sig_bytes = URL_SAFE_NO_PAD
-        .decode(s_b64)
-        .map_err(|_| LeaseError::Malformed)?;
-    let sig_arr: [u8; 64] = sig_bytes
-        .try_into()
-        .map_err(|_| LeaseError::InvalidSignature)?;
-    let sig = Signature::from_bytes(&sig_arr);
-
-    let signing_input = format!("{h_b64}.{p_b64}");
-    key.verify(signing_input.as_bytes(), &sig)
-        .map_err(|_| LeaseError::InvalidSignature)?;
-
-    let p_bytes = URL_SAFE_NO_PAD
-        .decode(p_b64)
-        .map_err(|_| LeaseError::Malformed)?;
-    let claims: LicenseLeaseClaims =
-        serde_json::from_slice(&p_bytes).map_err(|_| LeaseError::Malformed)?;
-
-    Ok((header, claims))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::types::new_id;
+    use ed25519_dalek::Verifier;
+    use std::collections::HashMap;
+
+    #[derive(Debug, Error, PartialEq, Eq)]
+    enum VerifyError {
+        #[error("Malformed")]
+        Malformed,
+        #[error("UnsupportedAlg")]
+        UnsupportedAlg,
+        #[error("UnknownKid")]
+        UnknownKid,
+        #[error("InvalidSignature")]
+        InvalidSignature,
+    }
+
+    fn verify_license_lease(
+        token: &str,
+        trusted_keys: &HashMap<String, VerifyingKey>,
+    ) -> Result<(LeaseHeader, LicenseLeaseClaims), VerifyError> {
+        let mut parts = token.split('.');
+        let (Some(h_b64), Some(p_b64), Some(s_b64), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(VerifyError::Malformed);
+        };
+        let h_bytes = URL_SAFE_NO_PAD.decode(h_b64).map_err(|_| VerifyError::Malformed)?;
+        let header: LeaseHeader = serde_json::from_slice(&h_bytes).map_err(|_| VerifyError::Malformed)?;
+        if header.alg != "EdDSA" || header.typ != "RASAVA-LEASE" {
+            return Err(VerifyError::UnsupportedAlg);
+        }
+        let key = trusted_keys.get(&header.kid).ok_or(VerifyError::UnknownKid)?;
+        let sig_bytes = URL_SAFE_NO_PAD.decode(s_b64).map_err(|_| VerifyError::Malformed)?;
+        let sig_arr: [u8; 64] = sig_bytes.try_into().map_err(|_| VerifyError::InvalidSignature)?;
+        let sig = Signature::from_bytes(&sig_arr);
+        let signing_input = format!("{h_b64}.{p_b64}");
+        key.verify(signing_input.as_bytes(), &sig).map_err(|_| VerifyError::InvalidSignature)?;
+        let p_bytes = URL_SAFE_NO_PAD.decode(p_b64).map_err(|_| VerifyError::Malformed)?;
+        let claims: LicenseLeaseClaims = serde_json::from_slice(&p_bytes).map_err(|_| VerifyError::Malformed)?;
+        Ok((header, claims))
+    }
 
     #[test]
     fn signs_verifies_and_rejects_tampering() {
@@ -194,7 +179,7 @@ mod tests {
         let bad_token = parts.join(".");
         assert_eq!(
             verify_license_lease(&bad_token, &keys),
-            Err(LeaseError::InvalidSignature)
+            Err(VerifyError::InvalidSignature)
         );
     }
 

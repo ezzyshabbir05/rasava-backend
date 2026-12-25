@@ -152,8 +152,8 @@ pub async fn overview(
         .fetch_one(&mut *tx)
         .await?;
 
-    let rows: Vec<(String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<i64>, Option<i16>, Option<i16>)> =
-        sqlx::query_as(
+    type OverviewLicenseRow = (String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<i64>, Option<i16>, Option<i16>);
+    let rows: Vec<OverviewLicenseRow> = sqlx::query_as(
             r#"
             SELECT ol.status::text, ol.valid_until, ol.grace_until, lp.price_minor, lp.paid_months, lp.bonus_months
             FROM outlet_licenses ol
@@ -183,10 +183,10 @@ pub async fn overview(
                 if let (Some(p), Some(pm), Some(bm)) = (*price_minor, *paid_months, *bonus_months) {
                     mrr_minor += monthly_equivalent_paise(p, pm, bm);
                 }
-                if let Some(v) = valid_until {
-                    if *v <= seven_days {
-                        expiring_soon += 1;
-                    }
+                if let Some(v) = valid_until
+                    && *v <= seven_days
+                {
+                    expiring_soon += 1;
                 }
             }
             LicenseStatus::GracePeriod => {
@@ -250,8 +250,8 @@ pub async fn list_outlets(
         .filter(|s| !s.is_empty())
         .map(|s| format!("%{}%", s.to_lowercase()));
 
-    let rows: Vec<(Uuid, Uuid, String, String, String, String, String, Option<String>, String, i64, DateTime<Utc>)> =
-        sqlx::query_as(
+    type OutletSearchRow = (Uuid, Uuid, String, String, String, String, String, Option<String>, String, i64, DateTime<Utc>);
+    let rows: Vec<OutletSearchRow> = sqlx::query_as(
             r#"
             SELECT
               o.id, o.tenant_id, t.display_name, o.outlet_code, o.trade_name,

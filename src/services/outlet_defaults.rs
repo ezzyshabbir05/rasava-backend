@@ -187,7 +187,7 @@ pub async fn ensure_outlet_defaults(
     }
 
     for (name, desc, is_sys, is_super, perms, max_disc, max_void) in [
-        ("Owner", "Full outlet control", true, true, serde_json::json!(["*"]), 100.0f64, 1_000_000_00i64),
+        ("Owner", "Full outlet control", true, true, serde_json::json!(["*"]), 100.0f64, 100_000_000_i64),
         (
             "Manager",
             "Daily ops, discounts, cancellations & day-end",

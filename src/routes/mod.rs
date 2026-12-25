@@ -1,7 +1,9 @@
 pub mod admin;
 pub mod admin_licenses;
 pub mod auth;
+pub mod catalog;
 pub mod devices;
+pub mod floorplan;
 pub mod outlet_config;
 pub mod outlets;
 pub mod outlets_billing;

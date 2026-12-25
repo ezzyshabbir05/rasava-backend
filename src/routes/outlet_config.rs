@@ -188,6 +188,8 @@ pub struct StaffSyncRecord {
 pub struct SyncPullQuery {
     pub settings_since: Option<i64>,
     pub staff_since: Option<i64>,
+    pub catalog_since: Option<i64>,
+    pub tables_since: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -430,8 +432,8 @@ pub async fn list_staff(
     user: TenantUser,
 ) -> AppResult<Json<Vec<StaffProfileDto>>> {
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let rows: Vec<(Uuid, String, String, Option<String>, Uuid, String, bool, bool, bool, i64)> =
-        sqlx::query_as(
+    type StaffListRow = (Uuid, String, String, Option<String>, Uuid, String, bool, bool, bool, i64);
+    let rows: Vec<StaffListRow> = sqlx::query_as(
             r#"
             SELECT
               s.id, s.username::text, s.full_name, s.phone, s.role_id, r.name,
@@ -706,6 +708,8 @@ pub async fn device_sync_pull(
 
     let settings_since = q.settings_since.unwrap_or(0);
     let staff_since = q.staff_since.unwrap_or(0);
+    let catalog_since = q.catalog_since.unwrap_or(0);
+    let tables_since = q.tables_since.unwrap_or(0);
 
     let mut tx = begin_admin_tx(&state.db).await?;
     ensure_outlet_defaults(&mut tx, device.tenant_id, device.outlet_id).await?;
@@ -812,8 +816,8 @@ pub async fn device_sync_pull(
         .fetch_all(&mut *tx)
         .await?;
 
-        let staff_rows: Vec<(Uuid, String, String, Uuid, Option<String>, Option<String>, serde_json::Value, bool, i64)> =
-            sqlx::query_as(
+        type StaffSyncRow = (Uuid, String, String, Uuid, Option<String>, Option<String>, serde_json::Value, bool, i64);
+        let staff_rows: Vec<StaffSyncRow> = sqlx::query_as(
                 r#"
                 SELECT
                   s.id, s.username::text, s.full_name, s.role_id, s.password_hash, s.pin_hash,
@@ -846,6 +850,18 @@ pub async fn device_sync_pull(
             "roles": roles,
             "staff": staff,
         });
+    }
+
+    if cursors.2 > catalog_since {
+        let catalog_bundle = crate::routes::catalog::load_catalog_bundle(&mut tx, device.tenant_id, device.outlet_id).await?;
+        payload["catalog_bundle"] = serde_json::to_value(catalog_bundle)
+            .map_err(|e| AppError::internal(format!("catalog serialize failed: {e}")))?;
+    }
+
+    if cursors.3 > tables_since {
+        let tables_bundle = crate::routes::floorplan::load_tables_bundle(&mut tx, device.outlet_id).await?;
+        payload["tables_bundle"] = serde_json::to_value(tables_bundle)
+            .map_err(|e| AppError::internal(format!("tables serialize failed: {e}")))?;
     }
 
     tx.commit().await?;

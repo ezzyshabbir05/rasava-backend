@@ -255,7 +255,7 @@ pub async fn create_outlet(
         .map(|s| s.to_ascii_uppercase())
         .unwrap_or_else(|| {
             let s = outlet_id.simple().to_string();
-            format!("OUT-{}", &s[s.len() - 6..].to_ascii_uppercase())
+            format!("OUT-{}", s[s.len() - 6..].to_ascii_uppercase())
         });
     let cutoff = req.day_cutoff_hour.unwrap_or(4).clamp(0, 12);
     let ip = extract_client_ip(&headers);
@@ -371,21 +371,23 @@ pub async fn update_outlet(
     };
 
     // Enforce Petpooja-style compliance locks: Legal Name & established GSTIN are Admin/Support-only edits.
-    if let Some(ref next_legal) = req.legal_name {
-        if !next_legal.trim().is_empty() && next_legal.trim() != existing_legal_name.trim() {
-            return Err(AppError::forbidden(
-                "COMPLIANCE_LOCKED",
-                "Legal Name changes require verification. Contact Rasava Support to update Legal Name.",
-            ));
-        }
+    if let Some(ref next_legal) = req.legal_name
+        && !next_legal.trim().is_empty()
+        && next_legal.trim() != existing_legal_name.trim()
+    {
+        return Err(AppError::forbidden(
+            "COMPLIANCE_LOCKED",
+            "Legal Name changes require verification. Contact Rasava Support to update Legal Name.",
+        ));
     }
-    if let (Some(curr_gstin), Some(next_gstin)) = (existing_gstin.as_deref(), req.gstin.as_deref()) {
-        if !curr_gstin.trim().is_empty() && next_gstin.trim().to_ascii_uppercase() != curr_gstin.trim().to_ascii_uppercase() {
-            return Err(AppError::forbidden(
-                "COMPLIANCE_LOCKED",
-                "GSTIN changes require verification. Contact Rasava Support to update an existing GSTIN.",
-            ));
-        }
+    if let (Some(curr_gstin), Some(next_gstin)) = (existing_gstin.as_deref(), req.gstin.as_deref())
+        && !curr_gstin.trim().is_empty()
+        && !next_gstin.trim().eq_ignore_ascii_case(curr_gstin.trim())
+    {
+        return Err(AppError::forbidden(
+            "COMPLIANCE_LOCKED",
+            "GSTIN changes require verification. Contact Rasava Support to update an existing GSTIN.",
+        ));
     }
 
     let clean_non_empty = |val: Option<&str>, field: &str| -> AppResult<Option<String>> {

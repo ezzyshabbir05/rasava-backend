@@ -136,7 +136,47 @@ fn build_router(state: AppState) -> Router {
         .route("/devices/heartbeat", post(routes::devices::heartbeat))
         .route("/devices/events", get(routes::devices::device_events))
         .route("/devices/sync/pull", get(routes::outlet_config::device_sync_pull))
+        .route("/devices/menu/availability", post(routes::catalog::device_set_item_availability))
         .route("/devices/unlink", post(routes::devices::unlink_self))
+        // Master Menu Catalog, Overrides & Floorplan (Milestone 2B)
+        .route(
+            "/catalog/categories",
+            get(routes::catalog::list_categories).post(routes::catalog::create_category),
+        )
+        .route(
+            "/catalog/categories/{id}",
+            patch(routes::catalog::update_category).delete(routes::catalog::delete_category),
+        )
+        .route(
+            "/catalog/items",
+            get(routes::catalog::list_items).post(routes::catalog::create_item),
+        )
+        .route(
+            "/catalog/items/{id}",
+            patch(routes::catalog::update_item).delete(routes::catalog::delete_item),
+        )
+        .route("/catalog/bulk-push", post(routes::catalog::bulk_push_catalog))
+        .route("/outlets/{id}/menu", get(routes::catalog::get_outlet_menu))
+        .route(
+            "/outlets/{id}/items/{item_id}/override",
+            axum::routing::put(routes::catalog::upsert_outlet_item_override),
+        )
+        .route(
+            "/outlets/{id}/items/{item_id}/prices",
+            axum::routing::put(routes::catalog::replace_item_price_overrides),
+        )
+        .route("/outlets/{id}/floorplan", get(routes::floorplan::get_floorplan))
+        .route("/outlets/{id}/sections", post(routes::floorplan::create_section))
+        .route(
+            "/sections/{id}",
+            patch(routes::floorplan::update_section).delete(routes::floorplan::delete_section),
+        )
+        .route("/outlets/{id}/tables", post(routes::floorplan::create_table))
+        .route("/outlets/{id}/tables/bulk", post(routes::floorplan::bulk_create_tables))
+        .route(
+            "/tables/{id}",
+            patch(routes::floorplan::update_table).delete(routes::floorplan::delete_table),
+        )
         // Outlet Billing Settings, Tax Groups, Roles & Staff PINs
         .route(
             "/outlets/{id}/settings",

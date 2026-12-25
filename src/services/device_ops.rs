@@ -99,7 +99,7 @@ pub async fn issue_sync_code_tx(
     let masked = mask_sync_code(&raw_code);
     let id = new_id();
     let id_str = id.simple().to_string();
-    let assigned_device_code = format!("POS-M-{}", &id_str[id_str.len() - 5..].to_ascii_uppercase());
+    let assigned_device_code = format!("POS-M-{}", id_str[id_str.len() - 5..].to_ascii_uppercase());
     let expires_at = Utc::now() + Duration::minutes(ttl_mins);
 
     sqlx::query(

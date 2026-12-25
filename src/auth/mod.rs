@@ -73,12 +73,12 @@ pub fn extract_refresh_candidates(headers: &HeaderMap) -> Vec<String> {
         let Ok(raw) = hdr.to_str() else { continue };
         for part in raw.split(';') {
             let trimmed = part.trim();
-            if let Some((name, val)) = trimmed.split_once('=') {
-                if name.trim() == REFRESH_COOKIE {
-                    let v = val.trim();
-                    if !v.is_empty() {
-                        out.push(v.to_string());
-                    }
+            if let Some((name, val)) = trimmed.split_once('=')
+                && name.trim() == REFRESH_COOKIE
+            {
+                let v = val.trim();
+                if !v.is_empty() {
+                    out.push(v.to_string());
                 }
             }
         }
