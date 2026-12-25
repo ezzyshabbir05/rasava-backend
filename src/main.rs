@@ -1,0 +1,225 @@
+mod auth;
+mod config;
+mod db;
+mod domain;
+mod error;
+mod licensing;
+mod routes;
+mod state;
+
+use anyhow::Result;
+use axum::extract::State;
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+use axum::routing::{delete, get, patch, post};
+use axum::{Json, Router};
+use crate::domain::lease::generate_ed25519_keypair_b64;
+use crate::domain::new_id;
+use std::env;
+use std::sync::Arc;
+use tower_http::cors::CorsLayer;
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::trace::TraceLayer;
+use tracing_subscriber::EnvFilter;
+
+use crate::auth::{generate_opaque_token, hash_password};
+use crate::config::AppConfig;
+use crate::db::{create_pool, run_migrations};
+use crate::state::AppState;
+
+async fn healthz() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "status": "ok", "service": "rasava-api", "version": env!("CARGO_PKG_VERSION") }))
+}
+
+async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
+    match sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&state.db).await {
+        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "status": "ready" }))),
+        Err(e) => {
+            tracing::error!("readiness check failed: {e}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "status": "db_unavailable" })),
+            )
+        }
+    }
+}
+
+async fn bootstrap_super_admin(state: &AppState) -> Result<()> {
+    let (Some(email), Some(password)) = (
+        state.config.bootstrap_admin_email.as_deref(),
+        state.config.bootstrap_admin_password.as_deref(),
+    ) else {
+        return Ok(());
+    };
+
+    let existing: Option<(uuid::Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE email = $1")
+        .bind(email)
+        .fetch_optional(&state.db)
+        .await?;
+    if existing.is_some() {
+        return Ok(());
+    }
+
+    let hash = hash_password(password).map_err(|e| anyhow::anyhow!(e.message))?;
+    sqlx::query(
+        "INSERT INTO users (id, tenant_id, email, full_name, password_hash, role, is_active) VALUES ($1, NULL, $2, $3, $4, 'SUPER_ADMIN', TRUE)",
+    )
+    .bind(new_id())
+    .bind(email)
+    .bind(&state.config.bootstrap_admin_name)
+    .bind(hash)
+    .execute(&state.db)
+    .await?;
+
+    tracing::info!("bootstrapped initial SUPER_ADMIN account: {email}");
+    Ok(())
+}
+
+fn build_router(state: AppState) -> Router {
+    let origins: Vec<HeaderValue> = state
+        .config
+        .cors_origins
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect();
+
+    let cors = CorsLayer::new()
+        .allow_origin(origins)
+        .allow_credentials(true)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            HeaderName::from_static("idempotency-key"),
+        ]);
+
+    let api_v1 = Router::new()
+        // Auth
+        .route("/auth/register", post(routes::auth::register))
+        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/refresh", post(routes::auth::refresh))
+        .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/me", get(routes::auth::me))
+        // Public plans
+        .route("/plans", get(routes::plans::list_plans))
+        // Tenant owner outlets, sync codes, devices
+        .route("/outlets", get(routes::outlets::list_outlets).post(routes::outlets::create_outlet))
+        .route("/outlets/{id}", patch(routes::outlets::update_outlet))
+        .route("/outlets/{id}/license", get(routes::outlets::get_outlet_license))
+        .route(
+            "/outlets/{id}/sync-codes",
+            get(routes::outlets::list_sync_codes).post(routes::outlets::create_sync_code),
+        )
+        .route("/sync-codes/{id}", delete(routes::outlets::revoke_sync_code))
+        .route("/outlets/{id}/devices", get(routes::outlets::list_devices))
+        .route("/devices/{id}/revoke", post(routes::outlets::revoke_device))
+        // Client PC / Device API
+        .route("/devices/pair", post(routes::devices::pair_device))
+        .route("/devices/heartbeat", post(routes::devices::heartbeat))
+        .route("/devices/unlink", post(routes::devices::unlink_self))
+        // Super-Admin Panel
+        .route("/admin/overview", get(routes::admin::overview))
+        .route("/admin/tenants", get(routes::admin::list_tenants))
+        .route("/admin/outlets", get(routes::admin::list_outlets))
+        .route("/admin/outlets/{id}", get(routes::admin::get_outlet_detail))
+        .route("/admin/outlets/{id}/license/activate", post(routes::admin::activate_license))
+        .route("/admin/outlets/{id}/license/renew", post(routes::admin::renew_license))
+        .route("/admin/outlets/{id}/license/extend", post(routes::admin::extend_license_days))
+        .route("/admin/outlets/{id}/license/suspend", post(routes::admin::suspend_license))
+        .route("/admin/outlets/{id}/license/reactivate", post(routes::admin::reactivate_license))
+        .route("/admin/outlets/{id}/sync-codes", post(routes::admin::create_sync_code_for_outlet))
+        .route("/admin/plans/{id}", patch(routes::admin::update_plan))
+        .route("/admin/devices/{id}/revoke", post(routes::admin::revoke_device))
+        .route("/admin/audit-logs", get(routes::admin::list_audit_logs));
+
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
+        .nest("/api/v1", api_v1)
+        .layer(RequestBodyLimitLayer::new(1024 * 1024)) // 1 MB max body
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let _ = dotenvy::dotenv();
+
+    let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("keygen") {
+        let (priv_b64, pub_b64) = generate_ed25519_keypair_b64();
+        let jwt_secret = generate_opaque_token();
+        println!("# Generated secrets for Rasava Cloud API — keep PRIVATE keys secret!");
+        println!("JWT_SECRET={jwt_secret}");
+        println!("LICENSE_SIGNING_KID=rasava-ed25519-v1");
+        println!("LICENSE_SIGNING_KEY_B64={priv_b64}");
+        println!("# Public key (embedded later in Electron Client PC):");
+        println!("LICENSE_PUBLIC_KEY_B64={pub_b64}");
+        return Ok(());
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,rasava_api=info")),
+        )
+        .init();
+
+    let config = Arc::new(AppConfig::from_env()?);
+    let pool = create_pool(&config.database_url).await?;
+    run_migrations(&pool).await?;
+
+    let state = AppState {
+        db: pool,
+        config: config.clone(),
+    };
+    bootstrap_super_admin(&state).await?;
+
+    let app = build_router(state);
+    let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
+    tracing::info!(
+        "rasava-api listening on {} (public URL: {})",
+        config.bind_addr,
+        config.public_api_url
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("graceful shutdown signal received");
+}

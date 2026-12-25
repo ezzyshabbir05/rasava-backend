@@ -1,0 +1,9 @@
+target/
+.env
+.env.local
+.env.production
+*.pem
+*.key
+backups/
+.DS_Store
+Thumbs.db

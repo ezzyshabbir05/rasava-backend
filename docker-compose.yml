@@ -1,0 +1,77 @@
+# Rasava POS Backend — VPS Stack (ONLY 2 containers: PostgreSQL 19 + Rust API)
+# Frontend (frontend/) deploys separately to Cloudflare Pages / Vercel.
+#
+# Ports 80/443 are owned by your standalone `/opt/edge-proxy` (`edge-caddy`),
+# so this stack publishes ZERO host ports.
+#
+# Run from backend/:
+#   docker compose up -d --build
+
+name: rasava
+
+services:
+  postgres:
+    image: postgres:19-alpine
+    container_name: rasava-pg19
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-rasava_pos}
+      POSTGRES_USER: ${POSTGRES_USER:-rasava}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      TZ: UTC
+    volumes:
+      # PostgreSQL 18+ requires mounting /var/lib/postgresql
+      - pg19_data:/var/lib/postgresql
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rasava} -d ${POSTGRES_DB:-rasava_pos}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rasava-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-rasava}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rasava_pos}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-https://api.rasava.in}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.rasava.in,https://admin.rasava.in}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ACCESS_TTL_SECS: ${JWT_ACCESS_TTL_SECS:-900}
+      REFRESH_TTL_DAYS: ${REFRESH_TTL_DAYS:-30}
+      COOKIE_SECURE: "true"
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-api.rasava.in}
+      LICENSE_SIGNING_KID: ${LICENSE_SIGNING_KID:-rasava-ed25519-v1}
+      LICENSE_SIGNING_KEY_B64: ${LICENSE_SIGNING_KEY_B64:?LICENSE_SIGNING_KEY_B64 is required}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Rasava Super Admin}
+      RUST_LOG: ${RUST_LOG:-info,rasava_api=info}
+    networks:
+      - internal_net
+      - edge_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/readyz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+
+networks:
+  edge_net:
+    external: true
+    name: ${SHARED_PROXY_NETWORK:-edge_net}
+  internal_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  pg19_data:
