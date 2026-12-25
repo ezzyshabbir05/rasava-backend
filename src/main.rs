@@ -16,7 +16,7 @@ use crate::domain::lease::generate_ed25519_keypair_b64;
 use crate::domain::new_id;
 use std::env;
 use std::sync::Arc;
-use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::cors::CorsLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
@@ -76,17 +76,15 @@ async fn bootstrap_super_admin(state: &AppState) -> Result<()> {
 }
 
 fn build_router(state: AppState) -> Router {
-    let _origins: Vec<HeaderValue> = state
+    let origins: Vec<HeaderValue> = state
         .config
         .cors_origins
         .iter()
         .filter_map(|o| HeaderValue::from_str(o).ok())
         .collect();
 
-    // TEMP: mirrors any Origin so cookies (`credentials: include`) work on preview URLs
-    // (e.g. *.web.app / localhost). Restore `.allow_origin(_origins)` once live on custom domains.
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::mirror_request())
+        .allow_origin(origins)
         .allow_credentials(true)
         .allow_methods([
             Method::GET,
