@@ -136,6 +136,7 @@ fn build_router(state: AppState) -> Router {
         .route("/devices/heartbeat", post(routes::devices::heartbeat))
         .route("/devices/events", get(routes::devices::device_events))
         .route("/devices/sync/pull", get(routes::outlet_config::device_sync_pull))
+        .route("/devices/sync/push", post(routes::pos_sync::sync_push))
         .route("/devices/menu/availability", post(routes::catalog::device_set_item_availability))
         .route("/devices/unlink", post(routes::devices::unlink_self))
         // Master Menu Catalog, Overrides & Floorplan (Milestone 2B)

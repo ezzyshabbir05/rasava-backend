@@ -8,3 +8,4 @@ pub mod outlet_config;
 pub mod outlets;
 pub mod outlets_billing;
 pub mod plans;
+pub mod pos_sync;
