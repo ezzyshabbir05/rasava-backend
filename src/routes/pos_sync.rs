@@ -56,6 +56,14 @@ fn parse_ts(val: Option<&serde_json::Value>) -> DateTime<Utc> {
     Utc::now()
 }
 
+fn ledger_balance_delta(entry_type: &str, amount_minor: i64) -> i64 {
+    match entry_type {
+        "DEBIT_SALE" => amount_minor,
+        "CREDIT_PAYMENT" => -amount_minor,
+        _ => 0,
+    }
+}
+
 fn str_or(val: Option<&serde_json::Value>, fallback: &str) -> String {
     val.and_then(|v| v.as_str()).unwrap_or(fallback).to_string()
 }
@@ -112,12 +120,13 @@ async fn apply_event(
             let customer_id = parse_uuid(payload.get("customer_id")).ok_or("Missing customer_id")?;
             let entry_type = str_or(payload.get("entry_type"), "ADJUSTMENT");
             let amount_minor = payload.get("amount_minor").and_then(|v| v.as_i64()).ok_or("Missing amount_minor")?;
-            sqlx::query(
+            let inserted: Option<(Uuid,)> = sqlx::query_as(
                 r#"
                 INSERT INTO customer_ledger
                   (id, tenant_id, outlet_id, customer_id, entry_type, amount_minor, reference_id, notes, created_by_name, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 ON CONFLICT (id) DO NOTHING
+                RETURNING id
                 "#,
             )
             .bind(id)
@@ -130,9 +139,23 @@ async fn apply_event(
             .bind(str_or(payload.get("notes"), ""))
             .bind(str_or(payload.get("created_by_name"), ""))
             .bind(parse_ts(payload.get("created_at")))
-            .execute(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|e| e.to_string())?;
+
+            // Apply balance delta ONLY when the ledger row is genuinely new (idempotent replay-safe).
+            let delta = ledger_balance_delta(&entry_type, amount_minor);
+            if inserted.is_some() && delta != 0 {
+                sqlx::query(
+                    "UPDATE customers SET credit_balance_minor = credit_balance_minor + $2 WHERE id = $1 AND tenant_id = $3",
+                )
+                .bind(customer_id)
+                .bind(delta)
+                .bind(device.tenant_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
         }
         "RESERVATION_UPSERT" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing reservation id")?;
@@ -294,25 +317,32 @@ async fn apply_event(
         "KOT_RECORD" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing kot id")?;
             let order_id = parse_uuid(payload.get("order_id")).ok_or("Missing order_id")?;
+            let kot_number = str_or(payload.get("kot_number"), "");
+            if kot_number.trim().is_empty() {
+                return Err("Missing kot_number".into());
+            }
+            let items_json = payload.get("items_json").cloned();
+            let kds_status = payload.get("kds_status").and_then(|v| v.as_str()).unwrap_or("PENDING");
             sqlx::query(
                 r#"
                 INSERT INTO kots
                   (id, tenant_id, outlet_id, order_id, kot_number, kot_type, kds_status, reprint_count, items_json, created_by_name, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, '[]'::jsonb), $10, $11)
                 ON CONFLICT (id) DO UPDATE SET
                   kds_status    = EXCLUDED.kds_status,
-                  reprint_count = EXCLUDED.reprint_count
+                  reprint_count = GREATEST(kots.reprint_count, EXCLUDED.reprint_count),
+                  items_json    = CASE WHEN $9 IS NOT NULL AND jsonb_array_length($9) > 0 THEN $9 ELSE kots.items_json END
                 "#,
             )
             .bind(id)
             .bind(device.tenant_id)
             .bind(device.outlet_id)
             .bind(order_id)
-            .bind(str_or(payload.get("kot_number"), ""))
+            .bind(&kot_number)
             .bind(str_or(payload.get("kot_type"), "NEW"))
-            .bind(str_or(payload.get("kds_status"), "PENDING"))
+            .bind(kds_status)
             .bind(payload.get("reprint_count").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
-            .bind(payload.get("items_json").cloned().unwrap_or_else(|| serde_json::json!([])))
+            .bind(items_json)
             .bind(str_or(payload.get("created_by_name"), ""))
             .bind(parse_ts(payload.get("created_at")))
             .execute(&mut **tx)
@@ -322,6 +352,13 @@ async fn apply_event(
         "INVOICE_RECORD" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing invoice id")?;
             let order_id = parse_uuid(payload.get("order_id")).ok_or("Missing order_id")?;
+            let invoice_number = str_or(payload.get("invoice_number"), "");
+            if invoice_number.trim().is_empty() {
+                return Err("Missing invoice_number".into());
+            }
+            if payload.get("grand_total_minor").and_then(|v| v.as_i64()).is_none() {
+                return Err("Partial INVOICE_RECORD missing grand_total_minor".into());
+            }
             sqlx::query(
                 r#"
                 INSERT INTO invoices
@@ -331,17 +368,20 @@ async fn apply_event(
                    customer_id, reprint_count, created_by_name, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
                 ON CONFLICT (id) DO UPDATE SET
-                  paid_minor     = EXCLUDED.paid_minor,
-                  refunded_minor = EXCLUDED.refunded_minor,
-                  status         = EXCLUDED.status,
-                  reprint_count  = EXCLUDED.reprint_count
+                  paid_minor     = GREATEST(invoices.paid_minor, EXCLUDED.paid_minor),
+                  refunded_minor = GREATEST(invoices.refunded_minor, EXCLUDED.refunded_minor),
+                  status         = CASE WHEN invoices.status = 'CANCELLED' THEN 'CANCELLED' ELSE EXCLUDED.status END,
+                  supply_type    = EXCLUDED.supply_type,
+                  buyer_tax_id   = COALESCE(EXCLUDED.buyer_tax_id, invoices.buyer_tax_id),
+                  customer_id    = COALESCE(EXCLUDED.customer_id, invoices.customer_id),
+                  reprint_count  = GREATEST(invoices.reprint_count, EXCLUDED.reprint_count)
                 "#,
             )
             .bind(id)
             .bind(device.tenant_id)
             .bind(device.outlet_id)
             .bind(order_id)
-            .bind(str_or(payload.get("invoice_number"), ""))
+            .bind(&invoice_number)
             .bind(str_or(payload.get("invoice_type"), "BILL_OF_SUPPLY"))
             .bind(parse_uuid(payload.get("split_group_id")))
             .bind(payload.get("split_label").and_then(|v| v.as_str()))
@@ -621,5 +661,12 @@ mod tests {
         assert_eq!(parse_uuid(Some(&serde_json::json!(id.to_string()))), Some(id));
         assert_eq!(parse_uuid(Some(&serde_json::json!("not-a-uuid"))), None);
         assert_eq!(parse_uuid(None), None);
+    }
+
+    #[test]
+    fn computes_khata_ledger_balance_deltas() {
+        assert_eq!(ledger_balance_delta("DEBIT_SALE", 50_000), 50_000);
+        assert_eq!(ledger_balance_delta("CREDIT_PAYMENT", 20_000), -20_000);
+        assert_eq!(ledger_balance_delta("ADJUSTMENT", 10_000), 0);
     }
 }
