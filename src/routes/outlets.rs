@@ -11,7 +11,10 @@ use crate::db::{begin_tenant_tx, record_audit};
 use crate::domain::india::{normalize_phone, state_name_from_code, validate_fssai, validate_gstin, validate_pan, validate_pincode};
 use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
-use crate::services::device_ops::{issue_sync_code_tx, revoke_device_tx, IssueSyncCodeParams};
+use crate::services::device_ops::{
+    fetch_outlet_readiness, issue_sync_code_tx, revoke_device_tx, IssueSyncCodeParams,
+    OutletReadiness,
+};
 use crate::services::licensing::{fetch_outlet_license, LicenseSummary};
 use crate::state::AppState;
 
@@ -39,6 +42,7 @@ pub struct OutletDto {
     pub is_active: bool,
     pub active_devices_count: i64,
     pub license: LicenseSummary,
+    pub readiness: OutletReadiness,
     pub created_at: DateTime<Utc>,
 }
 
@@ -182,6 +186,7 @@ pub async fn list_outlets(
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let lic = fetch_outlet_license(&mut tx, r.id).await?.into_summary(now);
+        let readiness = fetch_outlet_readiness(&mut tx, r.tenant_id, r.id).await?;
         out.push(OutletDto {
             id: r.id,
             tenant_id: r.tenant_id,
@@ -205,6 +210,7 @@ pub async fn list_outlets(
             is_active: r.is_active,
             active_devices_count: r.active_devices_count,
             license: lic,
+            readiness,
             created_at: r.created_at,
         });
     }
@@ -316,6 +322,7 @@ pub async fn create_outlet(
     .await?;
 
     let lic = fetch_outlet_license(&mut tx, outlet_id).await?.into_summary(Utc::now());
+    let readiness = fetch_outlet_readiness(&mut tx, user.tenant_id, outlet_id).await?;
     tx.commit().await?;
 
     Ok((
@@ -343,6 +350,7 @@ pub async fn create_outlet(
             is_active: true,
             active_devices_count: 0,
             license: lic,
+            readiness,
             created_at,
         }),
     ))
@@ -497,6 +505,17 @@ pub async fn update_outlet(
     state.notify_outlet(outlet_id, "OUTLET_UPDATED");
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn get_outlet_readiness(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(outlet_id): Path<Uuid>,
+) -> AppResult<Json<OutletReadiness>> {
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    let readiness = fetch_outlet_readiness(&mut tx, user.tenant_id, outlet_id).await?;
+    tx.commit().await?;
+    Ok(Json(readiness))
 }
 
 pub async fn create_sync_code(

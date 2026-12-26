@@ -1,4 +1,5 @@
 use chrono::{Duration, Utc};
+use serde::Serialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -8,6 +9,79 @@ use crate::domain::sync_code::{generate_sync_code, hash_sync_code, mask_sync_cod
 use crate::error::{AppError, AppResult};
 use crate::services::licensing::fetch_outlet_license;
 use crate::routes::outlets::CreatedSyncCodeResponse;
+
+/// Petpooja-style pre-pairing checklist so a Master Station never pairs to an empty outlet
+/// without a staff user (to sign in) or menu item (to bill).
+#[derive(Debug, Clone, Serialize)]
+pub struct OutletReadiness {
+    pub license_active: bool,
+    pub active_staff_count: i64,
+    pub active_menu_items_count: i64,
+    pub active_tables_count: i64,
+    pub missing_requirements: Vec<String>,
+    pub ready_for_sync_code: bool,
+}
+
+pub async fn fetch_outlet_readiness(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+) -> AppResult<OutletReadiness> {
+    let lic = fetch_outlet_license(tx, outlet_id).await?.into_summary(Utc::now());
+    let license_active = lic.allows_pos_access;
+
+    let active_staff_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(DISTINCT sp.id)::bigint
+        FROM staff_profiles sp
+        JOIN staff_outlet_assignments soa ON soa.staff_id = sp.id
+        WHERE soa.outlet_id = $1 AND sp.is_active = TRUE
+        "#,
+    )
+    .bind(outlet_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let active_menu_items_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)::bigint
+        FROM menu_items mi
+        LEFT JOIN outlet_item_overrides oio
+          ON oio.item_id = mi.id AND oio.outlet_id = $2
+        WHERE mi.tenant_id = $1
+          AND mi.is_active = TRUE
+          AND COALESCE(oio.is_active, TRUE) = TRUE
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let active_tables_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM dining_tables WHERE outlet_id = $1 AND is_active = TRUE",
+    )
+    .bind(outlet_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let mut missing_requirements = Vec::new();
+    if !license_active {
+        missing_requirements.push("Active outlet license".into());
+    }
+    if active_staff_count < 1 {
+        missing_requirements.push("At least 1 active staff user assigned to this outlet".into());
+    }
+
+    Ok(OutletReadiness {
+        license_active,
+        active_staff_count,
+        active_menu_items_count,
+        active_tables_count,
+        ready_for_sync_code: missing_requirements.is_empty(),
+        missing_requirements,
+    })
+}
 
 pub struct IssueSyncCodeParams<'a> {
     pub public_api_url: &'a str,
@@ -33,11 +107,20 @@ pub async fn issue_sync_code_tx(
         .fetch_one(&mut **tx)
         .await?;
 
-    let lic = fetch_outlet_license(tx, params.outlet_id).await?.into_summary(Utc::now());
-    if !lic.allows_pos_access {
+    let readiness = fetch_outlet_readiness(tx, params.tenant_id, params.outlet_id).await?;
+    if !readiness.license_active {
         return Err(AppError::forbidden(
             "LICENSE_NOT_ACTIVE",
             "Activate the outlet license before generating a Sync Code.",
+        ));
+    }
+    if !readiness.ready_for_sync_code {
+        return Err(AppError::bad_request(
+            "SETUP_INCOMPLETE",
+            format!(
+                "Complete outlet setup before generating a Sync Code: {}.",
+                readiness.missing_requirements.join(", ")
+            ),
         ));
     }
 

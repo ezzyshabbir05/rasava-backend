@@ -118,6 +118,7 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets", get(routes::outlets::list_outlets).post(routes::outlets::create_outlet))
         .route("/outlets/{id}", patch(routes::outlets::update_outlet))
         .route("/outlets/{id}/license", get(routes::outlets_billing::get_outlet_license))
+        .route("/outlets/{id}/readiness", get(routes::outlets::get_outlet_readiness))
         .route(
             "/outlets/{id}/payment-requests",
             get(routes::outlets_billing::list_payment_requests).post(routes::outlets_billing::create_payment_request),
