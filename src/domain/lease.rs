@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::domain::types::{DeviceRole, LicenseStatus};
+use crate::domain::types::LicenseStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaseHeader {
@@ -20,10 +20,11 @@ pub struct LeaseHeader {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LicenseLeaseClaims {
     pub iss: String, // "https://api.rasava.in"
-    pub device_id: Uuid,
+    pub station_id: Uuid,
+    pub station_code: String,
+    pub pairing_generation: i32,
     pub tenant_id: Uuid,
     pub outlet_id: Uuid,
-    pub device_role: DeviceRole,
     pub status: LicenseStatus,
     pub plan_code: Option<String>,
     pub plan_name: Option<String>,
@@ -147,10 +148,11 @@ mod tests {
 
         let claims = LicenseLeaseClaims {
             iss: "https://api.rasava.in".into(),
-            device_id: new_id(),
+            station_id: new_id(),
+            station_code: "MS-OUT001".into(),
+            pairing_generation: 1,
             tenant_id: new_id(),
             outlet_id: new_id(),
-            device_role: DeviceRole::MasterPc,
             status: LicenseStatus::Active,
             plan_code: Some("YEARLY".into()),
             plan_name: Some("Yearly Plan (1 Month Free)".into()),
@@ -191,10 +193,11 @@ mod tests {
 
         let claims = LicenseLeaseClaims {
             iss: "https://api.rasava.in".into(),
-            device_id: new_id(),
+            station_id: new_id(),
+            station_code: "MS-OUT001".into(),
+            pairing_generation: 1,
             tenant_id: new_id(),
             outlet_id: new_id(),
-            device_role: DeviceRole::MasterPc,
             status: LicenseStatus::Active,
             plan_code: Some("MONTHLY".into()),
             plan_name: Some("Monthly Plan".into()),

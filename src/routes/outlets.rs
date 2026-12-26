@@ -11,9 +11,8 @@ use crate::db::{begin_tenant_tx, record_audit};
 use crate::domain::india::{normalize_phone, state_name_from_code, validate_fssai, validate_gstin, validate_pan, validate_pincode};
 use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
-use crate::services::device_ops::{
-    fetch_outlet_readiness, issue_sync_code_tx, revoke_device_tx, IssueSyncCodeParams,
-    OutletReadiness,
+use crate::services::station_ops::{
+    ensure_master_station_tx, fetch_outlet_readiness, OutletReadiness,
 };
 use crate::services::licensing::{fetch_outlet_license, LicenseSummary};
 use crate::state::AppState;
@@ -40,7 +39,8 @@ pub struct OutletDto {
     pub financial_year_start: i16,
     pub day_cutoff_hour: i16,
     pub is_active: bool,
-    pub active_devices_count: i64,
+    pub master_station_code: String,
+    pub master_station_status: String,
     pub license: LicenseSummary,
     pub readiness: OutletReadiness,
     pub created_at: DateTime<Utc>,
@@ -68,7 +68,8 @@ struct OutletRawRow {
     financial_year_start: i16,
     day_cutoff_hour: i16,
     is_active: bool,
-    active_devices_count: i64,
+    master_station_code: String,
+    master_station_status: String,
     created_at: DateTime<Utc>,
 }
 
@@ -107,60 +108,6 @@ pub struct UpdateOutletRequest {
     pub day_cutoff_hour: Option<i16>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CreateSyncCodeRequest {
-    pub terminal_name: String,
-    pub ttl_minutes: Option<i64>,
-    pub replace_existing_master: Option<bool>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CreatedSyncCodeResponse {
-    pub id: Uuid,
-    pub outlet_id: Uuid,
-    pub code: String, // Returned ONLY ONCE at creation
-    pub code_masked: String,
-    pub device_code: String, // Server-assigned reference ID (e.g. POS-M-AB12C)
-    pub device_name: String, // Server-assigned terminal name
-    pub role: String,        // Always MASTER_PC
-    pub is_transfer: bool,
-    pub replaces_device_id: Option<Uuid>,
-    pub qr_payload: String,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct SyncCodeDto {
-    pub id: Uuid,
-    pub outlet_id: Uuid,
-    pub code_masked: String,
-    pub assigned_device_code: String,
-    pub assigned_device_name: String,
-    pub is_transfer: bool,
-    pub replaces_device_id: Option<Uuid>,
-    pub status: String,
-    pub expires_at: DateTime<Utc>,
-    pub used_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct DeviceDto {
-    pub id: Uuid,
-    pub outlet_id: Uuid,
-    pub device_code: String,
-    pub device_name: String,
-    pub role: String,
-    pub status: String,
-    pub os_info: Option<String>,
-    pub app_version: Option<String>,
-    pub last_ip: Option<String>,
-    pub last_seen_at: Option<DateTime<Utc>>,
-    pub paired_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
-    pub revoked_reason: Option<String>,
-}
-
 pub async fn list_outlets(
     State(state): State<AppState>,
     user: TenantUser,
@@ -174,8 +121,10 @@ pub async fn list_outlets(
           o.address_line1, o.address_line2, o.city, o.state_name, o.pincode::text,
           o.phone, o.email::text, o.timezone, o.financial_year_start, o.day_cutoff_hour,
           o.is_active, o.created_at,
-          (SELECT COUNT(*)::bigint FROM devices d WHERE d.outlet_id = o.id AND d.status = 'ACTIVE') AS active_devices_count
+          COALESCE(ms.station_code, 'MS-' || o.outlet_code) AS master_station_code,
+          COALESCE(ms.status::text, 'UNPAIRED') AS master_station_status
         FROM outlets o
+        LEFT JOIN outlet_master_stations ms ON ms.outlet_id = o.id
         ORDER BY o.created_at ASC
         "#,
     )
@@ -208,7 +157,8 @@ pub async fn list_outlets(
             financial_year_start: r.financial_year_start,
             day_cutoff_hour: r.day_cutoff_hour,
             is_active: r.is_active,
-            active_devices_count: r.active_devices_count,
+            master_station_code: r.master_station_code,
+            master_station_status: r.master_station_status,
             license: lic,
             readiness,
             created_at: r.created_at,
@@ -306,6 +256,7 @@ pub async fn create_outlet(
         .await?;
 
     crate::services::outlet_defaults::ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
+    let (_, master_station_code) = ensure_master_station_tx(&mut tx, user.tenant_id, outlet_id, &raw_code).await?;
     let _ = crate::services::provisioning::ensure_outlet_owner_staff_tx(
         &mut tx,
         user.tenant_id,
@@ -357,7 +308,8 @@ pub async fn create_outlet(
             financial_year_start: 4,
             day_cutoff_hour: cutoff,
             is_active: true,
-            active_devices_count: 0,
+            master_station_code,
+            master_station_status: "UNPAIRED".to_string(),
             license: lic,
             readiness,
             created_at,
@@ -525,157 +477,4 @@ pub async fn get_outlet_readiness(
     let readiness = fetch_outlet_readiness(&mut tx, user.tenant_id, outlet_id).await?;
     tx.commit().await?;
     Ok(Json(readiness))
-}
-
-pub async fn create_sync_code(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<CreateSyncCodeRequest>,
-) -> AppResult<(StatusCode, Json<CreatedSyncCodeResponse>)> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions to generate sync codes"));
-    }
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let resp = issue_sync_code_tx(
-        &mut tx,
-        IssueSyncCodeParams {
-            public_api_url: &state.config.public_api_url,
-            tenant_id: user.tenant_id,
-            outlet_id,
-            actor_user_id: user.user_id,
-            actor_role: user.role.as_str(),
-            terminal_name: &req.terminal_name,
-            ttl_minutes: req.ttl_minutes,
-            replace_existing_master: req.replace_existing_master.unwrap_or(false),
-            is_admin_actor: false,
-            ip_address: extract_client_ip(&headers).as_deref(),
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(resp)))
-}
-
-pub async fn list_sync_codes(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-) -> AppResult<Json<Vec<SyncCodeDto>>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let rows = sqlx::query_as::<_, SyncCodeDto>(
-        r#"
-        SELECT
-          id,
-          outlet_id,
-          code_masked,
-          assigned_device_code,
-          assigned_device_name,
-          is_transfer,
-          replaces_device_id,
-          CASE
-            WHEN status = 'ACTIVE' AND expires_at <= now() THEN 'EXPIRED'
-            ELSE status::text
-          END AS status,
-          expires_at,
-          used_at,
-          created_at
-        FROM sync_codes
-        WHERE outlet_id = $1
-        ORDER BY created_at DESC
-        LIMIT 50
-        "#,
-    )
-    .bind(outlet_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Json(rows))
-}
-
-pub async fn revoke_sync_code(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path(code_id): Path<Uuid>,
-) -> AppResult<StatusCode> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let updated: Option<(Uuid,)> = sqlx::query_as(
-        "UPDATE sync_codes SET status = 'REVOKED', revoked_at = now(), revoked_by = $2, revoked_reason = 'Revoked from Owner Dashboard' WHERE id = $1 AND status = 'ACTIVE' RETURNING outlet_id",
-    )
-    .bind(code_id)
-    .bind(user.user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((outlet_id,)) = updated else {
-        return Err(AppError::not_found("SYNC_CODE_NOT_FOUND", "Active sync code not found"));
-    };
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        Some(outlet_id),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "SYNC_CODE_REVOKE",
-        "sync_code",
-        Some(code_id),
-        serde_json::json!({}),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub async fn list_devices(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-) -> AppResult<Json<Vec<DeviceDto>>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let rows = sqlx::query_as::<_, DeviceDto>(
-        r#"
-        SELECT
-          id, outlet_id, device_code, device_name, role::text AS role, status::text AS status,
-          os_info, app_version, last_ip, last_seen_at, paired_at, revoked_at, revoked_reason
-        FROM devices
-        WHERE outlet_id = $1
-        ORDER BY paired_at DESC
-        "#,
-    )
-    .bind(outlet_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Json(rows))
-}
-
-pub async fn revoke_device(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path(device_id): Path<Uuid>,
-) -> AppResult<StatusCode> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let outlet_id = revoke_device_tx(
-        &mut tx,
-        device_id,
-        user.user_id,
-        user.role.as_str(),
-        "Revoked from Owner Dashboard",
-        "DEVICE_REVOKE",
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-    state.notify_outlet(outlet_id, "DEVICE_REVOKED");
-    Ok(StatusCode::NO_CONTENT)
 }

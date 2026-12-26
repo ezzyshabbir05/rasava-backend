@@ -13,9 +13,8 @@ use crate::domain::pricing::{derive_effective_status, monthly_equivalent_paise};
 use crate::domain::{new_id, LicenseStatus};
 use crate::error::{AppError, AppResult};
 use crate::routes::admin_licenses::{apply_plan_tx, ActivateOrRenewRequest};
-use crate::routes::outlets::{CreatedSyncCodeResponse, DeviceDto};
 use crate::routes::outlets_billing::LicenseTransactionDto;
-use crate::services::device_ops::{issue_sync_code_tx, revoke_device_tx, IssueSyncCodeParams};
+use crate::services::station_ops::{ensure_master_station_tx, fetch_station_dto, list_station_events};
 use crate::services::licensing::{fetch_outlet_license, parse_license_status, LicenseSummary};
 use crate::services::provisioning::{
     ensure_outlet_owner_staff_tx, generate_owner_email, generate_temp_password,
@@ -68,7 +67,7 @@ pub struct AdminOverviewResponse {
     pub expired_outlets: i64,
     pub suspended_outlets: i64,
     pub expiring_in_7_days: i64,
-    pub active_devices: i64,
+    pub active_master_stations: i64,
     pub mrr_minor: i64,
     pub arr_minor: i64,
 }
@@ -91,7 +90,8 @@ pub struct AdminOutletListItem {
     pub state_name: String,
     pub gstin: Option<String>,
     pub phone: String,
-    pub active_devices_count: i64,
+    pub master_station_code: String,
+    pub master_station_status: String,
     pub license: LicenseSummary,
     pub created_at: DateTime<Utc>,
 }
@@ -121,13 +121,6 @@ pub struct UpdatePlanRequest {
     pub is_active: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct AdminCreateSyncCodeRequest {
-    pub terminal_name: String,
-    pub ttl_minutes: Option<i64>,
-    pub replace_existing_master: Option<bool>,
-}
-
 #[derive(Debug, Serialize, FromRow)]
 pub struct AuditLogDto {
     pub id: Uuid,
@@ -146,6 +139,7 @@ pub struct AuditLogDto {
 #[derive(Debug, Serialize, FromRow)]
 pub struct PairingAttemptDto {
     pub id: Uuid,
+    pub action: String,
     pub ip_address: String,
     pub code_prefix: Option<String>,
     pub outcome: String,
@@ -189,9 +183,11 @@ pub async fn overview(
     let total_tenants: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM tenants")
         .fetch_one(&mut *tx)
         .await?;
-    let active_devices: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM devices WHERE status = 'ACTIVE'")
-        .fetch_one(&mut *tx)
-        .await?;
+    let active_master_stations: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM outlet_master_stations WHERE status = 'ACTIVE'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
 
     type OverviewLicenseRow = (String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<i64>, Option<i16>, Option<i16>);
     let rows: Vec<OverviewLicenseRow> = sqlx::query_as(
@@ -249,7 +245,7 @@ pub async fn overview(
         expired_outlets: expired,
         suspended_outlets: suspended,
         expiring_in_7_days: expiring_soon,
-        active_devices,
+        active_master_stations,
         mrr_minor,
         arr_minor: mrr_minor * 12,
     }))
@@ -291,16 +287,18 @@ pub async fn list_outlets(
         .filter(|s| !s.is_empty())
         .map(|s| format!("%{}%", s.to_lowercase()));
 
-    type OutletSearchRow = (Uuid, Uuid, String, String, String, String, String, Option<String>, String, i64, DateTime<Utc>);
+    type OutletSearchRow = (Uuid, Uuid, String, String, String, String, String, Option<String>, String, String, String, DateTime<Utc>);
     let rows: Vec<OutletSearchRow> = sqlx::query_as(
             r#"
             SELECT
               o.id, o.tenant_id, t.display_name, o.outlet_code, o.trade_name,
               o.city, o.state_name, o.gstin::text, o.phone,
-              (SELECT COUNT(*)::bigint FROM devices d WHERE d.outlet_id = o.id AND d.status = 'ACTIVE'),
+              COALESCE(ms.station_code, 'MS-' || o.outlet_code),
+              COALESCE(ms.status::text, 'UNPAIRED'),
               o.created_at
             FROM outlets o
             JOIN tenants t ON t.id = o.tenant_id
+            LEFT JOIN outlet_master_stations ms ON ms.outlet_id = o.id
             WHERE ($1::text IS NULL OR
               LOWER(o.trade_name) LIKE $1 OR
               LOWER(t.display_name) LIKE $1 OR
@@ -345,9 +343,10 @@ pub async fn list_outlets(
             state_name: r.6,
             gstin: r.7,
             phone: r.8,
-            active_devices_count: r.9,
+            master_station_code: r.9,
+            master_station_status: r.10,
             license: lic,
-            created_at: r.10,
+            created_at: r.11,
         });
     }
     tx.commit().await?;
@@ -394,59 +393,17 @@ pub async fn get_outlet_detail(
     .bind(outlet_id)
     .fetch_all(&mut *tx)
     .await?;
-    let devices = sqlx::query_as::<_, DeviceDto>(
-        r#"
-        SELECT
-          id, outlet_id, device_code, device_name, role::text AS role, status::text AS status,
-          os_info, app_version, last_ip, last_seen_at, paired_at, revoked_at, revoked_reason
-        FROM devices
-        WHERE outlet_id = $1
-        ORDER BY paired_at DESC
-        "#,
-    )
-    .bind(outlet_id)
-    .fetch_all(&mut *tx)
-    .await?;
+    let master_station = fetch_station_dto(&mut tx, outlet_id).await?;
+    let station_events = list_station_events(&mut tx, outlet_id, 50).await?;
     tx.commit().await?;
 
     Ok(Json(serde_json::json!({
         "outlet": outlet,
         "license": license,
         "history": history,
-        "devices": devices,
+        "master_station": master_station,
+        "station_events": station_events,
     })))
-}
-
-pub async fn create_sync_code_for_outlet(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    admin: AdminUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<AdminCreateSyncCodeRequest>,
-) -> AppResult<(StatusCode, Json<CreatedSyncCodeResponse>)> {
-    let mut tx = begin_admin_tx(&state.db).await?;
-    let tenant_id: Uuid = sqlx::query_scalar("SELECT tenant_id FROM outlets WHERE id = $1")
-        .bind(outlet_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    let resp = issue_sync_code_tx(
-        &mut tx,
-        IssueSyncCodeParams {
-            public_api_url: &state.config.public_api_url,
-            tenant_id,
-            outlet_id,
-            actor_user_id: admin.0.user_id,
-            actor_role: admin.0.role.as_str(),
-            terminal_name: &req.terminal_name,
-            ttl_minutes: req.ttl_minutes,
-            replace_existing_master: req.replace_existing_master.unwrap_or(false),
-            is_admin_actor: true,
-            ip_address: extract_client_ip(&headers).as_deref(),
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(resp)))
 }
 
 pub async fn update_plan(
@@ -502,28 +459,6 @@ pub async fn update_plan(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-pub async fn revoke_device(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    admin: AdminUser,
-    Path(device_id): Path<Uuid>,
-) -> AppResult<StatusCode> {
-    let mut tx = begin_admin_tx(&state.db).await?;
-    let outlet_id = revoke_device_tx(
-        &mut tx,
-        device_id,
-        admin.0.user_id,
-        admin.0.role.as_str(),
-        "Revoked by platform admin",
-        "ADMIN_DEVICE_REVOKE",
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-    state.notify_outlet(outlet_id, "DEVICE_REVOKED");
-    Ok(StatusCode::NO_CONTENT)
-}
-
 pub async fn list_audit_logs(
     State(state): State<AppState>,
     _admin: AdminUser,
@@ -550,8 +485,8 @@ pub async fn list_pairing_attempts(
 ) -> AppResult<Json<Vec<PairingAttemptDto>>> {
     let rows = sqlx::query_as::<_, PairingAttemptDto>(
         r#"
-        SELECT id, ip_address, code_prefix, outcome, attempted_at
-        FROM sync_code_attempts
+        SELECT id, action, ip_address, code_prefix, outcome, attempted_at
+        FROM pairing_attempts
         WHERE outlet_id = $1
         ORDER BY attempted_at DESC
         LIMIT 50
@@ -864,6 +799,9 @@ pub async fn create_restaurant(
         now,
     )
     .await?;
+
+    // Create the permanent canonical Master Station identity (MS-{outlet_code})
+    let _ = ensure_master_station_tx(&mut tx, tenant_id, outlet_id, &outlet_code).await?;
 
     // Automatically create the initial Owner POS staff account with a 6-digit Quick PIN.
     let staff = ensure_outlet_owner_staff_tx(

@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::auth::jwt::verify_access_token;
 use crate::auth::password::hash_token;
-use crate::auth::{extract_bearer, parse_device_role, parse_user_role};
-use crate::domain::{DeviceRole, UserRole};
+use crate::auth::{extract_bearer, parse_user_role};
+use crate::domain::UserRole;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -122,13 +122,14 @@ impl FromRequestParts<AppState> for TenantUser {
     }
 }
 
-/// Paired POS Device extracted from opaque DB-backed rotating bearer token (`device_tokens`).
+/// Paired Master Billing Station extracted from opaque DB-backed rotating bearer token (`master_station_tokens`).
 #[derive(Debug, Clone)]
-pub struct DeviceAuth {
-    pub device_id: Uuid,
+pub struct StationAuth {
+    pub station_id: Uuid,
+    pub station_code: String,
+    pub pairing_generation: i32,
     pub tenant_id: Uuid,
     pub outlet_id: Uuid,
-    pub role: DeviceRole,
     pub status: String,
     pub revoked_reason: Option<String>,
     pub pubkey_b64: String,
@@ -136,37 +137,38 @@ pub struct DeviceAuth {
     pub used_previous_token: bool,
 }
 
-impl FromRequestParts<AppState> for DeviceAuth {
+impl FromRequestParts<AppState> for StationAuth {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
         let token = extract_bearer(&parts.headers)
-            .ok_or_else(|| AppError::unauthorized("MISSING_DEVICE_TOKEN", "Missing device Bearer token"))?;
+            .ok_or_else(|| AppError::unauthorized("MISSING_STATION_TOKEN", "Missing station Bearer token"))?;
         let tok_hash = hash_token(token);
 
         #[derive(sqlx::FromRow)]
-        struct DeviceAuthRow {
+        struct StationAuthRow {
             id: Uuid,
+            station_code: String,
+            pairing_generation: i32,
             tenant_id: Uuid,
             outlet_id: Uuid,
-            role: String,
             status: String,
             revoked_reason: Option<String>,
-            device_pubkey_b64: String,
+            device_pubkey_b64: Option<String>,
             rotated_at: DateTime<Utc>,
             used_prev: bool,
         }
 
-        let row = sqlx::query_as::<_, DeviceAuthRow>(
+        let row = sqlx::query_as::<_, StationAuthRow>(
             r#"
             SELECT
-              d.id, d.tenant_id, d.outlet_id, d.role::text AS role, d.status::text AS status,
-              d.revoked_reason, d.device_pubkey_b64, dt.rotated_at,
-              COALESCE(dt.prev_token_hash = $1, FALSE) AS used_prev
-            FROM device_tokens dt
-            JOIN devices d ON d.id = dt.device_id
-            WHERE dt.token_hash = $1
-               OR (dt.prev_token_hash = $1 AND dt.prev_token_grace_until > now())
+              s.id, s.station_code, s.pairing_generation, s.tenant_id, s.outlet_id,
+              s.status::text AS status, s.revoked_reason, s.device_pubkey_b64, st.rotated_at,
+              COALESCE(st.prev_token_hash = $1, FALSE) AS used_prev
+            FROM master_station_tokens st
+            JOIN outlet_master_stations s ON s.id = st.station_id
+            WHERE st.token_hash = $1
+               OR (st.prev_token_hash = $1 AND st.prev_token_grace_until > now())
             "#,
         )
         .bind(&tok_hash)
@@ -175,15 +177,20 @@ impl FromRequestParts<AppState> for DeviceAuth {
 
         let Some(r) = row else {
             return Err(AppError::unauthorized(
-                "INVALID_DEVICE_TOKEN",
-                "Device credentials are invalid or have been replaced.",
+                "INVALID_STATION_TOKEN",
+                "Station credentials are invalid or have been replaced.",
+            ));
+        };
+        let Some(pubkey_b64) = r.device_pubkey_b64 else {
+            return Err(AppError::forbidden(
+                "STATION_REVOKED",
+                r.revoked_reason.unwrap_or_else(|| "Master Station is no longer active.".into()),
             ));
         };
 
-        // Once the client presents the latest token, immediately expire any previous grace token.
         if !r.used_prev {
             let _ = sqlx::query(
-                "UPDATE device_tokens SET prev_token_hash = NULL, prev_token_grace_until = NULL WHERE device_id = $1 AND prev_token_hash IS NOT NULL",
+                "UPDATE master_station_tokens SET prev_token_hash = NULL, prev_token_grace_until = NULL WHERE station_id = $1 AND prev_token_hash IS NOT NULL",
             )
             .bind(r.id)
             .execute(&state.db)
@@ -191,13 +198,14 @@ impl FromRequestParts<AppState> for DeviceAuth {
         }
 
         Ok(Self {
-            device_id: r.id,
+            station_id: r.id,
+            station_code: r.station_code,
+            pairing_generation: r.pairing_generation,
             tenant_id: r.tenant_id,
             outlet_id: r.outlet_id,
-            role: parse_device_role(&r.role),
             status: r.status,
             revoked_reason: r.revoked_reason,
-            pubkey_b64: r.device_pubkey_b64,
+            pubkey_b64,
             rotated_at: r.rotated_at,
             used_previous_token: r.used_prev,
         })

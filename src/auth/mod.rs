@@ -7,9 +7,9 @@ use axum::http::HeaderMap;
 use axum_extra::extract::cookie::{Cookie, SameSite};
 
 use crate::config::AppConfig;
-use crate::domain::{DeviceRole, UserRole};
+use crate::domain::UserRole;
 
-pub use extractors::{AdminUser, AuthUser, DeviceAuth, TenantUser};
+pub use extractors::{AdminUser, AuthUser, StationAuth, TenantUser};
 pub use jwt::sign_access_token;
 pub use password::{
     generate_device_token, generate_opaque_token, hash_json_payload, hash_password, hash_token,
@@ -26,15 +26,6 @@ pub fn parse_user_role(s: &str) -> UserRole {
         "TENANT_MANAGER" => UserRole::TenantManager,
         "OUTLET_MANAGER" => UserRole::OutletManager,
         _ => UserRole::Cashier,
-    }
-}
-
-pub fn parse_device_role(s: &str) -> DeviceRole {
-    match s {
-        "SECONDARY_PC" => DeviceRole::SecondaryPc,
-        "CAPTAIN" => DeviceRole::Captain,
-        "KDS" => DeviceRole::Kds,
-        _ => DeviceRole::MasterPc,
     }
 }
 

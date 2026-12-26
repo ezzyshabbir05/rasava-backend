@@ -76,17 +76,8 @@ impl LicenseStatus {
         }
     }
 
-    /// True if the outlet is allowed to generate Sync Codes and pair/use Client PCs.
+    /// True if the outlet is allowed to link/use its Master Billing Station.
     pub fn allows_pos_access(&self) -> bool {
         matches!(self, Self::Active | Self::GracePeriod)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DeviceRole {
-    MasterPc,
-    SecondaryPc,
-    Captain,
-    Kds,
 }

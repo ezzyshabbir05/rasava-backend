@@ -456,12 +456,11 @@ pub async fn suspend_license(
     .execute(&mut *tx)
     .await?;
 
-    // Revoke any unused ACTIVE Sync Codes so leaked codes cannot resurrect after reactivation
+    // Reject any unconsumed approved pairing requests so suspended outlets cannot finish pairing
     sqlx::query(
-        "UPDATE sync_codes SET status = 'REVOKED', revoked_at = now(), revoked_by = $2, revoked_reason = 'Outlet license suspended' WHERE outlet_id = $1 AND status = 'ACTIVE'",
+        "UPDATE pairing_requests SET status = 'REJECTED', rejected_reason = 'Outlet license suspended' WHERE approved_outlet_id = $1 AND status = 'APPROVED'",
     )
     .bind(outlet_id)
-    .bind(admin.0.user_id)
     .execute(&mut *tx)
     .await?;
 

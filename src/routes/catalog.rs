@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::auth::{extract_client_ip, DeviceAuth, TenantUser};
+use crate::auth::{extract_client_ip, StationAuth, TenantUser};
 use crate::db::{begin_admin_tx, begin_tenant_tx, record_audit};
 use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
-use crate::routes::devices::verify_device_pop_public;
+use crate::routes::master_station::verify_station_pop;
 use crate::services::outlet_defaults::ensure_outlet_defaults;
 use crate::state::AppState;
 
@@ -875,11 +875,11 @@ pub async fn bulk_push_catalog(
 pub async fn device_set_item_availability(
     State(state): State<AppState>,
     headers: HeaderMap,
-    device: DeviceAuth,
+    device: StationAuth,
     Json(req): Json<DeviceItemAvailabilityRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let now: DateTime<Utc> = Utc::now();
-    verify_device_pop_public(&headers, device.device_id, &device.pubkey_b64, now.timestamp())?;
+    verify_station_pop(&headers, device.station_id, &device.pubkey_b64, now.timestamp())?;
     if device.status != "ACTIVE" {
         return Err(AppError::forbidden("DEVICE_REVOKED", "Device is no longer active"));
     }

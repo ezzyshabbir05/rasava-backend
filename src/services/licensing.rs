@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use crate::domain::lease::{sign_license_lease, LicenseLeaseClaims};
 use crate::domain::pricing::{derive_effective_status, remaining_days};
-use crate::domain::{DeviceRole, LicenseStatus};
+use crate::domain::LicenseStatus;
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -118,21 +118,24 @@ pub async fn fetch_outlet_license(
     .map_err(Into::into)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn issue_signed_lease(
     config: &AppConfig,
-    device_id: Uuid,
+    station_id: Uuid,
+    station_code: &str,
+    pairing_generation: i32,
     tenant_id: Uuid,
     outlet_id: Uuid,
-    device_role: DeviceRole,
     summary: &LicenseSummary,
     now_utc: DateTime<Utc>,
 ) -> AppResult<String> {
     let claims = LicenseLeaseClaims {
         iss: config.public_api_url.clone(),
-        device_id,
+        station_id,
+        station_code: station_code.to_string(),
+        pairing_generation,
         tenant_id,
         outlet_id,
-        device_role,
         status: summary.status,
         plan_code: summary.plan_code.clone(),
         plan_name: summary.plan_name.clone(),
@@ -140,7 +143,7 @@ pub fn issue_signed_lease(
         grace_until_utc: summary.grace_until.map(|d| d.timestamp()).unwrap_or(0),
         license_version: summary.license_version,
         issued_at_utc: now_utc.timestamp(),
-        refresh_after_utc: now_utc.timestamp() + 6 * 3600, // Suggest refresh every 6 hours
+        refresh_after_utc: now_utc.timestamp() + 6 * 3600,
     };
     sign_license_lease(&config.license_signing_key, &config.license_signing_kid, &claims)
         .map_err(|e| AppError::internal(format!("failed to sign license lease: {e}")))

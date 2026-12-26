@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::auth::DeviceAuth;
+use crate::auth::StationAuth;
 use crate::db::begin_admin_tx;
 use crate::error::{AppError, AppResult};
-use crate::routes::devices::verify_device_pop_public;
+use crate::routes::master_station::verify_station_pop;
 use crate::state::AppState;
 
 const MAX_SYNC_BATCH: usize = 100;
@@ -70,7 +70,7 @@ fn str_or(val: Option<&serde_json::Value>, fallback: &str) -> String {
 
 async fn apply_event(
     tx: &mut Transaction<'_, Postgres>,
-    device: &DeviceAuth,
+    device: &StationAuth,
     event_type: &str,
     payload: &serde_json::Value,
 ) -> Result<(), String> {
@@ -245,7 +245,7 @@ async fn apply_event(
             .bind(id)
             .bind(device.tenant_id)
             .bind(device.outlet_id)
-            .bind(device.device_id)
+            .bind(device.station_id)
             .bind(str_or(payload.get("order_number"), ""))
             .bind(str_or(payload.get("channel_code"), "DINE_IN"))
             .bind(parse_uuid(payload.get("table_id")))
@@ -451,7 +451,7 @@ async fn apply_event(
             .bind(id)
             .bind(device.tenant_id)
             .bind(device.outlet_id)
-            .bind(device.device_id)
+            .bind(device.station_id)
             .bind(str_or(payload.get("action"), "EVENT"))
             .bind(str_or(payload.get("entity_type"), "order"))
             .bind(parse_uuid(payload.get("entity_id")))
@@ -486,7 +486,7 @@ async fn apply_event(
             .bind(id)
             .bind(device.tenant_id)
             .bind(device.outlet_id)
-            .bind(device.device_id)
+            .bind(device.station_id)
             .bind(str_or(payload.get("opened_by_name"), ""))
             .bind(payload.get("closed_by_name").and_then(|v| v.as_str()))
             .bind(payload.get("opening_cash_minor").and_then(|v| v.as_i64()).unwrap_or(0).max(0))
@@ -517,7 +517,7 @@ async fn apply_event(
             .bind(id)
             .bind(device.tenant_id)
             .bind(device.outlet_id)
-            .bind(device.device_id)
+            .bind(device.station_id)
             .bind(str_or(payload.get("business_date"), ""))
             .bind(payload.get("bill_count").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
             .bind(payload.get("bill_seq_min").and_then(|v| v.as_str()))
@@ -546,11 +546,11 @@ async fn apply_event(
 pub async fn sync_push(
     State(state): State<AppState>,
     headers: HeaderMap,
-    device: DeviceAuth,
+    device: StationAuth,
     Json(req): Json<SyncPushRequest>,
 ) -> AppResult<Json<SyncPushResponse>> {
     let now = Utc::now();
-    verify_device_pop_public(&headers, device.device_id, &device.pubkey_b64, now.timestamp())?;
+    verify_station_pop(&headers, device.station_id, &device.pubkey_b64, now.timestamp())?;
     if device.status != "ACTIVE" {
         return Err(AppError::forbidden("DEVICE_REVOKED", "Device is no longer active"));
     }
@@ -598,7 +598,7 @@ pub async fn sync_push(
                 .bind(ev.event_id)
                 .bind(device.tenant_id)
                 .bind(device.outlet_id)
-                .bind(device.device_id)
+                .bind(device.station_id)
                 .bind(&ev.event_type)
                 .execute(&mut *tx)
                 .await?;
@@ -625,7 +625,7 @@ pub async fn sync_push(
                 .bind(ev.event_id)
                 .bind(device.tenant_id)
                 .bind(device.outlet_id)
-                .bind(device.device_id)
+                .bind(device.station_id)
                 .bind(&ev.event_type)
                 .bind(&err_msg)
                 .execute(&mut *tx)

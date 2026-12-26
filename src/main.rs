@@ -111,31 +111,36 @@ fn build_router(state: AppState) -> Router {
         .route("/auth/change-password", post(routes::auth::change_password))
         .route("/auth/complete-setup", post(routes::auth::complete_setup))
         .route("/auth/me", get(routes::auth::me))
-        // Public plans & server time (used by clock-skewed POS PCs to diagnose PoP drift)
+        // Public plans & server time (used by clock-skewed billing PCs to diagnose PoP drift)
         .route("/plans", get(routes::plans::list_plans))
-        .route("/time", get(routes::devices::server_time))
-        // Tenant owner outlets, sync codes, devices
+        .route("/time", get(routes::master_station::server_time))
+        // Tenant owner outlets & single Master Billing Station (RFC 8628)
         .route("/outlets", get(routes::outlets::list_outlets).post(routes::outlets::create_outlet))
         .route("/outlets/{id}", patch(routes::outlets::update_outlet))
         .route("/outlets/{id}/license", get(routes::outlets_billing::get_outlet_license))
         .route("/outlets/{id}/readiness", get(routes::outlets::get_outlet_readiness))
         .route("/receipts/{id}", get(routes::outlets_billing::get_receipt))
         .route(
-            "/outlets/{id}/sync-codes",
-            get(routes::outlets::list_sync_codes).post(routes::outlets::create_sync_code),
+            "/outlets/{id}/master-station",
+            get(routes::master_station::get_outlet_station)
+                .patch(routes::master_station::rename_outlet_station),
         )
-        .route("/sync-codes/{id}", delete(routes::outlets::revoke_sync_code))
-        .route("/outlets/{id}/devices", get(routes::outlets::list_devices))
-        .route("/devices/{id}/revoke", post(routes::outlets::revoke_device))
-        // Client PC / Device API
-        .route("/devices/pair/preview", post(routes::devices::preview_sync_code))
-        .route("/devices/pair", post(routes::devices::pair_device))
-        .route("/devices/heartbeat", post(routes::devices::heartbeat))
-        .route("/devices/events", get(routes::devices::device_events))
-        .route("/devices/sync/pull", get(routes::outlet_config::device_sync_pull))
-        .route("/devices/sync/push", post(routes::pos_sync::sync_push))
-        .route("/devices/menu/availability", post(routes::catalog::device_set_item_availability))
-        .route("/devices/unlink", post(routes::devices::unlink_self))
+        .route(
+            "/outlets/{id}/master-station/revoke",
+            post(routes::master_station::revoke_outlet_station),
+        )
+        .route("/pairing-requests/lookup", post(routes::master_station::lookup_pairing_code))
+        .route("/pairing-requests/approve", post(routes::master_station::approve_pairing_code))
+        .route("/pairing-requests/reject", post(routes::master_station::reject_pairing_code))
+        // Master Billing Station API (RFC 8628 + Ed25519 PoP)
+        .route("/master-station/pairing/init", post(routes::master_station::pairing_init))
+        .route("/master-station/pairing/poll", post(routes::master_station::pairing_poll))
+        .route("/master-station/heartbeat", post(routes::master_station::heartbeat))
+        .route("/master-station/events", get(routes::master_station::station_events))
+        .route("/master-station/sync/pull", get(routes::outlet_config::device_sync_pull))
+        .route("/master-station/sync/push", post(routes::pos_sync::sync_push))
+        .route("/master-station/menu/availability", post(routes::catalog::device_set_item_availability))
+        .route("/master-station/unlink", post(routes::master_station::unlink_self))
         // Master Menu Catalog, Overrides & Floorplan (Milestone 2B)
         .route(
             "/catalog/categories",
@@ -209,12 +214,14 @@ fn build_router(state: AppState) -> Router {
         .route("/admin/outlets/{id}/license/extend", post(routes::admin_licenses::extend_license_days))
         .route("/admin/outlets/{id}/license/suspend", post(routes::admin_licenses::suspend_license))
         .route("/admin/outlets/{id}/license/reactivate", post(routes::admin_licenses::reactivate_license))
-        .route("/admin/outlets/{id}/sync-codes", post(routes::admin::create_sync_code_for_outlet))
+        .route("/admin/outlets/{id}/master-station", get(routes::master_station::admin_get_station))
+        .route("/admin/outlets/{id}/master-station/approve", post(routes::master_station::admin_approve_pairing))
+        .route("/admin/outlets/{id}/master-station/revoke", post(routes::master_station::admin_revoke_station))
+        .route("/admin/pairing-requests/lookup", post(routes::master_station::admin_lookup_pairing))
         .route("/admin/outlets/{id}/pairing-attempts", get(routes::admin::list_pairing_attempts))
         .route("/admin/outlets/{id}/audit-logs", get(routes::admin::list_outlet_audit_logs))
         .route("/admin/license-transactions/{id}/void", post(routes::admin_licenses::void_license_transaction))
         .route("/admin/plans/{id}", patch(routes::admin::update_plan))
-        .route("/admin/devices/{id}/revoke", post(routes::admin::revoke_device))
         .route("/admin/audit-logs", get(routes::admin::list_audit_logs));
 
     Router::new()
@@ -279,7 +286,10 @@ async fn main() -> Result<()> {
             let _ = sqlx::query("DELETE FROM idempotency_keys WHERE expires_at < now()")
                 .execute(&cleanup_db)
                 .await;
-            let _ = sqlx::query("DELETE FROM sync_code_attempts WHERE attempted_at < now() - interval '30 days'")
+            let _ = sqlx::query("DELETE FROM pairing_attempts WHERE attempted_at < now() - interval '30 days'")
+                .execute(&cleanup_db)
+                .await;
+            let _ = sqlx::query("DELETE FROM pairing_requests WHERE expires_at < now() - interval '1 day'")
                 .execute(&cleanup_db)
                 .await;
             let _ = sqlx::query("DELETE FROM auth_attempts WHERE attempted_at < now() - interval '30 days'")
