@@ -25,6 +25,7 @@ pub struct AppConfig {
     pub bootstrap_admin_email: Option<String>,
     pub bootstrap_admin_password: Option<String>,
     pub bootstrap_admin_name: String,
+    pub owner_email_domain: String,
 }
 
 impl AppConfig {
@@ -106,6 +107,10 @@ impl AppConfig {
             .filter(|s| !s.is_empty());
         let bootstrap_admin_name = env::var("BOOTSTRAP_ADMIN_NAME")
             .unwrap_or_else(|_| "Rasava Super Admin".to_string());
+        let owner_email_domain = env::var("OWNER_EMAIL_DOMAIN")
+            .unwrap_or_else(|_| "rasava.in".to_string())
+            .trim()
+            .to_lowercase();
 
         Ok(Self {
             bind_addr,
@@ -126,6 +131,7 @@ impl AppConfig {
             bootstrap_admin_email,
             bootstrap_admin_password,
             bootstrap_admin_name,
+            owner_email_domain,
         })
     }
 }

@@ -12,7 +12,6 @@ use crate::db::{
 use crate::domain::pricing::{compute_license_window, compute_plan_amount, derive_effective_status};
 use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
-use crate::routes::outlets_billing::PaymentRequestDto;
 use crate::services::licensing::{fetch_outlet_license, parse_license_status};
 use crate::state::AppState;
 
@@ -53,11 +52,6 @@ pub struct VoidTransactionRequest {
     pub reason: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct RejectPaymentRequest {
-    pub reason: String,
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ExtendDaysRequest {
     pub days: i64,
@@ -80,7 +74,7 @@ fn dedup_preserve_order(ids: &[Uuid]) -> Vec<Uuid> {
     out
 }
 
-async fn apply_plan_tx(
+pub(crate) async fn apply_plan_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     admin: &AdminUser,
     ip: Option<&str>,
@@ -925,143 +919,6 @@ pub async fn void_license_transaction(
     state.notify_outlet(orig.1, "LICENSE_UPDATED");
 
     Ok(Json(serde_json::json!({ "license": updated })))
-}
-
-pub async fn list_all_payment_requests(
-    State(state): State<AppState>,
-    _admin: AdminUser,
-) -> AppResult<Json<Vec<PaymentRequestDto>>> {
-    let mut tx = begin_admin_tx(&state.db).await?;
-    let rows = sqlx::query_as::<_, PaymentRequestDto>(
-        r#"
-        SELECT
-          pr.id, pr.outlet_id, o.trade_name AS outlet_name, t.display_name AS tenant_name,
-          lp.code AS plan_code, lp.name AS plan_name,
-          pr.payment_mode, pr.payment_reference, pr.amount_minor, pr.notes,
-          pr.status, pr.rejection_reason, pr.created_at
-        FROM license_payment_requests pr
-        JOIN outlets o ON o.id = pr.outlet_id
-        JOIN tenants t ON t.id = pr.tenant_id
-        JOIN license_plans lp ON lp.id = pr.plan_id
-        ORDER BY CASE WHEN pr.status = 'PENDING' THEN 0 ELSE 1 END, pr.created_at DESC
-        LIMIT 100
-        "#,
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Json(rows))
-}
-
-pub async fn approve_payment_request(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    admin: AdminUser,
-    Path(req_id): Path<Uuid>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let ip = extract_client_ip(&headers);
-    let now = Utc::now();
-    // Single atomic transaction: lock payment request -> lock license -> create batch & tx -> mark APPROVED.
-    let mut tx = begin_admin_tx(&state.db).await?;
-    let pr: (Uuid, String, String, String, Option<String>, String) = sqlx::query_as(
-        r#"
-        SELECT pr.outlet_id, lp.code, pr.payment_mode, pr.payment_reference, pr.notes, pr.status
-        FROM license_payment_requests pr
-        JOIN license_plans lp ON lp.id = pr.plan_id
-        WHERE pr.id = $1
-        FOR UPDATE OF pr
-        "#,
-    )
-    .bind(req_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::not_found("REQUEST_NOT_FOUND", "Payment request not found"))?;
-    if pr.5 != "PENDING" {
-        return Err(AppError::conflict("ALREADY_REVIEWED", "This payment request has already been reviewed."));
-    }
-    let has_prev: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT valid_until FROM outlet_licenses WHERE outlet_id = $1")
-            .bind(pr.0)
-            .fetch_one(&mut *tx)
-            .await?;
-
-    let action = if has_prev.is_none() { "ACTIVATE" } else { "RENEW" };
-    let res_json = apply_plan_tx(
-        &mut tx,
-        &admin,
-        ip.as_deref(),
-        pr.0,
-        action,
-        &ActivateOrRenewRequest {
-            plan_code: pr.1,
-            payment_mode: Some(pr.2),
-            payment_reference: Some(pr.3),
-            discount_minor: None,
-            is_comp: Some(false),
-            starts_at: None,
-            notes: pr.4,
-        },
-        now,
-    )
-    .await?;
-
-    let tx_id: Option<Uuid> = res_json
-        .get("transaction_id")
-        .and_then(|v| v.as_str())
-        .and_then(|s| Uuid::parse_str(s).ok());
-
-    sqlx::query(
-        "UPDATE license_payment_requests SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now(), license_tx_id = $3 WHERE id = $1",
-    )
-    .bind(req_id)
-    .bind(admin.0.user_id)
-    .bind(tx_id)
-    .execute(&mut *tx)
-    .await?;
-
-    tx.commit().await?;
-    state.notify_outlet(pr.0, "LICENSE_UPDATED");
-
-    Ok((StatusCode::OK, Json(res_json)))
-}
-
-pub async fn reject_payment_request(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    admin: AdminUser,
-    Path(req_id): Path<Uuid>,
-    Json(req): Json<RejectPaymentRequest>,
-) -> AppResult<StatusCode> {
-    if req.reason.trim().len() < 3 {
-        return Err(AppError::bad_request("REASON_REQUIRED", "A rejection reason is required."));
-    }
-    let mut tx = begin_admin_tx(&state.db).await?;
-    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "UPDATE license_payment_requests SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3 WHERE id = $1 AND status = 'PENDING' RETURNING tenant_id, outlet_id",
-    )
-    .bind(req_id)
-    .bind(admin.0.user_id)
-    .bind(req.reason.trim())
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((tenant_id, outlet_id)) = row else {
-        return Err(AppError::not_found("REQUEST_NOT_FOUND", "Pending payment request not found"));
-    };
-    record_audit(
-        &mut tx,
-        Some(tenant_id),
-        Some(outlet_id),
-        Some(admin.0.user_id),
-        Some(admin.0.role.as_str()),
-        "PAYMENT_REQUEST_REJECT",
-        "license_payment_request",
-        Some(req_id),
-        serde_json::json!({ "reason": req.reason.trim() }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

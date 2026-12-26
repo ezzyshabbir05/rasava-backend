@@ -102,7 +102,6 @@ fn build_router(state: AppState) -> Router {
 
     let api_v1 = Router::new()
         // Auth
-        .route("/auth/register", post(routes::auth::register))
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/refresh", post(routes::auth::refresh))
         .route("/auth/logout", post(routes::auth::logout))
@@ -110,6 +109,7 @@ fn build_router(state: AppState) -> Router {
         .route("/auth/sessions", get(routes::auth::list_sessions))
         .route("/auth/sessions/{id}", delete(routes::auth::revoke_session))
         .route("/auth/change-password", post(routes::auth::change_password))
+        .route("/auth/complete-setup", post(routes::auth::complete_setup))
         .route("/auth/me", get(routes::auth::me))
         // Public plans & server time (used by clock-skewed POS PCs to diagnose PoP drift)
         .route("/plans", get(routes::plans::list_plans))
@@ -119,10 +119,6 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets/{id}", patch(routes::outlets::update_outlet))
         .route("/outlets/{id}/license", get(routes::outlets_billing::get_outlet_license))
         .route("/outlets/{id}/readiness", get(routes::outlets::get_outlet_readiness))
-        .route(
-            "/outlets/{id}/payment-requests",
-            get(routes::outlets_billing::list_payment_requests).post(routes::outlets_billing::create_payment_request),
-        )
         .route("/receipts/{id}", get(routes::outlets_billing::get_receipt))
         .route(
             "/outlets/{id}/sync-codes",
@@ -196,9 +192,13 @@ fn build_router(state: AppState) -> Router {
             get(routes::outlet_config::list_staff)
                 .post(routes::outlet_config::create_staff),
         )
-        .route("/staff/{id}", patch(routes::outlet_config::update_staff))
+        .route(
+            "/staff/{id}",
+            patch(routes::outlet_config::update_staff).delete(routes::outlet_config::delete_staff),
+        )
         // Super-Admin Panel
         .route("/admin/overview", get(routes::admin::overview))
+        .route("/admin/restaurants", post(routes::admin::create_restaurant))
         .route("/admin/tenants", get(routes::admin::list_tenants))
         .route("/admin/outlets", get(routes::admin::list_outlets))
         .route("/admin/outlets/bulk-license", post(routes::admin_licenses::bulk_license))
@@ -213,9 +213,6 @@ fn build_router(state: AppState) -> Router {
         .route("/admin/outlets/{id}/pairing-attempts", get(routes::admin::list_pairing_attempts))
         .route("/admin/outlets/{id}/audit-logs", get(routes::admin::list_outlet_audit_logs))
         .route("/admin/license-transactions/{id}/void", post(routes::admin_licenses::void_license_transaction))
-        .route("/admin/payment-requests", get(routes::admin_licenses::list_all_payment_requests))
-        .route("/admin/payment-requests/{id}/approve", post(routes::admin_licenses::approve_payment_request))
-        .route("/admin/payment-requests/{id}/reject", post(routes::admin_licenses::reject_payment_request))
         .route("/admin/plans/{id}", patch(routes::admin::update_plan))
         .route("/admin/devices/{id}/revoke", post(routes::admin::revoke_device))
         .route("/admin/audit-logs", get(routes::admin::list_audit_logs));

@@ -1,8 +1,9 @@
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
+use axum::http::StatusCode;
 use axum::Json;
 use axum_extra::extract::CookieJar;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -15,34 +16,14 @@ use crate::auth::{
     build_refresh_cookie, extract_client_ip, extract_refresh_candidates, extract_user_agent,
     hash_password, hash_token, parse_user_role, sign_access_token, verify_password, AuthUser,
 };
-use crate::db::record_audit;
+use crate::db::{begin_tenant_tx, record_audit};
 use crate::domain::india::{
-    normalize_phone, state_name_from_code, validate_fssai, validate_gstin, validate_pan,
-    validate_pincode,
+    normalize_phone, state_name_from_code, validate_fssai, validate_gstin, validate_pincode,
 };
 use crate::domain::{new_id, UserRole};
 use crate::error::{AppError, AppResult};
+use crate::services::outlet_defaults::ensure_outlet_defaults;
 use crate::state::AppState;
-
-#[derive(Debug, Deserialize)]
-pub struct RegisterRequest {
-    pub business_name: String,
-    pub full_name: String,
-    pub email: String,
-    pub phone: String,
-    pub password: String,
-    // First outlet (India-first fields)
-    pub outlet_name: String,
-    pub outlet_code: Option<String>,
-    pub gstin: Option<String>,
-    pub pan_number: Option<String>,
-    pub fssai_number: Option<String>,
-    pub address_line1: String,
-    pub address_line2: Option<String>,
-    pub city: String,
-    pub state_name: String,
-    pub pincode: String,
-}
 
 #[derive(Debug, Deserialize)]
 pub struct LoginRequest {
@@ -56,6 +37,34 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CompleteSetupRequest {
+    pub new_password: Option<String>,
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
+    pub outlet_id: Uuid,
+    pub trade_name: String,
+    pub legal_name: Option<String>,
+    pub gstin: Option<String>,
+    pub fssai_number: Option<String>,
+    pub address_line1: String,
+    pub city: String,
+    pub state_name: String,
+    pub pincode: String,
+    pub day_cutoff_hour: Option<i16>,
+    // Billing rules
+    pub gst_registration_type: Option<String>,
+    pub tax_pricing_mode: Option<String>,
+    pub round_off_mode: Option<String>,
+    pub invoice_number_template: Option<String>,
+    pub kot_prefix: Option<String>,
+    pub require_manager_pin_for_cancel: Option<bool>,
+    pub require_manager_pin_for_reprint: Option<bool>,
+    // Owner POS staff profile
+    pub staff_username: Option<String>,
+    pub staff_pin: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct UserProfile {
     pub id: Uuid,
@@ -65,6 +74,8 @@ pub struct UserProfile {
     pub phone: Option<String>,
     pub full_name: String,
     pub role: UserRole,
+    pub must_change_password: bool,
+    pub setup_completed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -72,11 +83,6 @@ pub struct AuthResponse {
     pub access_token: String,
     pub expires_in_secs: i64,
     pub user: UserProfile,
-}
-
-fn generate_code(prefix: &str) -> String {
-    let id = new_id().simple().to_string();
-    format!("{prefix}-{}", id[id.len() - 6..].to_ascii_uppercase())
 }
 
 fn session_meta(headers: &HeaderMap) -> SessionMeta {
@@ -104,218 +110,6 @@ async fn record_auth_attempt(
     .bind(outcome)
     .execute(pool)
     .await;
-}
-
-pub async fn register(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    jar: CookieJar,
-    Json(req): Json<RegisterRequest>,
-) -> AppResult<(StatusCode, CookieJar, Json<AuthResponse>)> {
-    let meta = session_meta(&headers);
-    let ip_key = meta.ip_address.as_deref().unwrap_or("unknown");
-
-    let reg_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM auth_attempts WHERE action = 'REGISTER' AND ip_address = $1 AND attempted_at > now() - interval '60 minutes'",
-    )
-    .bind(ip_key)
-    .fetch_one(&state.db)
-    .await?;
-    if reg_count >= 15 {
-        record_auth_attempt(&state.db, "REGISTER", ip_key, Some(&req.email), "RATE_LIMITED").await;
-        return Err(AppError::too_many_requests(
-            "REGISTER_RATE_LIMITED",
-            "Too many registration attempts from this network. Please try again later.",
-        ));
-    }
-
-    let email = req.email.trim().to_lowercase();
-    if !email.contains('@') || email.len() < 5 {
-        return Err(AppError::bad_request("INVALID_EMAIL", "Please provide a valid email address"));
-    }
-    if req.password.len() < 8 {
-        return Err(AppError::bad_request(
-            "WEAK_PASSWORD",
-            "Password must be at least 8 characters long",
-        ));
-    }
-    if req.business_name.trim().is_empty()
-        || req.full_name.trim().is_empty()
-        || req.outlet_name.trim().is_empty()
-    {
-        return Err(AppError::bad_request(
-            "MISSING_FIELDS",
-            "Business name, owner name, and outlet name are required",
-        ));
-    }
-
-    let phone = normalize_phone(&req.phone)
-        .map_err(|e| AppError::bad_request("INVALID_PHONE", e.to_string()))?;
-    let pincode = validate_pincode(&req.pincode)
-        .map_err(|e| AppError::bad_request("INVALID_PINCODE", e.to_string()))?;
-
-    let (gstin, gst_state_code, resolved_state) = match req
-        .gstin
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => {
-            let (norm, sc) = validate_gstin(raw)
-                .map_err(|e| AppError::bad_request("INVALID_GSTIN", e.to_string()))?;
-            let sn = state_name_from_code(&sc)
-                .map(str::to_string)
-                .unwrap_or_else(|| req.state_name.trim().to_string());
-            (Some(norm), Some(sc), sn)
-        }
-        None => (None, None, req.state_name.trim().to_string()),
-    };
-
-    let pan_number = match req.pan_number.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            Some(validate_pan(raw).map_err(|e| AppError::bad_request("INVALID_PAN", e.to_string()))?)
-        }
-        None => None,
-    };
-
-    let fssai_number = match req.fssai_number.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(
-            validate_fssai(raw).map_err(|e| AppError::bad_request("INVALID_FSSAI", e.to_string()))?,
-        ),
-        None => None,
-    };
-
-    let password_hash = hash_password(&req.password)?;
-    let tenant_id = new_id();
-    let user_id = new_id();
-    let outlet_id = new_id();
-    let license_id = new_id();
-    let tenant_code = generate_code("TEN");
-    let outlet_code = req
-        .outlet_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_uppercase())
-        .unwrap_or_else(|| generate_code("OUT"));
-
-    let mut tx = crate::db::begin_admin_tx(&state.db).await?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO tenants (id, code, legal_name, display_name, primary_email, primary_phone)
-        VALUES ($1, $2, $3, $3, $4, $5)
-        "#,
-    )
-    .bind(tenant_id)
-    .bind(&tenant_code)
-    .bind(req.business_name.trim())
-    .bind(&email)
-    .bind(&phone)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO users (id, tenant_id, email, phone, full_name, password_hash, role, last_login_at)
-        VALUES ($1, $2, $3, $4, $5, $6, 'TENANT_OWNER', now())
-        "#,
-    )
-    .bind(user_id)
-    .bind(tenant_id)
-    .bind(&email)
-    .bind(&phone)
-    .bind(req.full_name.trim())
-    .bind(&password_hash)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO outlets
-          (id, tenant_id, outlet_code, trade_name, legal_name, gstin, gst_state_code, pan_number, fssai_number,
-           address_line1, address_line2, city, state_name, pincode, phone, email)
-        VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-        "#,
-    )
-    .bind(outlet_id)
-    .bind(tenant_id)
-    .bind(&outlet_code)
-    .bind(req.outlet_name.trim())
-    .bind(req.business_name.trim())
-    .bind(gstin)
-    .bind(gst_state_code)
-    .bind(pan_number)
-    .bind(fssai_number)
-    .bind(req.address_line1.trim())
-    .bind(req.address_line2.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(req.city.trim())
-    .bind(&resolved_state)
-    .bind(&pincode)
-    .bind(&phone)
-    .bind(&email)
-    .execute(&mut *tx)
-    .await?;
-
-    // No free trial: starts strictly as PENDING_ACTIVATION
-    sqlx::query(
-        "INSERT INTO outlet_licenses (id, tenant_id, outlet_id, status) VALUES ($1, $2, $3, 'PENDING_ACTIVATION')",
-    )
-    .bind(license_id)
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .execute(&mut *tx)
-    .await?;
-
-    crate::services::outlet_defaults::ensure_outlet_defaults(&mut tx, tenant_id, outlet_id).await?;
-
-    let (family_id, raw_refresh) =
-        create_session_tx(&mut tx, user_id, state.config.refresh_ttl_days, &meta).await?;
-
-    record_audit(
-        &mut tx,
-        Some(tenant_id),
-        Some(outlet_id),
-        Some(user_id),
-        Some("TENANT_OWNER"),
-        "TENANT_REGISTER",
-        "tenant",
-        Some(tenant_id),
-        serde_json::json!({ "outlet_code": outlet_code, "city": req.city.trim() }),
-        meta.ip_address.as_deref(),
-    )
-    .await?;
-
-    tx.commit().await?;
-    record_auth_attempt(&state.db, "REGISTER", ip_key, Some(&email), "SUCCESS").await;
-
-    let access_token = sign_access_token(
-        &state.config,
-        user_id,
-        family_id,
-        Some(tenant_id),
-        UserRole::TenantOwner,
-    )?;
-    let jar = jar.add(build_refresh_cookie(&state.config, raw_refresh, false));
-
-    Ok((
-        StatusCode::CREATED,
-        jar,
-        Json(AuthResponse {
-            access_token,
-            expires_in_secs: state.config.jwt_access_ttl_secs,
-            user: UserProfile {
-                id: user_id,
-                tenant_id: Some(tenant_id),
-                tenant_name: Some(req.business_name.trim().to_string()),
-                email,
-                phone: Some(phone),
-                full_name: req.full_name.trim().to_string(),
-                role: UserRole::TenantOwner,
-            },
-        }),
-    ))
 }
 
 pub async fn login(
@@ -353,10 +147,10 @@ pub async fn login(
         ));
     }
 
-    type LoginUserRow = (Uuid, Option<Uuid>, Option<String>, String, Option<String>, String, String, String, bool, bool);
+    type LoginUserRow = (Uuid, Option<Uuid>, Option<String>, String, Option<String>, String, String, String, bool, bool, bool, Option<DateTime<Utc>>);
     let row: Option<LoginUserRow> = sqlx::query_as(
             r#"
-            SELECT u.id, u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.password_hash, u.role::text, u.is_active, COALESCE(t.is_active, TRUE)
+            SELECT u.id, u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.password_hash, u.role::text, u.is_active, COALESCE(t.is_active, TRUE), u.must_change_password, u.setup_completed_at
             FROM users u
             LEFT JOIN tenants t ON t.id = u.tenant_id
             WHERE u.email = $1
@@ -366,7 +160,7 @@ pub async fn login(
         .fetch_optional(&state.db)
         .await?;
 
-    let Some((user_id, tenant_id, tenant_name, user_email, phone, full_name, password_hash, role_text, is_active, tenant_active)) = row
+    let Some((user_id, tenant_id, tenant_name, user_email, phone, full_name, password_hash, role_text, is_active, tenant_active, must_change_password, setup_completed_at)) = row
     else {
         record_auth_attempt(&state.db, "LOGIN", ip_key, Some(&email), "INVALID").await;
         return Err(AppError::unauthorized("INVALID_CREDENTIALS", "Invalid email or password"));
@@ -427,6 +221,8 @@ pub async fn login(
                 phone,
                 full_name,
                 role,
+                must_change_password,
+                setup_completed_at,
             },
         }),
     ))
@@ -483,10 +279,10 @@ pub async fn refresh(
         }));
     };
 
-    type RefreshUserRow = (Option<Uuid>, Option<String>, String, Option<String>, String, String, bool, bool);
+    type RefreshUserRow = (Option<Uuid>, Option<String>, String, Option<String>, String, String, bool, bool, bool, Option<DateTime<Utc>>);
     let user_row: RefreshUserRow = sqlx::query_as(
             r#"
-            SELECT u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.role::text, u.is_active, COALESCE(t.is_active, TRUE)
+            SELECT u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.role::text, u.is_active, COALESCE(t.is_active, TRUE), u.must_change_password, u.setup_completed_at
             FROM users u
             LEFT JOIN tenants t ON t.id = u.tenant_id
             WHERE u.id = $1
@@ -526,6 +322,8 @@ pub async fn refresh(
                 phone: user_row.3,
                 full_name: user_row.4,
                 role,
+                must_change_password: user_row.8,
+                setup_completed_at: user_row.9,
             },
         }),
     ))
@@ -610,9 +408,10 @@ pub async fn me(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> AppResult<Json<UserProfile>> {
-    let row: (Option<Uuid>, Option<String>, String, Option<String>, String, String) = sqlx::query_as(
+    type MeRow = (Option<Uuid>, Option<String>, String, Option<String>, String, String, bool, Option<DateTime<Utc>>);
+    let row: MeRow = sqlx::query_as(
         r#"
-        SELECT u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.role::text
+        SELECT u.tenant_id, t.display_name, u.email::text, u.phone, u.full_name, u.role::text, u.must_change_password, u.setup_completed_at
         FROM users u
         LEFT JOIN tenants t ON t.id = u.tenant_id
         WHERE u.id = $1
@@ -630,6 +429,254 @@ pub async fn me(
         phone: row.3,
         full_name: row.4,
         role: parse_user_role(&row.5),
+        must_change_password: row.6,
+        setup_completed_at: row.7,
+    }))
+}
+
+/// First-login onboarding completion endpoint.
+/// Intentionally does NOT allow modifying the account's login email address.
+pub async fn complete_setup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: AuthUser,
+    Json(req): Json<CompleteSetupRequest>,
+) -> AppResult<Json<UserProfile>> {
+    let tenant_id = user
+        .tenant_id
+        .ok_or_else(|| AppError::forbidden("FORBIDDEN", "Only restaurant accounts complete outlet setup."))?;
+    let meta = session_meta(&headers);
+
+    let (must_change_pw, existing_name, existing_phone): (bool, String, Option<String>) =
+        sqlx::query_as("SELECT must_change_password, full_name, phone FROM users WHERE id = $1")
+            .bind(user.user_id)
+            .fetch_one(&state.db)
+            .await?;
+
+    let new_pw_hash = match req.new_password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pw) => {
+            if pw.len() < 8 {
+                return Err(AppError::bad_request("WEAK_PASSWORD", "New password must be at least 8 characters long."));
+            }
+            Some(hash_password(pw)?)
+        }
+        None if must_change_pw => {
+            return Err(AppError::bad_request(
+                "PASSWORD_CHANGE_REQUIRED",
+                "Please set a new permanent password before completing setup.",
+            ));
+        }
+        None => None,
+    };
+
+    let clean_pin = match req.staff_pin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => {
+            if p.len() < 4 || p.len() > 6 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(AppError::bad_request("INVALID_PIN", "Quick PIN must be 4 to 6 digits."));
+            }
+            Some(hash_password(p)?)
+        }
+        None => None,
+    };
+
+    let phone = match req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(normalize_phone(raw).map_err(|e| AppError::bad_request("INVALID_PHONE", e.to_string()))?),
+        None => existing_phone,
+    };
+    let pincode = validate_pincode(&req.pincode)
+        .map_err(|e| AppError::bad_request("INVALID_PINCODE", e.to_string()))?;
+    let (gstin, gst_state_code, resolved_state) = match req.gstin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let (norm, sc) = validate_gstin(raw).map_err(|e| AppError::bad_request("INVALID_GSTIN", e.to_string()))?;
+            let sn = state_name_from_code(&sc).map(str::to_string).unwrap_or_else(|| req.state_name.trim().to_string());
+            (Some(norm), Some(sc), sn)
+        }
+        None => (None, None, req.state_name.trim().to_string()),
+    };
+    let fssai = match req.fssai_number.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(validate_fssai(raw).map_err(|e| AppError::bad_request("INVALID_FSSAI", e.to_string()))?),
+        None => None,
+    };
+
+    let full_name = req
+        .full_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.len() >= 2)
+        .unwrap_or(&existing_name)
+        .to_string();
+
+    let mut tx = begin_tenant_tx(&state.db, tenant_id).await?;
+    ensure_outlet_defaults(&mut tx, tenant_id, req.outlet_id).await?;
+
+    sqlx::query(
+        r#"
+        UPDATE users SET
+          full_name            = $2,
+          phone                = COALESCE($3, phone),
+          password_hash        = COALESCE($4, password_hash),
+          must_change_password = FALSE,
+          setup_completed_at   = now()
+        WHERE id = $1
+        "#,
+    )
+    .bind(user.user_id)
+    .bind(&full_name)
+    .bind(phone.as_deref())
+    .bind(new_pw_hash.as_deref())
+    .execute(&mut *tx)
+    .await?;
+
+    if new_pw_hash.is_some() {
+        let _ = revoke_other_sessions(&mut tx, user.user_id, user.session_id).await?;
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE outlets SET
+          trade_name      = $2,
+          legal_name      = COALESCE($3, legal_name),
+          gstin           = COALESCE($4, gstin),
+          gst_state_code  = COALESCE($5, gst_state_code),
+          fssai_number    = COALESCE($6, fssai_number),
+          address_line1   = $7,
+          city            = $8,
+          state_name      = $9,
+          pincode         = $10,
+          phone           = COALESCE($11, phone),
+          day_cutoff_hour = COALESCE($12, day_cutoff_hour)
+        WHERE id = $1
+        "#,
+    )
+    .bind(req.outlet_id)
+    .bind(req.trade_name.trim())
+    .bind(req.legal_name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(gstin.as_deref())
+    .bind(gst_state_code.as_deref())
+    .bind(fssai.as_deref())
+    .bind(req.address_line1.trim())
+    .bind(req.city.trim())
+    .bind(&resolved_state)
+    .bind(&pincode)
+    .bind(phone.as_deref())
+    .bind(req.day_cutoff_hour.map(|h| h.clamp(0, 12)))
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        UPDATE outlet_settings SET
+          gst_registration_type           = COALESCE($2, gst_registration_type),
+          tax_pricing_mode                = COALESCE($3, tax_pricing_mode),
+          round_off_mode                  = COALESCE($4, round_off_mode),
+          invoice_number_template         = COALESCE($5, invoice_number_template),
+          kot_prefix                      = COALESCE($6, kot_prefix),
+          require_manager_pin_for_cancel  = COALESCE($7, require_manager_pin_for_cancel),
+          require_manager_pin_for_reprint = COALESCE($8, require_manager_pin_for_reprint),
+          version                         = version + 1
+        WHERE outlet_id = $1
+        "#,
+    )
+    .bind(req.outlet_id)
+    .bind(req.gst_registration_type.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(req.tax_pricing_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(req.round_off_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(req.invoice_number_template.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(req.kot_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(req.require_manager_pin_for_cancel)
+    .bind(req.require_manager_pin_for_reprint)
+    .execute(&mut *tx)
+    .await?;
+
+    // Update the auto-created Owner POS staff profile if username/PIN provided.
+    let owner_staff_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT sp.id
+        FROM staff_profiles sp
+        JOIN staff_outlet_assignments soa ON soa.staff_id = sp.id
+        JOIN roles r ON r.id = sp.role_id
+        WHERE soa.outlet_id = $1 AND sp.is_active = TRUE
+        ORDER BY r.is_super_role DESC, sp.created_at ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(req.outlet_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(sid) = owner_staff_id {
+        let clean_username = req
+            .staff_username
+            .as_deref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| s.len() >= 2);
+        sqlx::query(
+            r#"
+            UPDATE staff_profiles SET
+              username  = COALESCE($2, username),
+              full_name = $3,
+              pin_hash  = COALESCE($4, pin_hash),
+              version   = version + 1
+            WHERE id = $1
+            "#,
+        )
+        .bind(sid)
+        .bind(clean_username.as_deref())
+        .bind(&full_name)
+        .bind(clean_pin.as_deref())
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query(
+        "UPDATE outlet_sync_cursors SET settings_version = settings_version + 1, staff_version = staff_version + 1, updated_at = now() WHERE outlet_id = $1",
+    )
+    .bind(req.outlet_id)
+    .execute(&mut *tx)
+    .await?;
+
+    record_audit(
+        &mut tx,
+        Some(tenant_id),
+        Some(req.outlet_id),
+        Some(user.user_id),
+        Some(user.role.as_str()),
+        "OWNER_SETUP_COMPLETE",
+        "outlet",
+        Some(req.outlet_id),
+        serde_json::json!({ "password_changed": new_pw_hash.is_some(), "pin_updated": clean_pin.is_some() }),
+        meta.ip_address.as_deref(),
+    )
+    .await?;
+
+    type OutRow = (Option<String>, String, Option<String>, String, String, bool, Option<DateTime<Utc>>);
+    let out: OutRow = sqlx::query_as(
+        r#"
+        SELECT t.display_name, u.email::text, u.phone, u.full_name, u.role::text, u.must_change_password, u.setup_completed_at
+        FROM users u
+        LEFT JOIN tenants t ON t.id = u.tenant_id
+        WHERE u.id = $1
+        "#,
+    )
+    .bind(user.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    state.notify_outlet(req.outlet_id, "OUTLET_UPDATED");
+    state.notify_outlet(req.outlet_id, "SETTINGS_UPDATED");
+    state.notify_outlet(req.outlet_id, "STAFF_UPDATED");
+
+    Ok(Json(UserProfile {
+        id: user.user_id,
+        tenant_id: Some(tenant_id),
+        tenant_name: out.0,
+        email: out.1,
+        phone: out.2,
+        full_name: out.3,
+        role: parse_user_role(&out.4),
+        must_change_password: out.5,
+        setup_completed_at: out.6,
     }))
 }
 
@@ -661,7 +708,7 @@ pub async fn change_password(
 
     let new_hash = hash_password(&req.new_password)?;
     let mut tx = state.db.begin().await?;
-    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+    sqlx::query("UPDATE users SET password_hash = $2, must_change_password = FALSE WHERE id = $1")
         .bind(user.user_id)
         .bind(&new_hash)
         .execute(&mut *tx)

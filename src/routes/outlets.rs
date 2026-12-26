@@ -306,6 +306,15 @@ pub async fn create_outlet(
         .await?;
 
     crate::services::outlet_defaults::ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
+    let _ = crate::services::provisioning::ensure_outlet_owner_staff_tx(
+        &mut tx,
+        user.tenant_id,
+        outlet_id,
+        req.trade_name.trim(),
+        Some(&phone),
+        None,
+    )
+    .await?;
 
     record_audit(
         &mut tx,

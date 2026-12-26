@@ -6,16 +6,57 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use crate::auth::{extract_client_ip, AdminUser};
+use crate::auth::{extract_client_ip, hash_password, AdminUser};
 use crate::db::{begin_admin_tx, record_audit};
+use crate::domain::india::{normalize_phone, state_name_from_code, validate_gstin, validate_pincode};
 use crate::domain::pricing::{derive_effective_status, monthly_equivalent_paise};
-use crate::domain::LicenseStatus;
+use crate::domain::{new_id, LicenseStatus};
 use crate::error::{AppError, AppResult};
+use crate::routes::admin_licenses::{apply_plan_tx, ActivateOrRenewRequest};
 use crate::routes::outlets::{CreatedSyncCodeResponse, DeviceDto};
 use crate::routes::outlets_billing::LicenseTransactionDto;
 use crate::services::device_ops::{issue_sync_code_tx, revoke_device_tx, IssueSyncCodeParams};
 use crate::services::licensing::{fetch_outlet_license, parse_license_status, LicenseSummary};
+use crate::services::provisioning::{
+    ensure_outlet_owner_staff_tx, generate_owner_email, generate_temp_password,
+};
 use crate::state::AppState;
+
+#[derive(Debug, Deserialize)]
+pub struct CreateRestaurantRequest {
+    pub business_name: String,
+    pub owner_name: String,
+    pub phone: String,
+    pub email: Option<String>,
+    pub trade_name: Option<String>,
+    pub gstin: Option<String>,
+    pub address_line1: Option<String>,
+    pub city: String,
+    pub state_name: String,
+    pub pincode: Option<String>,
+    pub plan_code: String,
+    pub is_comp: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreateRestaurantCredentials {
+    pub email: String,
+    pub temp_password: String,
+    pub staff_username: String,
+    pub staff_pin: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreateRestaurantResponse {
+    pub tenant_id: Uuid,
+    pub outlet_id: Uuid,
+    pub outlet_code: String,
+    pub business_name: String,
+    pub trade_name: String,
+    pub license: LicenseSummary,
+    pub credentials: CreateRestaurantCredentials,
+}
 
 #[derive(Debug, Serialize)]
 pub struct AdminOverviewResponse {
@@ -657,4 +698,222 @@ pub async fn update_outlet_compliance(
     }
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Admin-only restaurant onboarding endpoint using minimal basic details.
+/// Always requires a license `plan_code`, auto-provisions the initial Owner POS staff account
+/// with a 6-digit Quick PIN, and returns one-time generated login credentials.
+pub async fn create_restaurant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    admin: AdminUser,
+    Json(req): Json<CreateRestaurantRequest>,
+) -> AppResult<(StatusCode, Json<CreateRestaurantResponse>)> {
+    let business_name = req.business_name.trim();
+    let owner_name = req.owner_name.trim();
+    let city = req.city.trim();
+    let plan_code = req.plan_code.trim().to_ascii_uppercase();
+    if business_name.len() < 2 || owner_name.len() < 2 || city.is_empty() {
+        return Err(AppError::bad_request(
+            "MISSING_FIELDS",
+            "Business name, owner name, and city are required.",
+        ));
+    }
+    if plan_code.is_empty() {
+        return Err(AppError::bad_request(
+            "LICENSE_PLAN_REQUIRED",
+            "Select a license plan while creating a restaurant.",
+        ));
+    }
+    let phone = normalize_phone(&req.phone)
+        .map_err(|e| AppError::bad_request("INVALID_PHONE", e.to_string()))?;
+    let pincode = match req.pincode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => validate_pincode(raw).map_err(|e| AppError::bad_request("INVALID_PINCODE", e.to_string()))?,
+        None => "000000".to_string(),
+    };
+    let (gstin, gst_state_code, resolved_state) = match req.gstin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let (norm, sc) = validate_gstin(raw).map_err(|e| AppError::bad_request("INVALID_GSTIN", e.to_string()))?;
+            let sn = state_name_from_code(&sc).map(str::to_string).unwrap_or_else(|| req.state_name.trim().to_string());
+            (Some(norm), Some(sc), sn)
+        }
+        None => (None, None, req.state_name.trim().to_string()),
+    };
+    if resolved_state.is_empty() {
+        return Err(AppError::bad_request("INVALID_STATE", "State name is required."));
+    }
+
+    let trade_name = req
+        .trade_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(business_name);
+    let address_line1 = req
+        .address_line1
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(city);
+
+    let email = match req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let clean = raw.to_lowercase();
+            if !clean.contains('@') || clean.len() < 5 {
+                return Err(AppError::bad_request("INVALID_EMAIL", "Provide a valid email address."));
+            }
+            clean
+        }
+        None => generate_owner_email(business_name, &state.config.owner_email_domain),
+    };
+
+    let temp_password = generate_temp_password();
+    let password_hash = hash_password(&temp_password)?;
+    let tenant_id = new_id();
+    let user_id = new_id();
+    let outlet_id = new_id();
+    let license_id = new_id();
+    let tid_s = tenant_id.simple().to_string();
+    let oid_s = outlet_id.simple().to_string();
+    let tenant_code = format!("TEN-{}", tid_s[tid_s.len() - 6..].to_ascii_uppercase());
+    let outlet_code = format!("OUT-{}", oid_s[oid_s.len() - 6..].to_ascii_uppercase());
+    let ip = extract_client_ip(&headers);
+    let now = Utc::now();
+
+    let mut tx = begin_admin_tx(&state.db).await?;
+
+    sqlx::query(
+        "INSERT INTO tenants (id, code, legal_name, display_name, primary_email, primary_phone) VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(tenant_id)
+    .bind(&tenant_code)
+    .bind(business_name)
+    .bind(trade_name)
+    .bind(&email)
+    .bind(&phone)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO users
+          (id, tenant_id, email, phone, full_name, password_hash, role, must_change_password, setup_completed_at)
+        VALUES
+          ($1, $2, $3, $4, $5, $6, 'TENANT_OWNER', TRUE, NULL)
+        "#,
+    )
+    .bind(user_id)
+    .bind(tenant_id)
+    .bind(&email)
+    .bind(&phone)
+    .bind(owner_name)
+    .bind(&password_hash)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO outlets
+          (id, tenant_id, outlet_code, trade_name, legal_name, gstin, gst_state_code, address_line1, city, state_name, pincode, phone, email)
+        VALUES
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(outlet_id)
+    .bind(tenant_id)
+    .bind(&outlet_code)
+    .bind(trade_name)
+    .bind(business_name)
+    .bind(gstin.as_deref())
+    .bind(gst_state_code.as_deref())
+    .bind(address_line1)
+    .bind(city)
+    .bind(&resolved_state)
+    .bind(&pincode)
+    .bind(&phone)
+    .bind(&email)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO outlet_licenses (id, tenant_id, outlet_id, status) VALUES ($1, $2, $3, 'PENDING_ACTIVATION')",
+    )
+    .bind(license_id)
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .execute(&mut *tx)
+    .await?;
+
+    // Activate required license immediately (supports comp only for Super Admin).
+    let is_comp = req.is_comp.unwrap_or(false) && admin.0.role.is_super_admin();
+    let _ = apply_plan_tx(
+        &mut tx,
+        &admin,
+        ip.as_deref(),
+        outlet_id,
+        "ACTIVATE",
+        &ActivateOrRenewRequest {
+            plan_code,
+            payment_mode: Some(if is_comp { "ADMIN_COMP".into() } else { "DIRECT_ADMIN".into() }),
+            payment_reference: None,
+            discount_minor: None,
+            is_comp: Some(is_comp),
+            starts_at: Some(now),
+            notes: req.notes,
+        },
+        now,
+    )
+    .await?;
+
+    // Automatically create the initial Owner POS staff account with a 6-digit Quick PIN.
+    let staff = ensure_outlet_owner_staff_tx(
+        &mut tx,
+        tenant_id,
+        outlet_id,
+        owner_name,
+        Some(&phone),
+        None,
+    )
+    .await?;
+
+    let license = fetch_outlet_license(&mut tx, outlet_id).await?.into_summary(now);
+
+    record_audit(
+        &mut tx,
+        Some(tenant_id),
+        Some(outlet_id),
+        Some(admin.0.user_id),
+        Some(admin.0.role.as_str()),
+        "ADMIN_RESTAURANT_CREATE",
+        "tenant",
+        Some(tenant_id),
+        serde_json::json!({
+            "outlet_code": outlet_code,
+            "email": email,
+            "staff_username": staff.username,
+            "plan_code": license.plan_code,
+        }),
+        ip.as_deref(),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateRestaurantResponse {
+            tenant_id,
+            outlet_id,
+            outlet_code,
+            business_name: business_name.to_string(),
+            trade_name: trade_name.to_string(),
+            license,
+            credentials: CreateRestaurantCredentials {
+                email,
+                temp_password,
+                staff_username: staff.username,
+                staff_pin: staff.generated_pin.unwrap_or_default(),
+            },
+        }),
+    ))
 }

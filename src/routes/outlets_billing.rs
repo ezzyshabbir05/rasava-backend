@@ -1,14 +1,12 @@
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use crate::auth::{extract_client_ip, AuthUser, TenantUser};
-use crate::db::{begin_admin_tx, begin_tenant_tx, record_audit};
-use crate::domain::new_id;
+use crate::auth::{AuthUser, TenantUser};
+use crate::db::{begin_admin_tx, begin_tenant_tx};
 use crate::error::{AppError, AppResult};
 use crate::services::licensing::fetch_outlet_license;
 use crate::state::AppState;
@@ -36,31 +34,6 @@ pub struct LicenseTransactionDto {
     pub notes: Option<String>,
     pub is_voided: bool,
     pub void_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CreatePaymentRequest {
-    pub plan_code: String,
-    pub payment_mode: String,
-    pub payment_reference: String,
-    pub notes: Option<String>,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct PaymentRequestDto {
-    pub id: Uuid,
-    pub outlet_id: Uuid,
-    pub outlet_name: String,
-    pub tenant_name: String,
-    pub plan_code: String,
-    pub plan_name: String,
-    pub payment_mode: String,
-    pub payment_reference: String,
-    pub amount_minor: i64,
-    pub notes: Option<String>,
-    pub status: String,
-    pub rejection_reason: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -124,161 +97,6 @@ pub async fn get_outlet_license(
     tx.commit().await?;
 
     Ok(Json(serde_json::json!({ "license": summary, "history": history })))
-}
-
-pub async fn create_payment_request(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<CreatePaymentRequest>,
-) -> AppResult<(StatusCode, Json<PaymentRequestDto>)> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can submit payment requests"));
-    }
-    let payment_ref = req.payment_reference.trim().to_ascii_uppercase();
-    if payment_ref.len() < 4 || payment_ref.len() > 80 {
-        return Err(AppError::bad_request(
-            "INVALID_PAYMENT_REF",
-            "Enter a valid UTR / transaction reference (4–80 characters).",
-        ));
-    }
-    let payment_mode = req.payment_mode.trim().to_ascii_uppercase();
-    if !matches!(payment_mode.as_str(), "UPI" | "NEFT" | "IMPS" | "CARD" | "CASH") {
-        return Err(AppError::bad_request("INVALID_PAYMENT_MODE", "Choose a valid payment mode."));
-    }
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let outlet: (String, String) = sqlx::query_as(
-        "SELECT o.trade_name, t.display_name FROM outlets o JOIN tenants t ON t.id = o.tenant_id WHERE o.id = $1",
-    )
-    .bind(outlet_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let plan: (Uuid, String, String, i64) = sqlx::query_as(
-        "SELECT id, code, name, price_minor FROM license_plans WHERE code = $1 AND is_active = TRUE",
-    )
-    .bind(req.plan_code.trim().to_ascii_uppercase())
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::bad_request("INVALID_PLAN", "Selected plan not found or inactive"))?;
-
-    // Global duplicate UTR check (outside tenant RLS) across both pending requests & active payment batches.
-    {
-        let mut admin_tx = begin_admin_tx(&state.db).await?;
-        let dup_pending: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT id FROM license_payment_requests WHERE upper(payment_reference) = $1 AND status = 'PENDING'",
-        )
-        .bind(&payment_ref)
-        .fetch_optional(&mut *admin_tx)
-        .await?;
-        if dup_pending.is_some() {
-            return Err(AppError::conflict(
-                "DUPLICATE_PAYMENT_REFERENCE",
-                "This UTR / payment reference is already pending verification.",
-            ));
-        }
-        let dup_batch: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT id FROM payment_batches WHERE upper(payment_reference) = $1 AND is_voided = FALSE",
-        )
-        .bind(&payment_ref)
-        .fetch_optional(&mut *admin_tx)
-        .await?;
-        if dup_batch.is_some() {
-            return Err(AppError::conflict(
-                "DUPLICATE_PAYMENT_REFERENCE",
-                "This UTR / payment reference has already been used for an active payment.",
-            ));
-        }
-        admin_tx.commit().await?;
-    }
-
-    let id = new_id();
-    let notes = req.notes.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let created_at: DateTime<Utc> = sqlx::query_scalar(
-        r#"
-        INSERT INTO license_payment_requests
-          (id, tenant_id, outlet_id, plan_id, requested_by, payment_mode, payment_reference, amount_minor, notes)
-        VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        RETURNING created_at
-        "#,
-    )
-    .bind(id)
-    .bind(user.tenant_id)
-    .bind(outlet_id)
-    .bind(plan.0)
-    .bind(user.user_id)
-    .bind(&payment_mode)
-    .bind(&payment_ref)
-    .bind(plan.3)
-    .bind(notes)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        Some(outlet_id),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "PAYMENT_REQUEST_CREATE",
-        "license_payment_request",
-        Some(id),
-        serde_json::json!({ "plan_code": plan.1, "payment_ref": payment_ref, "amount_minor": plan.3 }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-
-    Ok((
-        StatusCode::CREATED,
-        Json(PaymentRequestDto {
-            id,
-            outlet_id,
-            outlet_name: outlet.0,
-            tenant_name: outlet.1,
-            plan_code: plan.1,
-            plan_name: plan.2,
-            payment_mode,
-            payment_reference: payment_ref,
-            amount_minor: plan.3,
-            notes: notes.map(str::to_string),
-            status: "PENDING".to_string(),
-            rejection_reason: None,
-            created_at,
-        }),
-    ))
-}
-
-pub async fn list_payment_requests(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-) -> AppResult<Json<Vec<PaymentRequestDto>>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let rows = sqlx::query_as::<_, PaymentRequestDto>(
-        r#"
-        SELECT
-          pr.id, pr.outlet_id, o.trade_name AS outlet_name, t.display_name AS tenant_name,
-          lp.code AS plan_code, lp.name AS plan_name,
-          pr.payment_mode, pr.payment_reference, pr.amount_minor, pr.notes,
-          pr.status, pr.rejection_reason, pr.created_at
-        FROM license_payment_requests pr
-        JOIN outlets o ON o.id = pr.outlet_id
-        JOIN tenants t ON t.id = pr.tenant_id
-        JOIN license_plans lp ON lp.id = pr.plan_id
-        WHERE pr.outlet_id = $1
-        ORDER BY pr.created_at DESC
-        LIMIT 30
-        "#,
-    )
-    .bind(outlet_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Json(rows))
 }
 
 pub async fn get_receipt(

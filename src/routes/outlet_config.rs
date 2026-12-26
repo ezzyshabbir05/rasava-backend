@@ -12,6 +12,7 @@ use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
 use crate::routes::devices::verify_device_pop_public;
 pub use crate::services::outlet_defaults::ensure_outlet_defaults;
+use crate::services::provisioning::ensure_outlets_keep_active_staff_tx;
 use crate::state::AppState;
 
 // =====================================================================
@@ -616,6 +617,23 @@ pub async fn update_staff(
     .bind(staff_id)
     .fetch_all(&mut *tx)
     .await?;
+    let prev_outlet_ids: Vec<Uuid> = prev_outlets.iter().map(|x| x.0).collect();
+
+    // Never allow disabling the last active staff account of any assigned outlet.
+    if req.is_active == Some(false) {
+        ensure_outlets_keep_active_staff_tx(&mut tx, &prev_outlet_ids, staff_id).await?;
+    }
+    // Never allow unassigning an outlet from its last active staff account.
+    if let Some(ref oids) = req.outlet_ids {
+        let removed: Vec<Uuid> = prev_outlet_ids
+            .iter()
+            .copied()
+            .filter(|id| !oids.contains(id))
+            .collect();
+        if !removed.is_empty() {
+            ensure_outlets_keep_active_staff_tx(&mut tx, &removed, staff_id).await?;
+        }
+    }
 
     let updated = sqlx::query(
         r#"
@@ -688,6 +706,67 @@ pub async fn update_staff(
     }
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn delete_staff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: TenantUser,
+    Path(staff_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    if !user.role.can_manage_outlet_devices() {
+        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can delete staff."));
+    }
+
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    let exists: Option<(String,)> = sqlx::query_as("SELECT username::text FROM staff_profiles WHERE id = $1")
+        .bind(staff_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((username,)) = exists else {
+        return Err(AppError::not_found("STAFF_NOT_FOUND", "Staff profile not found"));
+    };
+
+    let assigned: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT outlet_id FROM staff_outlet_assignments WHERE staff_id = $1",
+    )
+    .bind(staff_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let outlet_ids: Vec<Uuid> = assigned.into_iter().map(|x| x.0).collect();
+
+    // Enforce hard minimum of 1 active staff account per outlet.
+    ensure_outlets_keep_active_staff_tx(&mut tx, &outlet_ids, staff_id).await?;
+
+    sqlx::query("DELETE FROM staff_profiles WHERE id = $1")
+        .bind(staff_id)
+        .execute(&mut *tx)
+        .await?;
+
+    for &oid in &outlet_ids {
+        let _ = bump_outlet_cursor(&mut tx, oid, "staff_version").await;
+    }
+
+    record_audit(
+        &mut tx,
+        Some(user.tenant_id),
+        outlet_ids.first().copied(),
+        Some(user.user_id),
+        Some(user.role.as_str()),
+        "STAFF_DELETE",
+        "staff_profile",
+        Some(staff_id),
+        serde_json::json!({ "username": username }),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await?;
+    tx.commit().await?;
+
+    for oid in outlet_ids {
+        state.notify_outlet(oid, "STAFF_UPDATED");
+    }
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // =====================================================================
