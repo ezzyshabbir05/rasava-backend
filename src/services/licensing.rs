@@ -118,12 +118,10 @@ pub async fn fetch_outlet_license(
     .map_err(Into::into)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn issue_signed_lease(
     config: &AppConfig,
     station_id: Uuid,
     station_code: &str,
-    pairing_generation: i32,
     tenant_id: Uuid,
     outlet_id: Uuid,
     summary: &LicenseSummary,
@@ -133,7 +131,6 @@ pub fn issue_signed_lease(
         iss: config.public_api_url.clone(),
         station_id,
         station_code: station_code.to_string(),
-        pairing_generation,
         tenant_id,
         outlet_id,
         status: summary.status,

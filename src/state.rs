@@ -10,7 +10,7 @@ use crate::config::AppConfig;
 #[derive(Debug, Clone, Serialize)]
 pub struct OutletEvent {
     pub outlet_id: Uuid,
-    pub event_type: &'static str, // "LICENSE_UPDATED" | "OUTLET_UPDATED" | "DEVICE_REVOKED"
+    pub event_type: &'static str, // "LICENSE_UPDATED" | "OUTLET_UPDATED" | "STATION_REVOKED"
     pub ts: i64,
 }
 

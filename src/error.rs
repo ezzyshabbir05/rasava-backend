@@ -101,10 +101,24 @@ impl From<sqlx::Error> for AppError {
         match &err {
             sqlx::Error::Database(db_err) => match db_err.code().as_deref() {
                 Some("23505") => {
+                    tracing::warn!("unique violation: {} ({:?})", db_err.message(), db_err.constraint());
                     Self::conflict("DUPLICATE_RESOURCE", "A record with this unique value already exists")
                 }
                 Some("23503") => {
+                    tracing::warn!("fk violation: {} ({:?})", db_err.message(), db_err.constraint());
                     Self::bad_request("INVALID_REFERENCE", "Referenced resource does not exist")
+                }
+                Some("23514") => {
+                    tracing::warn!("check constraint violation: {} ({:?})", db_err.message(), db_err.constraint());
+                    Self::bad_request("INVALID_FIELD_VALUE", "One or more submitted values are invalid.")
+                }
+                Some("22001") => {
+                    tracing::warn!("string truncation: {}", db_err.message());
+                    Self::bad_request("VALUE_TOO_LONG", "One or more fields exceed the maximum allowed length.")
+                }
+                Some("22P02") => {
+                    tracing::warn!("invalid syntax: {}", db_err.message());
+                    Self::bad_request("INVALID_INPUT", "Invalid input format.")
                 }
                 _ => Self::internal(err.to_string()),
             },

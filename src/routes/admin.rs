@@ -43,7 +43,7 @@ pub struct CreateRestaurantCredentials {
     pub email: String,
     pub temp_password: String,
     pub staff_username: String,
-    pub staff_pin: String,
+    pub staff_password: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -637,7 +637,7 @@ pub async fn update_outlet_compliance(
 
 /// Admin-only restaurant onboarding endpoint using minimal basic details.
 /// Always requires a license `plan_code`, auto-provisions the initial Owner POS staff account
-/// with a 6-digit Quick PIN, and returns one-time generated login credentials.
+/// with a temporary POS password, and returns one-time generated login credentials.
 pub async fn create_restaurant(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -789,7 +789,7 @@ pub async fn create_restaurant(
         "ACTIVATE",
         &ActivateOrRenewRequest {
             plan_code,
-            payment_mode: Some(if is_comp { "ADMIN_COMP".into() } else { "DIRECT_ADMIN".into() }),
+            payment_mode: if is_comp { Some("ADMIN_COMP".into()) } else { None },
             payment_reference: None,
             discount_minor: None,
             is_comp: Some(is_comp),
@@ -803,7 +803,7 @@ pub async fn create_restaurant(
     // Create the permanent canonical Master Station identity (MS-{outlet_code})
     let _ = ensure_master_station_tx(&mut tx, tenant_id, outlet_id, &outlet_code).await?;
 
-    // Automatically create the initial Owner POS staff account with a 6-digit Quick PIN.
+    // Automatically create the initial Owner POS staff account with a temporary password.
     let staff = ensure_outlet_owner_staff_tx(
         &mut tx,
         tenant_id,
@@ -850,7 +850,7 @@ pub async fn create_restaurant(
                 email,
                 temp_password,
                 staff_username: staff.username,
-                staff_pin: staff.generated_pin.unwrap_or_default(),
+                staff_password: staff.generated_password.unwrap_or_default(),
             },
         }),
     ))

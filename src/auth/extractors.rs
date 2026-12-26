@@ -127,7 +127,6 @@ impl FromRequestParts<AppState> for TenantUser {
 pub struct StationAuth {
     pub station_id: Uuid,
     pub station_code: String,
-    pub pairing_generation: i32,
     pub tenant_id: Uuid,
     pub outlet_id: Uuid,
     pub status: String,
@@ -135,6 +134,21 @@ pub struct StationAuth {
     pub pubkey_b64: String,
     pub rotated_at: DateTime<Utc>,
     pub used_previous_token: bool,
+}
+
+impl StationAuth {
+    /// Ensures the linked Master Station is currently `ACTIVE` (not revoked or unpaired).
+    pub fn require_active(&self) -> AppResult<()> {
+        if self.status != "ACTIVE" {
+            return Err(AppError::forbidden(
+                "STATION_REVOKED",
+                self.revoked_reason
+                    .clone()
+                    .unwrap_or_else(|| "Master Station is no longer active.".into()),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl FromRequestParts<AppState> for StationAuth {
@@ -149,7 +163,6 @@ impl FromRequestParts<AppState> for StationAuth {
         struct StationAuthRow {
             id: Uuid,
             station_code: String,
-            pairing_generation: i32,
             tenant_id: Uuid,
             outlet_id: Uuid,
             status: String,
@@ -162,7 +175,7 @@ impl FromRequestParts<AppState> for StationAuth {
         let row = sqlx::query_as::<_, StationAuthRow>(
             r#"
             SELECT
-              s.id, s.station_code, s.pairing_generation, s.tenant_id, s.outlet_id,
+              s.id, s.station_code, s.tenant_id, s.outlet_id,
               s.status::text AS status, s.revoked_reason, s.device_pubkey_b64, st.rotated_at,
               COALESCE(st.prev_token_hash = $1, FALSE) AS used_prev
             FROM master_station_tokens st
@@ -200,7 +213,6 @@ impl FromRequestParts<AppState> for StationAuth {
         Ok(Self {
             station_id: r.id,
             station_code: r.station_code,
-            pairing_generation: r.pairing_generation,
             tenant_id: r.tenant_id,
             outlet_id: r.outlet_id,
             status: r.status,

@@ -22,7 +22,6 @@ pub struct LicenseLeaseClaims {
     pub iss: String, // "https://api.rasava.in"
     pub station_id: Uuid,
     pub station_code: String,
-    pub pairing_generation: i32,
     pub tenant_id: Uuid,
     pub outlet_id: Uuid,
     pub status: LicenseStatus,
@@ -150,7 +149,6 @@ mod tests {
             iss: "https://api.rasava.in".into(),
             station_id: new_id(),
             station_code: "MS-OUT001".into(),
-            pairing_generation: 1,
             tenant_id: new_id(),
             outlet_id: new_id(),
             status: LicenseStatus::Active,
@@ -195,7 +193,6 @@ mod tests {
             iss: "https://api.rasava.in".into(),
             station_id: new_id(),
             station_code: "MS-OUT001".into(),
-            pairing_generation: 1,
             tenant_id: new_id(),
             outlet_id: new_id(),
             status: LicenseStatus::Active,

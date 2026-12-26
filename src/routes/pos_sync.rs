@@ -541,7 +541,7 @@ async fn apply_event(
     Ok(())
 }
 
-/// Device-authenticated FIFO idempotent outbox push endpoint (`POST /api/v1/devices/sync/push`).
+/// Station-authenticated FIFO idempotent outbox push endpoint (`POST /api/v1/master-station/sync/push`).
 /// Uses per-event savepoints so one malformed event quarantines as DEAD_LETTER without blocking subsequent orders.
 pub async fn sync_push(
     State(state): State<AppState>,
@@ -551,9 +551,7 @@ pub async fn sync_push(
 ) -> AppResult<Json<SyncPushResponse>> {
     let now = Utc::now();
     verify_station_pop(&headers, device.station_id, &device.pubkey_b64, now.timestamp())?;
-    if device.status != "ACTIVE" {
-        return Err(AppError::forbidden("DEVICE_REVOKED", "Device is no longer active"));
-    }
+    device.require_active()?;
     if req.events.len() > MAX_SYNC_BATCH {
         return Err(AppError::bad_request(
             "BATCH_TOO_LARGE",

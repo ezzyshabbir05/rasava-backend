@@ -119,6 +119,12 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets/{id}", patch(routes::outlets::update_outlet))
         .route("/outlets/{id}/license", get(routes::outlets_billing::get_outlet_license))
         .route("/outlets/{id}/readiness", get(routes::outlets::get_outlet_readiness))
+        .route("/outlets/{id}/reports/summary", get(routes::reports::get_sales_summary))
+        .route("/outlets/{id}/reports/items", get(routes::reports::get_item_mix))
+        .route("/outlets/{id}/reports/taxes", get(routes::reports::get_tax_report))
+        .route("/outlets/{id}/reports/tenders", get(routes::reports::get_tender_breakdown))
+        .route("/outlets/{id}/reports/shifts", get(routes::reports::get_shifts_report))
+        .route("/outlets/{id}/reports/z-reports", get(routes::reports::get_z_reports))
         .route("/receipts/{id}", get(routes::outlets_billing::get_receipt))
         .route(
             "/outlets/{id}/master-station",
@@ -135,6 +141,7 @@ fn build_router(state: AppState) -> Router {
         // Master Billing Station API (RFC 8628 + Ed25519 PoP)
         .route("/master-station/pairing/init", post(routes::master_station::pairing_init))
         .route("/master-station/pairing/poll", post(routes::master_station::pairing_poll))
+        .route("/master-station/pairing/cancel", post(routes::master_station::pairing_cancel))
         .route("/master-station/heartbeat", post(routes::master_station::heartbeat))
         .route("/master-station/events", get(routes::master_station::station_events))
         .route("/master-station/sync/pull", get(routes::outlet_config::device_sync_pull))
@@ -217,6 +224,7 @@ fn build_router(state: AppState) -> Router {
         .route("/admin/outlets/{id}/master-station", get(routes::master_station::admin_get_station))
         .route("/admin/outlets/{id}/master-station/approve", post(routes::master_station::admin_approve_pairing))
         .route("/admin/outlets/{id}/master-station/revoke", post(routes::master_station::admin_revoke_station))
+        .route("/admin/outlets/{id}/reports/summary", get(routes::reports::admin_get_sales_summary))
         .route("/admin/pairing-requests/lookup", post(routes::master_station::admin_lookup_pairing))
         .route("/admin/outlets/{id}/pairing-attempts", get(routes::admin::list_pairing_attempts))
         .route("/admin/outlets/{id}/audit-logs", get(routes::admin::list_outlet_audit_logs))

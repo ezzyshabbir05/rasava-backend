@@ -524,9 +524,9 @@ CREATE TABLE outlet_settings (
   kds_overdue_min                    SMALLINT NOT NULL DEFAULT 20 CHECK (kds_overdue_min BETWEEN 1 AND 180),
   default_credit_term_days           SMALLINT NOT NULL DEFAULT 7 CHECK (default_credit_term_days BETWEEN 0 AND 365),
   block_overdue_credit               BOOLEAN NOT NULL DEFAULT FALSE,
-  require_manager_pin_for_cancel     BOOLEAN NOT NULL DEFAULT TRUE,
-  require_manager_pin_for_reprint    BOOLEAN NOT NULL DEFAULT FALSE,
-  require_manager_pin_for_discount_bps INTEGER NOT NULL DEFAULT 1000 CHECK (require_manager_pin_for_discount_bps BETWEEN 0 AND 10000),
+  require_manager_approval_for_cancel       BOOLEAN NOT NULL DEFAULT TRUE,
+  require_manager_approval_for_reprint      BOOLEAN NOT NULL DEFAULT FALSE,
+  require_manager_approval_for_discount_bps INTEGER NOT NULL DEFAULT 1000 CHECK (require_manager_approval_for_discount_bps BETWEEN 0 AND 10000),
   version                            BIGINT NOT NULL DEFAULT 1,
   updated_at                         TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (char_length(invoice_number_template) BETWEEN 4 AND 24)
@@ -567,24 +567,7 @@ CREATE TABLE order_channels (
   UNIQUE (tenant_id, code)
 );
 
--- 5. Additional Charges (Service Charge, Packaging / Container Charge)
-CREATE TABLE additional_charges (
-  id                    UUID PRIMARY KEY,
-  tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  outlet_id             UUID REFERENCES outlets(id) ON DELETE CASCADE,
-  code                  TEXT NOT NULL,
-  name                  TEXT NOT NULL,
-  calc_mode             TEXT NOT NULL CHECK (calc_mode IN ('FIXED', 'PERCENT_SUBTOTAL')),
-  value_minor_or_bps    BIGINT NOT NULL CHECK (value_minor_or_bps >= 0),
-  tax_group_id          UUID REFERENCES tax_groups(id) ON DELETE SET NULL,
-  applies_channels_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-  is_default_enabled    BOOLEAN NOT NULL DEFAULT FALSE,
-  is_active             BOOLEAN NOT NULL DEFAULT TRUE,
-  version               BIGINT NOT NULL DEFAULT 1,
-  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- 6. Payment Methods
+-- 5. Payment Methods
 CREATE TABLE payment_methods (
   id                 UUID PRIMARY KEY,
   tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -634,45 +617,7 @@ CREATE TABLE cooking_instruction_presets (
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 9. Print Profiles & Printers (Fallback printer + cash drawer pulse)
-CREATE TABLE print_profiles (
-  id                    UUID PRIMARY KEY,
-  tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  outlet_id             UUID NOT NULL REFERENCES outlets(id) ON DELETE CASCADE,
-  target                TEXT NOT NULL CHECK (target IN ('BILL', 'KOT', 'CANCEL_KOT')),
-  receipt_layout        TEXT NOT NULL DEFAULT 'standard' CHECK (receipt_layout IN ('standard', 'minimal', 'compact', 'fine_dining')),
-  paper_width_mm        SMALLINT NOT NULL DEFAULT 80 CHECK (paper_width_mm IN (58, 80)),
-  paper_chars_per_line  SMALLINT NOT NULL DEFAULT 42 CHECK (paper_chars_per_line BETWEEN 24 AND 64),
-  header_text           TEXT NOT NULL DEFAULT '',
-  footer_text           TEXT NOT NULL DEFAULT 'Thank you for dining with us!',
-  show_tax_breakdown    BOOLEAN NOT NULL DEFAULT TRUE,
-  show_customer_details BOOLEAN NOT NULL DEFAULT TRUE,
-  show_kot_item_prices  BOOLEAN NOT NULL DEFAULT FALSE,
-  auto_print            BOOLEAN NOT NULL DEFAULT TRUE,
-  copies                SMALLINT NOT NULL DEFAULT 1 CHECK (copies BETWEEN 1 AND 5),
-  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (outlet_id, target)
-);
-
-CREATE TABLE printers (
-  id                  UUID PRIMARY KEY,
-  tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  outlet_id           UUID NOT NULL REFERENCES outlets(id) ON DELETE CASCADE,
-  name                TEXT NOT NULL,
-  transport           TEXT NOT NULL CHECK (transport IN ('TCP_9100', 'OS_SYSTEM')),
-  ip_address          TEXT,
-  port                INTEGER,
-  os_printer_name     TEXT,
-  paper_spec          TEXT NOT NULL DEFAULT '80mm',
-  print_profile_id    UUID REFERENCES print_profiles(id) ON DELETE SET NULL,
-  stations_json       JSONB NOT NULL DEFAULT '[]'::jsonb,
-  fallback_printer_id UUID REFERENCES printers(id) ON DELETE SET NULL,
-  opens_cash_drawer   BOOLEAN NOT NULL DEFAULT FALSE,
-  is_active           BOOLEAN NOT NULL DEFAULT TRUE,
-  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- 10. POS Roles & Staff Profiles (Decoupled from cloud email/password `users`)
+-- 8. POS Roles & Staff Accounts (Decoupled from cloud email/password `users`)
 CREATE TABLE roles (
   id               UUID PRIMARY KEY,
   tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -695,15 +640,13 @@ CREATE TABLE staff_profiles (
   full_name               TEXT NOT NULL,
   phone                   TEXT,
   role_id                 UUID NOT NULL REFERENCES roles(id),
-  password_hash           TEXT,                   -- Optional for PIN-only captains/waiters
-  pin_hash                TEXT,                   -- Argon2id hash of 4-6 digit Quick PIN
+  password_hash           TEXT NOT NULL,
   explicit_overrides_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   is_active               BOOLEAN NOT NULL DEFAULT TRUE,
   version                 BIGINT NOT NULL DEFAULT 1,
   created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (tenant_id, username),
-  CHECK (password_hash IS NOT NULL OR pin_hash IS NOT NULL)
+  UNIQUE (tenant_id, username)
 );
 CREATE INDEX idx_staff_profiles_tenant ON staff_profiles(tenant_id);
 CREATE TRIGGER trg_staff_profiles_updated_at
@@ -725,13 +668,10 @@ ALTER TABLE outlet_sync_cursors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE outlet_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tax_groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE order_channels ENABLE ROW LEVEL SECURITY;
-ALTER TABLE additional_charges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payment_methods ENABLE ROW LEVEL SECURITY;
 ALTER TABLE kitchen_stations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE cancellation_reasons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE cooking_instruction_presets ENABLE ROW LEVEL SECURITY;
-ALTER TABLE print_profiles ENABLE ROW LEVEL SECURITY;
-ALTER TABLE printers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE roles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_outlet_assignments ENABLE ROW LEVEL SECURITY;
@@ -745,13 +685,10 @@ BEGIN
     'outlet_settings',
     'tax_groups',
     'order_channels',
-    'additional_charges',
     'payment_methods',
     'kitchen_stations',
     'cancellation_reasons',
     'cooking_instruction_presets',
-    'print_profiles',
-    'printers',
     'roles',
     'staff_profiles',
     'staff_outlet_assignments'

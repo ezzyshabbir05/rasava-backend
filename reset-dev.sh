@@ -6,7 +6,7 @@ set -euo pipefail
 # Wipes the PostgreSQL 19 volume, rebuilds `rasava-api`, runs clean
 # migrations, re-bootstraps SUPER_ADMIN, and seeds a ready-to-use
 # restaurant via the Admin-only `/api/v1/admin/restaurants` endpoint
-# (with active license + auto-created Owner POS staff account + PIN).
+# (with active license + auto-created Owner POS staff account + temp password).
 #
 # Usage (from /opt/rasava on VPS):
 #   chmod +x reset-dev.sh
@@ -150,7 +150,7 @@ CREATE_RESP="$(printf '%s' "$CREATE_PAYLOAD" | docker exec -i rasava-api curl -f
 OUTLET_CODE="$(json_str_field "$CREATE_RESP" "outlet_code")"
 TEMP_PASS="$(json_str_field "$CREATE_RESP" "temp_password")"
 STAFF_USER="$(json_str_field "$CREATE_RESP" "staff_username")"
-STAFF_PIN="$(json_str_field "$CREATE_RESP" "staff_pin")"
+STAFF_PASS="$(json_str_field "$CREATE_RESP" "staff_password")"
 LICENSE_STATUS="$(json_str_field "$CREATE_RESP" "status")"
 
 docker compose ps
@@ -160,7 +160,7 @@ echo "Clean database initialized & demo restaurant onboarded:"
 echo "  Owner Email : ${SEED_OWNER_EMAIL}"
 echo "  Temp Pass   : ${TEMP_PASS}  (triggers first-login Setup Wizard)"
 echo "  POS User    : ${STAFF_USER}"
-echo "  POS PIN     : ${STAFF_PIN}"
+echo "  POS Pass    : ${STAFF_PASS}"
 echo "  Outlet Code : ${OUTLET_CODE}"
 echo "  License     : ${SEED_PLAN_CODE} / ${LICENSE_STATUS}"
 echo "====================================================================="

@@ -26,7 +26,6 @@ pub struct MasterStationDto {
     pub station_code: String,
     pub display_name: String,
     pub status: String,
-    pub pairing_generation: i32,
     pub has_previous_hardware: bool,
     pub hostname: Option<String>,
     pub os_info: Option<String>,
@@ -42,7 +41,6 @@ pub struct MasterStationDto {
 pub struct MasterStationEventDto {
     pub id: Uuid,
     pub event_type: String,
-    pub pairing_generation: i32,
     pub hostname: Option<String>,
     pub ip_address: Option<String>,
     pub actor_role: Option<String>,
@@ -169,7 +167,6 @@ pub async fn fetch_station_dto(
         r#"
         SELECT
           id, outlet_id, station_code, display_name, status::text AS status,
-          pairing_generation,
           (COALESCE(last_hardware_id_hash, hardware_id_hash) IS NOT NULL) AS has_previous_hardware,
           hostname, os_info, app_version, last_ip, last_seen_at, paired_at, revoked_at, revoked_reason
         FROM outlet_master_stations
@@ -190,7 +187,7 @@ pub async fn list_station_events(
     let rows = sqlx::query_as::<_, MasterStationEventDto>(
         r#"
         SELECT
-          id, event_type, pairing_generation, hostname, ip_address, actor_role, reason, created_at
+          id, event_type, hostname, ip_address, actor_role, reason, created_at
         FROM master_station_events
         WHERE outlet_id = $1
         ORDER BY created_at DESC
@@ -211,7 +208,6 @@ pub async fn record_station_event(
     outlet_id: Uuid,
     station_id: Uuid,
     event_type: &str,
-    pairing_generation: i32,
     hostname: Option<&str>,
     hardware_id_hash: Option<&str>,
     ip_address: Option<&str>,
@@ -222,10 +218,10 @@ pub async fn record_station_event(
     sqlx::query(
         r#"
         INSERT INTO master_station_events
-          (id, tenant_id, outlet_id, station_id, event_type, pairing_generation,
+          (id, tenant_id, outlet_id, station_id, event_type,
            hostname, hardware_id_hash, ip_address, actor_user_id, actor_role, reason)
         VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         "#,
     )
     .bind(new_id())
@@ -233,7 +229,6 @@ pub async fn record_station_event(
     .bind(outlet_id)
     .bind(station_id)
     .bind(event_type)
-    .bind(pairing_generation)
     .bind(hostname)
     .bind(hardware_id_hash)
     .bind(ip_address)
@@ -471,9 +466,9 @@ pub async fn approve_pairing_request_tx(
         return Err(AppError::unauthorized("PAIRING_CODE_EXPIRED", "This pairing code has expired."));
     }
 
-    let station: (Uuid, String, String, i32, Option<String>, Option<String>) = sqlx::query_as(
+    let station: (Uuid, String, String, Option<String>, Option<String>) = sqlx::query_as(
         r#"
-        SELECT id, station_code, status::text, pairing_generation, hardware_id_hash, last_hardware_id_hash
+        SELECT id, station_code, status::text, hardware_id_hash, last_hardware_id_hash
         FROM outlet_master_stations
         WHERE outlet_id = $1
         FOR UPDATE
@@ -482,7 +477,7 @@ pub async fn approve_pairing_request_tx(
     .bind(outlet_id)
     .fetch_one(&mut **tx)
     .await?;
-    let (station_id, station_code, st_status, st_gen, curr_hw, last_hw) = station;
+    let (station_id, station_code, st_status, curr_hw, last_hw) = station;
 
     let replaces_active = st_status == "ACTIVE";
     if replaces_active && !replace_existing {
@@ -522,8 +517,7 @@ pub async fn approve_pairing_request_tx(
             approved_outlet_id = $3,
             approved_by = $4,
             approved_at = now(),
-            is_same_hardware = $5,
-            replaced_generation = $6
+            is_same_hardware = $5
         WHERE id = $1
         "#,
     )
@@ -532,7 +526,6 @@ pub async fn approve_pairing_request_tx(
     .bind(outlet_id)
     .bind(actor_user_id)
     .bind(is_same_hardware)
-    .bind(if replaces_active { Some(st_gen) } else { None })
     .execute(&mut **tx)
     .await?;
 
@@ -578,10 +571,10 @@ pub async fn revoke_station_tx(
     audit_action: &str,
     ip_address: Option<&str>,
 ) -> AppResult<(Uuid, String)> {
-    type RevokeStationRow = (Uuid, Uuid, String, i32, Option<String>, Option<String>);
+    type RevokeStationRow = (Uuid, Uuid, String, Option<String>, Option<String>);
     let row: Option<RevokeStationRow> = sqlx::query_as(
         r#"
-        SELECT id, tenant_id, station_code, pairing_generation, hardware_id_hash, hostname
+        SELECT id, tenant_id, station_code, hardware_id_hash, hostname
         FROM outlet_master_stations
         WHERE outlet_id = $1 AND status = 'ACTIVE'
         FOR UPDATE
@@ -590,7 +583,7 @@ pub async fn revoke_station_tx(
     .bind(outlet_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((station_id, tenant_id, station_code, generation, hw_hash, hostname)) = row else {
+    let Some((station_id, tenant_id, station_code, hw_hash, hostname)) = row else {
         return Err(AppError::not_found("STATION_NOT_ACTIVE", "No active Master Billing Station to revoke."));
     };
 
@@ -637,7 +630,6 @@ pub async fn revoke_station_tx(
         outlet_id,
         station_id,
         "REVOKED",
-        generation,
         hostname.as_deref(),
         hw_hash.as_deref(),
         ip_address,
@@ -656,7 +648,7 @@ pub async fn revoke_station_tx(
         audit_action,
         "master_station",
         Some(station_id),
-        serde_json::json!({ "station_code": station_code, "generation": generation, "reason": reason }),
+        serde_json::json!({ "station_code": station_code, "reason": reason }),
         ip_address,
     )
     .await?;

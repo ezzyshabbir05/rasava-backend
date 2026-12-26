@@ -880,9 +880,7 @@ pub async fn device_set_item_availability(
 ) -> AppResult<Json<serde_json::Value>> {
     let now: DateTime<Utc> = Utc::now();
     verify_station_pop(&headers, device.station_id, &device.pubkey_b64, now.timestamp())?;
-    if device.status != "ACTIVE" {
-        return Err(AppError::forbidden("DEVICE_REVOKED", "Device is no longer active"));
-    }
+    device.require_active()?;
 
     let mut tx = begin_admin_tx(&state.db).await?;
     let belongs: Option<(Uuid,)> = sqlx::query_as(

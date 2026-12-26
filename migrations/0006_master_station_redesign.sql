@@ -17,10 +17,9 @@ CREATE TABLE outlet_master_stations (
   station_code          TEXT NOT NULL,            -- Permanent, e.g. MS-OUT001
   display_name          TEXT NOT NULL DEFAULT 'Main Billing Counter',
   status                station_status NOT NULL DEFAULT 'UNPAIRED',
-  pairing_generation    INTEGER NOT NULL DEFAULT 0, -- Increments on every link/re-link
   device_pubkey_b64     TEXT,                     -- NULL when UNPAIRED/REVOKED
-  hardware_id_hash      TEXT,                     -- Active PC salted SHA-256 hash
-  last_hardware_id_hash TEXT,                     -- Remembered after revoke/unlink for "Same PC" badge
+  hardware_id_hash      TEXT,                     -- Active PC salted SHA-256 fingerprint
+  last_hardware_id_hash TEXT,                     -- Remembered after revoke/unlink to detect same PC
   hostname              TEXT,
   os_info               TEXT,
   app_version           TEXT,
@@ -66,7 +65,6 @@ CREATE TABLE pairing_requests (
   approved_by         UUID REFERENCES users(id),
   approved_at         TIMESTAMPTZ,
   is_same_hardware    BOOLEAN,
-  replaced_generation INTEGER,
   rejected_reason     TEXT,
   expires_at          TIMESTAMPTZ NOT NULL,
   consumed_at         TIMESTAMPTZ,
@@ -78,22 +76,20 @@ CREATE INDEX idx_pairing_requests_active
 
 -- 5. Immutable Station Lifecycle History
 CREATE TABLE master_station_events (
-  id                 UUID PRIMARY KEY,
-  tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  outlet_id          UUID NOT NULL REFERENCES outlets(id) ON DELETE CASCADE,
-  station_id         UUID NOT NULL REFERENCES outlet_master_stations(id) ON DELETE CASCADE,
-  event_type         TEXT NOT NULL CHECK (event_type IN (
-                       'PAIRED', 'RECONNECTED_SAME_PC', 'HARDWARE_REPLACED',
-                       'UNLINKED', 'REVOKED', 'TOKEN_ROTATED', 'RENAMED'
-                     )),
-  pairing_generation INTEGER NOT NULL,
-  hostname           TEXT,
-  hardware_id_hash   TEXT,
-  ip_address         TEXT,
-  actor_user_id      UUID,
-  actor_role         TEXT,
-  reason             TEXT,
-  created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+  id               UUID PRIMARY KEY,
+  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id        UUID NOT NULL REFERENCES outlets(id) ON DELETE CASCADE,
+  station_id       UUID NOT NULL REFERENCES outlet_master_stations(id) ON DELETE CASCADE,
+  event_type       TEXT NOT NULL CHECK (event_type IN (
+                     'LINKED', 'REPLACED', 'UNLINKED', 'REVOKED', 'RENAMED'
+                   )),
+  hostname         TEXT,
+  hardware_id_hash TEXT,
+  ip_address       TEXT,
+  actor_user_id    UUID,
+  actor_role       TEXT,
+  reason           TEXT,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_mse_outlet_time ON master_station_events(outlet_id, created_at DESC);
 

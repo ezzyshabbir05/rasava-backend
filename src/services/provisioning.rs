@@ -15,7 +15,7 @@ pub struct ProvisionedStaffInfo {
     pub staff_id: Uuid,
     pub username: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub generated_pin: Option<String>,
+    pub generated_password: Option<String>,
 }
 
 /// Cryptographically random temporary password formatted `Rsv-XXXX-XXXX`.
@@ -32,10 +32,18 @@ pub fn generate_temp_password() -> String {
     format!("Rsv-{}-{}", chunk(4), chunk(4))
 }
 
-/// Generates a 6-digit numeric Quick PIN for offline POS sign-in.
-pub fn generate_quick_pin() -> String {
+/// Generates a random temporary password for a newly provisioned POS staff account.
+pub fn generate_staff_password() -> String {
     let mut rng = rand::thread_rng();
-    format!("{:06}", rng.gen_range(100_000..=999_999))
+    let mut chunk = |n: usize| -> String {
+        (0..n)
+            .map(|_| {
+                let idx = rng.gen_range(0..TEMP_PW_ALPHABET.len());
+                TEMP_PW_ALPHABET[idx] as char
+            })
+            .collect()
+    };
+    format!("Pos-{}-{}", chunk(4), chunk(4))
 }
 
 /// Generates a clean login email `<slug>-<4digits>@<domain>` from the restaurant name.
@@ -64,14 +72,14 @@ pub fn generate_owner_email(business_name: &str, domain: &str) -> String {
 /// Ensures the given outlet has at least one active POS staff account assigned to it.
 /// - If the outlet already has active assigned staff, returns the first one unchanged.
 /// - Else if the tenant already has an active `Owner` super-role staff profile, assigns it to this outlet.
-/// - Else creates a new `Owner` super-role staff profile with a generated 6-digit Quick PIN and assigns it.
+/// - Else creates a new `Owner` super-role staff account with a generated temporary password and assigns it.
 pub async fn ensure_outlet_owner_staff_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     outlet_id: Uuid,
     owner_name: &str,
     owner_phone: Option<&str>,
-    preferred_pin: Option<&str>,
+    preferred_password: Option<&str>,
 ) -> AppResult<ProvisionedStaffInfo> {
     ensure_outlet_defaults(tx, tenant_id, outlet_id).await?;
 
@@ -94,7 +102,7 @@ pub async fn ensure_outlet_owner_staff_tx(
         return Ok(ProvisionedStaffInfo {
             staff_id,
             username,
-            generated_pin: None,
+            generated_password: None,
         });
     }
 
@@ -133,7 +141,7 @@ pub async fn ensure_outlet_owner_staff_tx(
         return Ok(ProvisionedStaffInfo {
             staff_id,
             username,
-            generated_pin: None,
+            generated_password: None,
         });
     }
 
@@ -158,12 +166,12 @@ pub async fn ensure_outlet_owner_staff_tx(
         username = format!("owner-{}", short[short.len() - 4..].to_ascii_lowercase());
     }
 
-    let raw_pin = preferred_pin
+    let raw_password = preferred_password
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(generate_quick_pin);
-    let pin_hash = hash_password(&raw_pin)?;
+        .unwrap_or_else(generate_staff_password);
+    let password_hash = hash_password(&raw_password)?;
     let staff_id = new_id();
     let display_name = if owner_name.trim().len() >= 2 {
         owner_name.trim()
@@ -174,7 +182,7 @@ pub async fn ensure_outlet_owner_staff_tx(
     sqlx::query(
         r#"
         INSERT INTO staff_profiles
-          (id, tenant_id, username, full_name, phone, role_id, pin_hash, is_active)
+          (id, tenant_id, username, full_name, phone, role_id, password_hash, is_active)
         VALUES
           ($1, $2, $3, $4, $5, $6, $7, TRUE)
         "#,
@@ -185,7 +193,7 @@ pub async fn ensure_outlet_owner_staff_tx(
     .bind(display_name)
     .bind(owner_phone.map(str::trim).filter(|s| !s.is_empty()))
     .bind(owner_role_id)
-    .bind(&pin_hash)
+    .bind(&password_hash)
     .execute(&mut **tx)
     .await?;
 
@@ -208,7 +216,7 @@ pub async fn ensure_outlet_owner_staff_tx(
     Ok(ProvisionedStaffInfo {
         staff_id,
         username,
-        generated_pin: Some(raw_pin),
+        generated_password: Some(raw_password),
     })
 }
 
@@ -256,14 +264,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generates_valid_temp_password_pin_and_email() {
+    fn generates_valid_temp_passwords_and_email() {
         let pw = generate_temp_password();
         assert!(pw.starts_with("Rsv-"));
         assert_eq!(pw.len(), 13);
 
-        let pin = generate_quick_pin();
-        assert_eq!(pin.len(), 6);
-        assert!(pin.chars().all(|c| c.is_ascii_digit()));
+        let staff_pw = generate_staff_password();
+        assert!(staff_pw.starts_with("Pos-"));
+        assert_eq!(staff_pw.len(), 13);
 
         let email = generate_owner_email("Spice Garden & Grill!", "rasava.in");
         assert!(email.starts_with("spice-garden-grill-"));

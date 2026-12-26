@@ -63,6 +63,24 @@ pub struct SuspendRequest {
     pub reason: String,
 }
 
+const ALLOWED_PAYMENT_MODES: &[&str] = &["UPI", "NEFT", "IMPS", "CARD", "CASH", "RAZORPAY", "ADMIN_COMP"];
+
+fn normalize_payment_mode(raw: Option<&str>, is_comp: bool) -> AppResult<Option<String>> {
+    if is_comp {
+        return Ok(Some("ADMIN_COMP".to_string()));
+    }
+    let Some(mode) = raw.map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !ALLOWED_PAYMENT_MODES.contains(&mode.as_str()) {
+        return Err(AppError::bad_request(
+            "INVALID_PAYMENT_MODE",
+            format!("Unsupported payment mode '{mode}'. Use UPI, NEFT, IMPS, CARD, CASH, or RAZORPAY."),
+        ));
+    }
+    Ok(Some(mode))
+}
+
 fn dedup_preserve_order(ids: &[Uuid]) -> Vec<Uuid> {
     let mut seen = std::collections::HashSet::with_capacity(ids.len());
     let mut out = Vec::with_capacity(ids.len());
@@ -137,11 +155,7 @@ pub(crate) async fn apply_plan_tx(
         req.discount_minor.unwrap_or(0).clamp(0, base_minor)
     };
     let total_minor = (base_minor - discount_minor + gst_minor).max(0);
-    let payment_mode = if is_comp {
-        Some("ADMIN_COMP".to_string())
-    } else {
-        req.payment_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty())
-    };
+    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_comp)?;
     let payment_ref = req
         .payment_reference
         .as_deref()
@@ -584,11 +598,7 @@ pub async fn bulk_license(
     let now = Utc::now();
     let ip = extract_client_ip(&headers);
     let is_comp = req.is_comp.unwrap_or(false);
-    let payment_mode = if is_comp {
-        Some("ADMIN_COMP".to_string())
-    } else {
-        req.payment_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty())
-    };
+    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_comp)?;
     let shared_ref = req
         .payment_reference
         .as_deref()

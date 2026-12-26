@@ -10,6 +10,7 @@ pub struct AppConfig {
     pub bind_addr: SocketAddr,
     pub database_url: String,
     pub public_api_url: String,
+    pub public_web_url: String,
     pub cors_origins: Vec<String>,
     pub jwt_secret: String,
     pub jwt_access_ttl_secs: i64,
@@ -45,8 +46,13 @@ impl AppConfig {
             .trim_end_matches('/')
             .to_string();
 
+        let public_web_url = env::var("PUBLIC_WEB_URL")
+            .unwrap_or_else(|_| "https://app.rasava.in".to_string())
+            .trim_end_matches('/')
+            .to_string();
+
         let cors_raw = env::var("CORS_ORIGINS")
-            .unwrap_or_else(|_| "https://app.rasava.in,https://admin.rasava.in".to_string());
+            .unwrap_or_else(|_| "https://app.rasava.in".to_string());
         let cors_origins: Vec<String> = cors_raw
             .split(',')
             .map(|s| s.trim().trim_end_matches('/').to_string())
@@ -70,10 +76,10 @@ impl AppConfig {
         let cookie_secure = env::var("COOKIE_SECURE")
             .map(|v| matches!(v.as_str(), "true" | "1" | "yes"))
             .unwrap_or(true);
-        // Default to "none" when COOKIE_SECURE=true so localhost / Firebase Hosting dev origins
-        // talking to https://api.rasava.in retain the HttpOnly refresh cookie across page reloads.
+        // Default to "lax" for same-site production (app.rasava.in <-> api.rasava.in).
+        // Set COOKIE_SAME_SITE=none explicitly in .env for localhost web dev targeting remote API.
         let cookie_same_site = env::var("COOKIE_SAME_SITE")
-            .unwrap_or_else(|_| if cookie_secure { "none".to_string() } else { "lax".to_string() })
+            .unwrap_or_else(|_| "lax".to_string())
             .trim()
             .to_ascii_lowercase();
         let cookie_domain = env::var("COOKIE_DOMAIN")
@@ -116,6 +122,7 @@ impl AppConfig {
             bind_addr,
             database_url,
             public_api_url,
+            public_web_url,
             cors_origins,
             jwt_secret,
             jwt_access_ttl_secs,

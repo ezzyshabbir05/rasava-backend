@@ -58,11 +58,8 @@ pub struct CompleteSetupRequest {
     pub round_off_mode: Option<String>,
     pub invoice_number_template: Option<String>,
     pub kot_prefix: Option<String>,
-    pub require_manager_pin_for_cancel: Option<bool>,
-    pub require_manager_pin_for_reprint: Option<bool>,
-    // Owner POS staff profile
-    pub staff_username: Option<String>,
-    pub staff_pin: Option<String>,
+    pub require_manager_approval_for_cancel: Option<bool>,
+    pub require_manager_approval_for_reprint: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -469,16 +466,6 @@ pub async fn complete_setup(
         None => None,
     };
 
-    let clean_pin = match req.staff_pin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => {
-            if p.len() < 4 || p.len() > 6 || !p.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(AppError::bad_request("INVALID_PIN", "Quick PIN must be 4 to 6 digits."));
-            }
-            Some(hash_password(p)?)
-        }
-        None => None,
-    };
-
     let phone = match req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(normalize_phone(raw).map_err(|e| AppError::bad_request("INVALID_PHONE", e.to_string()))?),
         None => existing_phone,
@@ -505,6 +492,31 @@ pub async fn complete_setup(
         .filter(|s| s.len() >= 2)
         .unwrap_or(&existing_name)
         .to_string();
+
+    if req.trade_name.trim().is_empty() {
+        return Err(AppError::bad_request("INVALID_TRADE_NAME", "Restaurant trade name is required."));
+    }
+    let gst_reg_type = match req.gst_registration_type.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
+        Some(v) if matches!(v.as_str(), "REGULAR" | "COMPOSITION" | "UNREGISTERED") => Some(v),
+        Some(_) => return Err(AppError::bad_request("INVALID_GST_MODE", "Invalid GST registration type.")),
+        None => None,
+    };
+    let tax_mode = match req.tax_pricing_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
+        Some(v) if matches!(v.as_str(), "INCLUSIVE" | "EXCLUSIVE") => Some(v),
+        Some(_) => return Err(AppError::bad_request("INVALID_TAX_MODE", "Invalid tax pricing mode.")),
+        None => None,
+    };
+    let round_off = match req.round_off_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
+        Some(v) if matches!(v.as_str(), "NEAREST_WHOLE" | "NEAREST_HALF" | "NONE") => Some(v),
+        Some(_) => return Err(AppError::bad_request("INVALID_ROUND_OFF", "Invalid round-off mode.")),
+        None => None,
+    };
+    let invoice_tpl = match req.invoice_number_template.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) if (4..=24).contains(&v.chars().count()) => Some(v.to_string()),
+        Some(_) => return Err(AppError::bad_request("INVALID_TEMPLATE", "Invoice number template must be 4–24 characters.")),
+        None => None,
+    };
+    let kot_prefix = req.kot_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     let mut tx = begin_tenant_tx(&state.db, tenant_id).await?;
     ensure_outlet_defaults(&mut tx, tenant_id, req.outlet_id).await?;
@@ -571,65 +583,25 @@ pub async fn complete_setup(
           round_off_mode                  = COALESCE($4, round_off_mode),
           invoice_number_template         = COALESCE($5, invoice_number_template),
           kot_prefix                      = COALESCE($6, kot_prefix),
-          require_manager_pin_for_cancel  = COALESCE($7, require_manager_pin_for_cancel),
-          require_manager_pin_for_reprint = COALESCE($8, require_manager_pin_for_reprint),
-          version                         = version + 1
+          require_manager_approval_for_cancel  = COALESCE($7, require_manager_approval_for_cancel),
+          require_manager_approval_for_reprint = COALESCE($8, require_manager_approval_for_reprint),
+          version                              = version + 1
         WHERE outlet_id = $1
         "#,
     )
     .bind(req.outlet_id)
-    .bind(req.gst_registration_type.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(req.tax_pricing_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(req.round_off_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(req.invoice_number_template.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(req.kot_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(req.require_manager_pin_for_cancel)
-    .bind(req.require_manager_pin_for_reprint)
+    .bind(gst_reg_type.as_deref())
+    .bind(tax_mode.as_deref())
+    .bind(round_off.as_deref())
+    .bind(invoice_tpl.as_deref())
+    .bind(kot_prefix)
+    .bind(req.require_manager_approval_for_cancel)
+    .bind(req.require_manager_approval_for_reprint)
     .execute(&mut *tx)
     .await?;
 
-    // Update the auto-created Owner POS staff profile if username/PIN provided.
-    let owner_staff_id: Option<Uuid> = sqlx::query_scalar(
-        r#"
-        SELECT sp.id
-        FROM staff_profiles sp
-        JOIN staff_outlet_assignments soa ON soa.staff_id = sp.id
-        JOIN roles r ON r.id = sp.role_id
-        WHERE soa.outlet_id = $1 AND sp.is_active = TRUE
-        ORDER BY r.is_super_role DESC, sp.created_at ASC
-        LIMIT 1
-        "#,
-    )
-    .bind(req.outlet_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    if let Some(sid) = owner_staff_id {
-        let clean_username = req
-            .staff_username
-            .as_deref()
-            .map(|s| s.trim().to_lowercase())
-            .filter(|s| s.len() >= 2);
-        sqlx::query(
-            r#"
-            UPDATE staff_profiles SET
-              username  = COALESCE($2, username),
-              full_name = $3,
-              pin_hash  = COALESCE($4, pin_hash),
-              version   = version + 1
-            WHERE id = $1
-            "#,
-        )
-        .bind(sid)
-        .bind(clean_username.as_deref())
-        .bind(&full_name)
-        .bind(clean_pin.as_deref())
-        .execute(&mut *tx)
-        .await?;
-    }
-
     sqlx::query(
-        "UPDATE outlet_sync_cursors SET settings_version = settings_version + 1, staff_version = staff_version + 1, updated_at = now() WHERE outlet_id = $1",
+        "UPDATE outlet_sync_cursors SET settings_version = settings_version + 1, updated_at = now() WHERE outlet_id = $1",
     )
     .bind(req.outlet_id)
     .execute(&mut *tx)
@@ -644,7 +616,7 @@ pub async fn complete_setup(
         "OWNER_SETUP_COMPLETE",
         "outlet",
         Some(req.outlet_id),
-        serde_json::json!({ "password_changed": new_pw_hash.is_some(), "pin_updated": clean_pin.is_some() }),
+        serde_json::json!({ "password_changed": new_pw_hash.is_some() }),
         meta.ip_address.as_deref(),
     )
     .await?;
@@ -665,7 +637,6 @@ pub async fn complete_setup(
 
     state.notify_outlet(req.outlet_id, "OUTLET_UPDATED");
     state.notify_outlet(req.outlet_id, "SETTINGS_UPDATED");
-    state.notify_outlet(req.outlet_id, "STAFF_UPDATED");
 
     Ok(Json(UserProfile {
         id: user.user_id,

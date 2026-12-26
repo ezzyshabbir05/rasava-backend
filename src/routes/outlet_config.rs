@@ -34,9 +34,9 @@ pub struct OutletSettingsDto {
     pub kds_overdue_min: i16,
     pub default_credit_term_days: i16,
     pub block_overdue_credit: bool,
-    pub require_manager_pin_for_cancel: bool,
-    pub require_manager_pin_for_reprint: bool,
-    pub require_manager_pin_for_discount_bps: i32,
+    pub require_manager_approval_for_cancel: bool,
+    pub require_manager_approval_for_reprint: bool,
+    pub require_manager_approval_for_discount_bps: i32,
     pub version: i64,
     pub updated_at: DateTime<Utc>,
 }
@@ -55,9 +55,9 @@ pub struct UpdateOutletSettingsRequest {
     pub kds_overdue_min: Option<i16>,
     pub default_credit_term_days: Option<i16>,
     pub block_overdue_credit: Option<bool>,
-    pub require_manager_pin_for_cancel: Option<bool>,
-    pub require_manager_pin_for_reprint: Option<bool>,
-    pub require_manager_pin_for_discount_bps: Option<i32>,
+    pub require_manager_approval_for_cancel: Option<bool>,
+    pub require_manager_approval_for_reprint: Option<bool>,
+    pub require_manager_approval_for_discount_bps: Option<i32>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -143,8 +143,6 @@ pub struct StaffProfileDto {
     pub phone: Option<String>,
     pub role_id: Uuid,
     pub role_name: String,
-    pub has_password: bool,
-    pub has_pin: bool,
     pub outlet_ids: Vec<Uuid>,
     pub is_active: bool,
     pub version: i64,
@@ -156,8 +154,7 @@ pub struct CreateStaffRequest {
     pub full_name: String,
     pub phone: Option<String>,
     pub role_id: Uuid,
-    pub password: Option<String>,
-    pub pin: Option<String>,
+    pub password: String,
     pub outlet_ids: Vec<Uuid>,
 }
 
@@ -167,7 +164,6 @@ pub struct UpdateStaffRequest {
     pub phone: Option<String>,
     pub role_id: Option<Uuid>,
     pub password: Option<String>,
-    pub pin: Option<String>,
     pub outlet_ids: Option<Vec<Uuid>>,
     pub is_active: Option<bool>,
 }
@@ -178,8 +174,7 @@ pub struct StaffSyncRecord {
     pub username: String,
     pub full_name: String,
     pub role_id: Uuid,
-    pub password_hash: Option<String>,
-    pub pin_hash: Option<String>,
+    pub password_hash: String,
     pub explicit_overrides_json: serde_json::Value,
     pub is_active: bool,
     pub version: i64,
@@ -199,17 +194,6 @@ pub struct SyncCursorsDto {
     pub staff_version: i64,
     pub catalog_version: i64,
     pub tables_version: i64,
-}
-
-fn validate_pin(raw: &str) -> AppResult<String> {
-    let trimmed = raw.trim();
-    if !(4..=6).contains(&trimmed.len()) || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(AppError::bad_request(
-            "INVALID_PIN",
-            "Staff PIN must be 4 to 6 numeric digits.",
-        ));
-    }
-    hash_password(trimmed)
 }
 
 async fn bump_outlet_cursor(
@@ -244,8 +228,8 @@ pub async fn get_outlet_settings(
           outlet_id, gst_registration_type, tax_pricing_mode, round_off_mode, discount_base,
           invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
           kds_warning_min, kds_overdue_min, default_credit_term_days, block_overdue_credit,
-          require_manager_pin_for_cancel, require_manager_pin_for_reprint,
-          require_manager_pin_for_discount_bps, version, updated_at
+          require_manager_approval_for_cancel, require_manager_approval_for_reprint,
+          require_manager_approval_for_discount_bps, version, updated_at
         FROM outlet_settings
         WHERE outlet_id = $1
         "#,
@@ -292,17 +276,17 @@ pub async fn update_outlet_settings(
           kds_overdue_min                      = COALESCE($11, kds_overdue_min),
           default_credit_term_days             = COALESCE($12, default_credit_term_days),
           block_overdue_credit                 = COALESCE($13, block_overdue_credit),
-          require_manager_pin_for_cancel       = COALESCE($14, require_manager_pin_for_cancel),
-          require_manager_pin_for_reprint      = COALESCE($15, require_manager_pin_for_reprint),
-          require_manager_pin_for_discount_bps = COALESCE($16, require_manager_pin_for_discount_bps),
-          version                              = $17
+          require_manager_approval_for_cancel       = COALESCE($14, require_manager_approval_for_cancel),
+          require_manager_approval_for_reprint      = COALESCE($15, require_manager_approval_for_reprint),
+          require_manager_approval_for_discount_bps = COALESCE($16, require_manager_approval_for_discount_bps),
+          version                                   = $17
         WHERE outlet_id = $1
         RETURNING
           outlet_id, gst_registration_type, tax_pricing_mode, round_off_mode, discount_base,
           invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
           kds_warning_min, kds_overdue_min, default_credit_term_days, block_overdue_credit,
-          require_manager_pin_for_cancel, require_manager_pin_for_reprint,
-          require_manager_pin_for_discount_bps, version, updated_at
+          require_manager_approval_for_cancel, require_manager_approval_for_reprint,
+          require_manager_approval_for_discount_bps, version, updated_at
         "#,
     )
     .bind(outlet_id)
@@ -318,9 +302,9 @@ pub async fn update_outlet_settings(
     .bind(req.kds_overdue_min)
     .bind(req.default_credit_term_days)
     .bind(req.block_overdue_credit)
-    .bind(req.require_manager_pin_for_cancel)
-    .bind(req.require_manager_pin_for_reprint)
-    .bind(req.require_manager_pin_for_discount_bps)
+    .bind(req.require_manager_approval_for_cancel)
+    .bind(req.require_manager_approval_for_reprint)
+    .bind(req.require_manager_approval_for_discount_bps)
     .bind(next_ver)
     .fetch_one(&mut *tx)
     .await?;
@@ -433,12 +417,12 @@ pub async fn list_staff(
     user: TenantUser,
 ) -> AppResult<Json<Vec<StaffProfileDto>>> {
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    type StaffListRow = (Uuid, String, String, Option<String>, Uuid, String, bool, bool, bool, i64);
+    type StaffListRow = (Uuid, String, String, Option<String>, Uuid, String, bool, i64);
     let rows: Vec<StaffListRow> = sqlx::query_as(
             r#"
             SELECT
               s.id, s.username::text, s.full_name, s.phone, s.role_id, r.name,
-              (s.password_hash IS NOT NULL), (s.pin_hash IS NOT NULL), s.is_active, s.version
+              s.is_active, s.version
             FROM staff_profiles s
             JOIN roles r ON r.id = s.role_id
             ORDER BY s.created_at ASC
@@ -462,11 +446,9 @@ pub async fn list_staff(
             phone: r.3,
             role_id: r.4,
             role_name: r.5,
-            has_password: r.6,
-            has_pin: r.7,
             outlet_ids: outlet_ids.into_iter().map(|x| x.0).collect(),
-            is_active: r.8,
-            version: r.9,
+            is_active: r.6,
+            version: r.7,
         });
     }
     tx.commit().await?;
@@ -487,27 +469,14 @@ pub async fn create_staff(
     if username.len() < 2 || full_name.len() < 2 {
         return Err(AppError::bad_request("INVALID_STAFF", "Username and full name are required."));
     }
-    if req.password.as_deref().unwrap_or("").trim().is_empty()
-        && req.pin.as_deref().unwrap_or("").trim().is_empty()
-    {
+    let pw = req.password.trim();
+    if pw.len() < 6 {
         return Err(AppError::bad_request(
-            "CREDENTIAL_REQUIRED",
-            "Set a password, a 4–6 digit Quick PIN, or both.",
+            "WEAK_PASSWORD",
+            "Staff password must be at least 6 characters.",
         ));
     }
-    let password_hash = match req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(pw) => {
-            if pw.len() < 6 {
-                return Err(AppError::bad_request("WEAK_PASSWORD", "Staff password must be at least 6 characters."));
-            }
-            Some(hash_password(pw)?)
-        }
-        None => None,
-    };
-    let pin_hash = match req.pin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => Some(validate_pin(p)?),
-        None => None,
-    };
+    let password_hash = hash_password(pw)?;
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     let role_name: String = sqlx::query_scalar("SELECT name FROM roles WHERE id = $1")
@@ -520,8 +489,8 @@ pub async fn create_staff(
     let phone = req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty());
     sqlx::query(
         r#"
-        INSERT INTO staff_profiles (id, tenant_id, username, full_name, phone, role_id, password_hash, pin_hash)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO staff_profiles (id, tenant_id, username, full_name, phone, role_id, password_hash)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         "#,
     )
     .bind(staff_id)
@@ -530,8 +499,7 @@ pub async fn create_staff(
     .bind(full_name)
     .bind(phone)
     .bind(req.role_id)
-    .bind(password_hash.as_deref())
-    .bind(pin_hash.as_deref())
+    .bind(&password_hash)
     .execute(&mut *tx)
     .await?;
 
@@ -577,8 +545,6 @@ pub async fn create_staff(
             phone: phone.map(str::to_string),
             role_id: req.role_id,
             role_name,
-            has_password: password_hash.is_some(),
-            has_pin: pin_hash.is_some(),
             outlet_ids: assigned,
             is_active: true,
             version: 1,
@@ -603,10 +569,6 @@ pub async fn update_staff(
             }
             Some(hash_password(pw)?)
         }
-        None => None,
-    };
-    let pin_hash = match req.pin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => Some(validate_pin(p)?),
         None => None,
     };
 
@@ -642,8 +604,7 @@ pub async fn update_staff(
           phone         = COALESCE($3, phone),
           role_id       = COALESCE($4, role_id),
           password_hash = COALESCE($5, password_hash),
-          pin_hash      = COALESCE($6, pin_hash),
-          is_active     = COALESCE($7, is_active),
+          is_active     = COALESCE($6, is_active),
           version       = version + 1
         WHERE id = $1
         "#,
@@ -653,7 +614,6 @@ pub async fn update_staff(
     .bind(req.phone.as_deref().map(str::trim))
     .bind(req.role_id)
     .bind(password_hash.as_deref())
-    .bind(pin_hash.as_deref())
     .bind(req.is_active)
     .execute(&mut *tx)
     .await?;
@@ -781,9 +741,7 @@ pub async fn device_sync_pull(
 ) -> AppResult<Json<serde_json::Value>> {
     let now = Utc::now();
     verify_station_pop(&headers, device.station_id, &device.pubkey_b64, now.timestamp())?;
-    if device.status != "ACTIVE" {
-        return Err(AppError::forbidden("DEVICE_REVOKED", "Device is no longer active"));
-    }
+    device.require_active()?;
 
     let settings_since = q.settings_since.unwrap_or(0);
     let staff_since = q.staff_since.unwrap_or(0);
@@ -817,8 +775,8 @@ pub async fn device_sync_pull(
               outlet_id, gst_registration_type, tax_pricing_mode, round_off_mode, discount_base,
               invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
               kds_warning_min, kds_overdue_min, default_credit_term_days, block_overdue_credit,
-              require_manager_pin_for_cancel, require_manager_pin_for_reprint,
-              require_manager_pin_for_discount_bps, version, updated_at
+              require_manager_approval_for_cancel, require_manager_approval_for_reprint,
+              require_manager_approval_for_discount_bps, version, updated_at
             FROM outlet_settings
             WHERE outlet_id = $1
             "#,
@@ -895,11 +853,11 @@ pub async fn device_sync_pull(
         .fetch_all(&mut *tx)
         .await?;
 
-        type StaffSyncRow = (Uuid, String, String, Uuid, Option<String>, Option<String>, serde_json::Value, bool, i64);
+        type StaffSyncRow = (Uuid, String, String, Uuid, String, serde_json::Value, bool, i64);
         let staff_rows: Vec<StaffSyncRow> = sqlx::query_as(
                 r#"
                 SELECT
-                  s.id, s.username::text, s.full_name, s.role_id, s.password_hash, s.pin_hash,
+                  s.id, s.username::text, s.full_name, s.role_id, s.password_hash,
                   s.explicit_overrides_json, s.is_active, s.version
                 FROM staff_profiles s
                 JOIN staff_outlet_assignments a ON a.staff_id = s.id
@@ -918,10 +876,9 @@ pub async fn device_sync_pull(
                 full_name: r.2,
                 role_id: r.3,
                 password_hash: r.4,
-                pin_hash: r.5,
-                explicit_overrides_json: r.6,
-                is_active: r.7,
-                version: r.8,
+                explicit_overrides_json: r.5,
+                is_active: r.6,
+                version: r.7,
             })
             .collect();
 
