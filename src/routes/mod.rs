@@ -2,6 +2,7 @@ pub mod admin;
 pub mod admin_licenses;
 pub mod auth;
 pub mod catalog;
+pub mod catalog_addons;
 pub mod floorplan;
 pub mod master_station;
 pub mod outlet_config;

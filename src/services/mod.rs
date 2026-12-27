@@ -1,3 +1,4 @@
+pub mod catalog_clone;
 pub mod licensing;
 pub mod outlet_clone;
 pub mod outlet_defaults;

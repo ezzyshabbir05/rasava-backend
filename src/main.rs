@@ -148,36 +148,72 @@ fn build_router(state: AppState) -> Router {
         .route("/master-station/sync/push", post(routes::pos_sync::sync_push))
         .route("/master-station/menu/availability", post(routes::catalog::device_set_item_availability))
         .route("/master-station/unlink", post(routes::master_station::unlink_self))
-        // Master Menu Catalog, Overrides & Floorplan (Milestone 2B)
-        .route(
-            "/catalog/categories",
-            get(routes::catalog::list_categories).post(routes::catalog::create_category),
-        )
-        .route(
-            "/catalog/categories/{id}",
-            patch(routes::catalog::update_category).delete(routes::catalog::delete_category),
-        )
-        .route(
-            "/catalog/items",
-            get(routes::catalog::list_items).post(routes::catalog::create_item),
-        )
-        .route(
-            "/catalog/items/{id}",
-            patch(routes::catalog::update_item).delete(routes::catalog::delete_item),
-        )
+        // Outlet-Owned Petpooja-Style Menu, Variations, Add-ons, Combos & Floorplan
         .route("/ho/overview", get(routes::outlets::ho_overview))
         .route("/outlets/{id}/complete-setup", post(routes::outlets::complete_outlet_setup))
         .route(
             "/outlets/{id}/clone-from/{source_id}",
             post(routes::outlets::clone_outlet),
         )
+        .route("/outlets/{id}/menu", get(routes::catalog::get_outlet_menu))
         .route(
-            "/catalog/items/{id}/promote",
-            post(routes::catalog::promote_item_to_master),
+            "/outlets/{id}/menu/copy-from/{source_id}",
+            post(routes::catalog::copy_menu_from_outlet),
         )
         .route(
             "/outlets/{id}/menu/visibility",
             axum::routing::put(routes::catalog::set_outlet_menu_visibility),
+        )
+        .route(
+            "/outlets/{id}/categories",
+            post(routes::catalog::create_category),
+        )
+        .route(
+            "/categories/{id}",
+            patch(routes::catalog::update_category).delete(routes::catalog::delete_category),
+        )
+        .route(
+            "/outlets/{id}/variation-groups",
+            post(routes::catalog_addons::create_variation_group),
+        )
+        .route(
+            "/variation-groups/{id}",
+            patch(routes::catalog_addons::update_variation_group)
+                .delete(routes::catalog_addons::delete_variation_group),
+        )
+        .route(
+            "/outlets/{id}/addon-groups",
+            post(routes::catalog_addons::create_addon_group),
+        )
+        .route(
+            "/addon-groups/{id}",
+            patch(routes::catalog_addons::update_addon_group)
+                .delete(routes::catalog_addons::delete_addon_group),
+        )
+        .route(
+            "/outlets/{id}/addon-items/{addon_id}/availability",
+            axum::routing::put(routes::catalog_addons::set_addon_item_availability),
+        )
+        .route(
+            "/outlets/{id}/variations/{variation_id}/availability",
+            axum::routing::put(routes::catalog_addons::set_variation_availability),
+        )
+        .route("/outlets/{id}/items", post(routes::catalog::create_item))
+        .route(
+            "/items/{id}",
+            patch(routes::catalog::update_item).delete(routes::catalog::delete_item),
+        )
+        .route(
+            "/items/{id}/duplicate",
+            post(routes::catalog::duplicate_item),
+        )
+        .route(
+            "/outlets/{id}/items/{item_id}/availability",
+            axum::routing::put(routes::catalog::set_item_availability),
+        )
+        .route(
+            "/outlets/{id}/items/{item_id}/prices",
+            axum::routing::put(routes::catalog::replace_item_price_overrides),
         )
         .route("/outlets/{id}/staff", get(routes::outlet_config::list_outlet_staff))
         .route(
@@ -189,16 +225,6 @@ fn build_router(state: AppState) -> Router {
             "/outlets/{id}/payment-methods",
             get(routes::outlet_config::get_outlet_payment_methods)
                 .put(routes::outlet_config::update_outlet_payment_methods),
-        )
-        .route("/catalog/bulk-push", post(routes::catalog::bulk_push_catalog))
-        .route("/outlets/{id}/menu", get(routes::catalog::get_outlet_menu))
-        .route(
-            "/outlets/{id}/items/{item_id}/override",
-            axum::routing::put(routes::catalog::upsert_outlet_item_override),
-        )
-        .route(
-            "/outlets/{id}/items/{item_id}/prices",
-            axum::routing::put(routes::catalog::replace_item_price_overrides),
         )
         .route("/outlets/{id}/floorplan", get(routes::floorplan::get_floorplan))
         .route("/outlets/{id}/sections", post(routes::floorplan::create_section))

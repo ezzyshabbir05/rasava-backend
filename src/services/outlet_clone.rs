@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
+use crate::services::catalog_clone::clone_outlet_menu_tx;
 use crate::services::outlet_defaults::ensure_outlet_defaults;
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -15,7 +16,7 @@ pub struct CloneOutletOptions {
     #[serde(default = "default_true")]
     pub copy_kitchen_stations: bool,
     #[serde(default = "default_true")]
-    pub copy_menu_overrides: bool,
+    pub copy_menu: bool,
     #[serde(default)]
     pub copy_floorplan: bool,
 }
@@ -32,7 +33,7 @@ pub struct CloneOutletSummary {
     pub copied_channels: i64,
     pub copied_payment_methods: i64,
     pub copied_stations: i64,
-    pub copied_menu_overrides: i64,
+    pub copied_menu_items: i64,
     pub copied_price_overrides: i64,
     pub copied_sections: i64,
     pub copied_tables: i64,
@@ -58,16 +59,16 @@ pub async fn clone_outlet_config_tx(
         ));
     }
 
-    let source_exists: Option<(String, String)> = sqlx::query_as(
-        "SELECT outlet_type::text, menu_mode::text FROM outlets WHERE id = $1 AND tenant_id = $2",
+    let source_exists: Option<String> = sqlx::query_scalar(
+        "SELECT outlet_type::text FROM outlets WHERE id = $1 AND tenant_id = $2",
     )
     .bind(source_outlet_id)
     .bind(tenant_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((_, source_menu_mode)) = source_exists else {
+    if source_exists.is_none() {
         return Err(AppError::not_found("SOURCE_OUTLET_NOT_FOUND", "Source outlet not found."));
-    };
+    }
 
     let target_type: Option<String> = sqlx::query_scalar(
         "SELECT outlet_type::text FROM outlets WHERE id = $1 AND tenant_id = $2",
@@ -90,7 +91,7 @@ pub async fn clone_outlet_config_tx(
         copied_channels: 0,
         copied_payment_methods: 0,
         copied_stations: 0,
-        copied_menu_overrides: 0,
+        copied_menu_items: 0,
         copied_price_overrides: 0,
         copied_sections: 0,
         copied_tables: 0,
@@ -182,58 +183,16 @@ pub async fn clone_outlet_config_tx(
         summary.copied_stations = st.rows_affected() as i64;
     }
 
-    if opts.copy_menu_overrides {
-        // Mirror menu mode so a CUSTOM source outlet clones its active set cleanly
-        sqlx::query("UPDATE outlets SET menu_mode = $2::outlet_menu_mode WHERE id = $1")
-            .bind(target_outlet_id)
-            .bind(&source_menu_mode)
-            .execute(&mut **tx)
-            .await?;
-
-        let ov = sqlx::query(
-            r#"
-            INSERT INTO outlet_item_overrides
-              (outlet_id, item_id, tenant_id, price_minor, tax_group_id, kitchen_station, is_available, is_active, version)
-            SELECT $2, oio.item_id, oio.tenant_id, oio.price_minor, oio.tax_group_id, oio.kitchen_station, oio.is_available, oio.is_active, 1
-            FROM outlet_item_overrides oio
-            JOIN menu_items mi ON mi.id = oio.item_id
-            WHERE oio.outlet_id = $1
-              AND mi.scope_outlet_id IS NULL
-            ON CONFLICT (outlet_id, item_id) DO UPDATE SET
-              price_minor = EXCLUDED.price_minor,
-              tax_group_id = EXCLUDED.tax_group_id,
-              kitchen_station = EXCLUDED.kitchen_station,
-              is_available = EXCLUDED.is_available,
-              is_active = EXCLUDED.is_active,
-              version = outlet_item_overrides.version + 1
-            "#,
+    if opts.copy_menu {
+        let (items, prices) = clone_outlet_menu_tx(
+            tx,
+            tenant_id,
+            source_outlet_id,
+            target_outlet_id,
         )
-        .bind(source_outlet_id)
-        .bind(target_outlet_id)
-        .execute(&mut **tx)
         .await?;
-        summary.copied_menu_overrides = ov.rows_affected() as i64;
-
-        // Channel-only price overrides (section-specific prices are skipped unless floorplan is cloned)
-        let pr = sqlx::query(
-            r#"
-            INSERT INTO item_price_overrides (id, tenant_id, outlet_id, item_id, section_id, channel_code, price_minor)
-            SELECT gen_random_uuid(), ipo.tenant_id, $2, ipo.item_id, NULL, ipo.channel_code, ipo.price_minor
-            FROM item_price_overrides ipo
-            JOIN menu_items mi ON mi.id = ipo.item_id
-            WHERE ipo.outlet_id = $1
-              AND ipo.section_id IS NULL
-              AND ipo.channel_code IS NOT NULL
-              AND mi.scope_outlet_id IS NULL
-            ON CONFLICT (outlet_id, item_id, COALESCE(section_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(upper(channel_code), ''))
-            DO UPDATE SET price_minor = EXCLUDED.price_minor
-            "#,
-        )
-        .bind(source_outlet_id)
-        .bind(target_outlet_id)
-        .execute(&mut **tx)
-        .await?;
-        summary.copied_price_overrides = pr.rows_affected() as i64;
+        summary.copied_menu_items = items;
+        summary.copied_price_overrides = prices;
     }
 
     if opts.copy_floorplan && outlet_type_recommends_tables(&target_outlet_type) {
@@ -309,7 +268,7 @@ pub async fn clone_outlet_config_tx(
         "#,
     )
     .bind(target_outlet_id)
-    .bind(opts.copy_menu_overrides)
+    .bind(opts.copy_menu)
     .bind(opts.copy_floorplan)
     .execute(&mut **tx)
     .await?;

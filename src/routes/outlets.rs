@@ -38,17 +38,6 @@ pub(crate) fn normalize_outlet_type(raw: Option<&str>) -> AppResult<&'static str
     }
 }
 
-pub(crate) fn normalize_menu_mode(raw: Option<&str>) -> AppResult<&'static str> {
-    match raw.unwrap_or("INHERIT_MASTER").trim().to_ascii_uppercase().as_str() {
-        "INHERIT_MASTER" | "INHERIT" | "MASTER" => Ok("INHERIT_MASTER"),
-        "CUSTOM" => Ok("CUSTOM"),
-        other => Err(AppError::bad_request(
-            "INVALID_MENU_MODE",
-            format!("Unsupported menu mode '{other}'. Use INHERIT_MASTER or CUSTOM."),
-        )),
-    }
-}
-
 #[derive(Debug, Serialize)]
 pub struct OutletDto {
     pub id: Uuid,
@@ -57,7 +46,6 @@ pub struct OutletDto {
     pub trade_name: String,
     pub legal_name: String,
     pub outlet_type: String,
-    pub menu_mode: String,
     pub setup_completed_at: Option<DateTime<Utc>>,
     pub setup_step: i16,
     pub gstin: Option<String>,
@@ -90,7 +78,6 @@ struct OutletRawRow {
     trade_name: String,
     legal_name: String,
     outlet_type: String,
-    menu_mode: String,
     setup_completed_at: Option<DateTime<Utc>>,
     setup_step: i16,
     gstin: Option<String>,
@@ -119,7 +106,6 @@ pub struct CreateOutletRequest {
     pub legal_name: String,
     pub outlet_code: Option<String>,
     pub outlet_type: Option<String>,
-    pub menu_mode: Option<String>,
     pub clone_from_outlet_id: Option<Uuid>,
     pub clone_options: Option<CloneOutletOptions>,
     pub gstin: Option<String>,
@@ -140,7 +126,6 @@ pub struct UpdateOutletRequest {
     pub trade_name: Option<String>,
     pub legal_name: Option<String>,
     pub outlet_type: Option<String>,
-    pub menu_mode: Option<String>,
     pub gstin: Option<String>,
     pub pan_number: Option<String>,
     pub fssai_number: Option<String>,
@@ -157,7 +142,6 @@ pub struct UpdateOutletRequest {
 #[derive(Debug, Deserialize)]
 pub struct CompleteOutletSetupRequest {
     pub outlet_type: Option<String>,
-    pub menu_mode: Option<String>,
     pub trade_name: String,
     pub legal_name: Option<String>,
     pub gstin: Option<String>,
@@ -187,7 +171,7 @@ pub struct HoOverviewDto {
     pub setup_pending_outlets: i64,
     pub live_master_stations: i64,
     pub total_staff: i64,
-    pub master_menu_items: i64,
+    pub total_menu_items: i64,
     pub outlets: Vec<OutletDto>,
 }
 
@@ -199,7 +183,6 @@ async fn load_outlet_dtos(
         SELECT
           o.id, o.tenant_id, o.outlet_code, o.trade_name, o.legal_name,
           o.outlet_type::text AS outlet_type,
-          o.menu_mode::text AS menu_mode,
           o.setup_completed_at, o.setup_step,
           o.gstin::text, o.gst_state_code::text, o.pan_number::text, o.fssai_number::text,
           o.address_line1, o.address_line2, o.city, o.state_name, o.pincode::text,
@@ -227,7 +210,6 @@ async fn load_outlet_dtos(
             trade_name: r.trade_name,
             legal_name: r.legal_name,
             outlet_type: r.outlet_type,
-            menu_mode: r.menu_mode,
             setup_completed_at: r.setup_completed_at,
             setup_step: r.setup_step,
             gstin: r.gstin,
@@ -277,8 +259,8 @@ pub async fn ho_overview(
     .bind(user.tenant_id)
     .fetch_one(&mut *tx)
     .await?;
-    let master_menu_items: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM menu_items WHERE tenant_id = $1 AND scope_outlet_id IS NULL AND is_active = TRUE",
+    let total_menu_items: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM menu_items WHERE tenant_id = $1 AND is_active = TRUE",
     )
     .bind(user.tenant_id)
     .fetch_one(&mut *tx)
@@ -295,7 +277,7 @@ pub async fn ho_overview(
         setup_pending_outlets,
         live_master_stations,
         total_staff,
-        master_menu_items,
+        total_menu_items,
         outlets,
     }))
 }
@@ -310,7 +292,6 @@ pub async fn create_outlet(
         return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can add outlets"));
     }
     let outlet_type = normalize_outlet_type(req.outlet_type.as_deref())?;
-    let menu_mode = normalize_menu_mode(req.menu_mode.as_deref())?;
     let phone = normalize_phone(&req.phone)
         .map_err(|e| AppError::bad_request("INVALID_PHONE", e.to_string()))?;
     let pincode = validate_pincode(&req.pincode)
@@ -355,13 +336,13 @@ pub async fn create_outlet(
     let created_at: DateTime<Utc> = sqlx::query_scalar(
         r#"
         INSERT INTO outlets
-          (id, tenant_id, outlet_code, trade_name, legal_name, outlet_type, menu_mode,
+          (id, tenant_id, outlet_code, trade_name, legal_name, outlet_type,
            gstin, gst_state_code, pan_number, fssai_number,
            address_line1, address_line2, city, state_name, pincode, phone, email, day_cutoff_hour)
         VALUES
-          ($1, $2, $3, $4, $5, $6::outlet_type, $7::outlet_menu_mode,
-           $8, $9, $10, $11,
-           $12, $13, $14, $15, $16, $17, $18, $19)
+          ($1, $2, $3, $4, $5, $6::outlet_type,
+           $7, $8, $9, $10,
+           $11, $12, $13, $14, $15, $16, $17, $18)
         RETURNING created_at
         "#,
     )
@@ -371,7 +352,6 @@ pub async fn create_outlet(
     .bind(req.trade_name.trim())
     .bind(req.legal_name.trim())
     .bind(outlet_type)
-    .bind(menu_mode)
     .bind(&gstin)
     .bind(&gst_state_code)
     .bind(&pan_number)
@@ -423,17 +403,12 @@ pub async fn create_outlet(
         serde_json::json!({
             "outlet_code": raw_code,
             "outlet_type": outlet_type,
-            "menu_mode": menu_mode,
             "cloned_from": req.clone_from_outlet_id,
         }),
         ip.as_deref(),
     )
     .await?;
 
-    let final_mode: String = sqlx::query_scalar("SELECT menu_mode::text FROM outlets WHERE id = $1")
-        .bind(outlet_id)
-        .fetch_one(&mut *tx)
-        .await?;
     let lic = fetch_outlet_license(&mut tx, outlet_id).await?.into_summary(Utc::now());
     let readiness = fetch_outlet_readiness(&mut tx, user.tenant_id, outlet_id).await?;
     tx.commit().await?;
@@ -447,7 +422,6 @@ pub async fn create_outlet(
             trade_name: req.trade_name.trim().to_string(),
             legal_name: req.legal_name.trim().to_string(),
             outlet_type: outlet_type.to_string(),
-            menu_mode: final_mode,
             setup_completed_at: None,
             setup_step: 0,
             gstin,
@@ -522,10 +496,6 @@ pub async fn update_outlet(
         Some(raw) => Some(normalize_outlet_type(Some(raw))?),
         None => None,
     };
-    let menu_mode = match req.menu_mode.as_deref() {
-        Some(raw) => Some(normalize_menu_mode(Some(raw))?),
-        None => None,
-    };
 
     let clean_non_empty = |val: Option<&str>, field: &str| -> AppResult<Option<String>> {
         match val {
@@ -582,19 +552,18 @@ pub async fn update_outlet(
           trade_name      = COALESCE($2, trade_name),
           legal_name      = COALESCE($3, legal_name),
           outlet_type     = COALESCE($4::outlet_type, outlet_type),
-          menu_mode       = COALESCE($5::outlet_menu_mode, menu_mode),
-          gstin           = CASE WHEN $6 THEN $7 ELSE gstin END,
-          gst_state_code  = CASE WHEN $6 THEN $8 ELSE gst_state_code END,
-          pan_number      = CASE WHEN $9 THEN $10 ELSE pan_number END,
-          fssai_number    = CASE WHEN $11 THEN $12 ELSE fssai_number END,
-          address_line1   = COALESCE($13, address_line1),
-          address_line2   = COALESCE($14, address_line2),
-          city            = COALESCE($15, city),
-          state_name      = COALESCE($16, state_name),
-          pincode         = COALESCE($17, pincode),
-          phone           = COALESCE($18, phone),
-          email           = COALESCE($19, email),
-          day_cutoff_hour = COALESCE($20, day_cutoff_hour)
+          gstin           = CASE WHEN $5 THEN $6 ELSE gstin END,
+          gst_state_code  = CASE WHEN $5 THEN $7 ELSE gst_state_code END,
+          pan_number      = CASE WHEN $8 THEN $9 ELSE pan_number END,
+          fssai_number    = CASE WHEN $10 THEN $11 ELSE fssai_number END,
+          address_line1   = COALESCE($12, address_line1),
+          address_line2   = COALESCE($13, address_line2),
+          city            = COALESCE($14, city),
+          state_name      = COALESCE($15, state_name),
+          pincode         = COALESCE($16, pincode),
+          phone           = COALESCE($17, phone),
+          email           = COALESCE($18, email),
+          day_cutoff_hour = COALESCE($19, day_cutoff_hour)
         WHERE id = $1
         "#,
     )
@@ -602,7 +571,6 @@ pub async fn update_outlet(
     .bind(trade_name)
     .bind(legal_name)
     .bind(outlet_type)
-    .bind(menu_mode)
     .bind(req.gstin.is_some())
     .bind(gstin)
     .bind(gst_state_code)
@@ -621,13 +589,6 @@ pub async fn update_outlet(
     .execute(&mut *tx)
     .await?;
 
-    if menu_mode.is_some() {
-        sqlx::query("UPDATE outlet_sync_cursors SET catalog_version = catalog_version + 1 WHERE outlet_id = $1")
-            .bind(outlet_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-
     record_audit(
         &mut tx,
         Some(user.tenant_id),
@@ -637,15 +598,12 @@ pub async fn update_outlet(
         "OUTLET_UPDATE",
         "outlet",
         Some(outlet_id),
-        serde_json::json!({ "outlet_type": outlet_type, "menu_mode": menu_mode }),
+        serde_json::json!({ "outlet_type": outlet_type }),
         extract_client_ip(&headers).as_deref(),
     )
     .await?;
     tx.commit().await?;
     state.notify_outlet(outlet_id, "OUTLET_UPDATED");
-    if menu_mode.is_some() {
-        state.notify_outlet(outlet_id, "CATALOG_UPDATED");
-    }
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -666,7 +624,6 @@ pub async fn complete_outlet_setup(
     let pincode = validate_pincode(&req.pincode)
         .map_err(|e| AppError::bad_request("INVALID_PINCODE", e.to_string()))?;
     let outlet_type = normalize_outlet_type(req.outlet_type.as_deref())?;
-    let menu_mode = normalize_menu_mode(req.menu_mode.as_deref())?;
     let (gstin, gst_state_code, resolved_state) =
         match req.gstin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => {
@@ -728,18 +685,17 @@ pub async fn complete_outlet_setup(
             r#"
             UPDATE outlets SET
               outlet_type        = $2::outlet_type,
-              menu_mode          = $3::outlet_menu_mode,
-              trade_name         = $4,
-              legal_name         = COALESCE($5, legal_name),
-              gstin              = COALESCE($6, gstin),
-              gst_state_code     = COALESCE($7, gst_state_code),
-              fssai_number       = COALESCE($8, fssai_number),
-              address_line1      = $9,
-              city               = $10,
-              state_name         = $11,
-              pincode            = $12,
-              phone              = COALESCE($13, phone),
-              day_cutoff_hour    = COALESCE($14, day_cutoff_hour),
+              trade_name         = $3,
+              legal_name         = COALESCE($4, legal_name),
+              gstin              = COALESCE($5, gstin),
+              gst_state_code     = COALESCE($6, gst_state_code),
+              fssai_number       = COALESCE($7, fssai_number),
+              address_line1      = $8,
+              city               = $9,
+              state_name         = $10,
+              pincode            = $11,
+              phone              = COALESCE($12, phone),
+              day_cutoff_hour    = COALESCE($13, day_cutoff_hour),
               setup_completed_at = now(),
               setup_step         = 4
             WHERE id = $1
@@ -747,7 +703,6 @@ pub async fn complete_outlet_setup(
         )
         .bind(outlet_id)
         .bind(outlet_type)
-        .bind(menu_mode)
         .bind(req.trade_name.trim())
         .bind(req.legal_name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
         .bind(gstin.as_deref())
@@ -766,22 +721,20 @@ pub async fn complete_outlet_setup(
             r#"
             UPDATE outlets SET
               outlet_type     = $2::outlet_type,
-              menu_mode       = $3::outlet_menu_mode,
-              trade_name      = $4,
-              fssai_number    = COALESCE($5, fssai_number),
-              address_line1   = $6,
-              city            = $7,
-              state_name      = $8,
-              pincode         = $9,
-              phone           = COALESCE($10, phone),
-              day_cutoff_hour = COALESCE($11, day_cutoff_hour),
+              trade_name      = $3,
+              fssai_number    = COALESCE($4, fssai_number),
+              address_line1   = $5,
+              city            = $6,
+              state_name      = $7,
+              pincode         = $8,
+              phone           = COALESCE($9, phone),
+              day_cutoff_hour = COALESCE($10, day_cutoff_hour),
               setup_step      = 4
             WHERE id = $1
             "#,
         )
         .bind(outlet_id)
         .bind(outlet_type)
-        .bind(menu_mode)
         .bind(req.trade_name.trim())
         .bind(fssai.as_deref())
         .bind(req.address_line1.trim())
@@ -852,7 +805,7 @@ pub async fn complete_outlet_setup(
         "OUTLET_SETUP_COMPLETE",
         "outlet",
         Some(outlet_id),
-        serde_json::json!({ "outlet_type": outlet_type, "menu_mode": menu_mode }),
+        serde_json::json!({ "outlet_type": outlet_type }),
         extract_client_ip(&headers).as_deref(),
     )
     .await?;
@@ -898,7 +851,7 @@ pub async fn clone_outlet(
     tx.commit().await?;
 
     state.notify_outlet(target_id, "SETTINGS_UPDATED");
-    if opts.copy_menu_overrides {
+    if opts.copy_menu {
         state.notify_outlet(target_id, "CATALOG_UPDATED");
     }
     if opts.copy_floorplan {

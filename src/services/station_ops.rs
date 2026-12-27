@@ -13,7 +13,6 @@ use crate::services::licensing::fetch_outlet_license;
 pub struct OutletReadiness {
     pub setup_completed: bool,
     pub outlet_type: String,
-    pub menu_mode: String,
     pub tables_recommended: bool,
     pub enabled_channels_count: i64,
     pub license_active: bool,
@@ -108,9 +107,9 @@ pub async fn fetch_outlet_readiness(
     tenant_id: Uuid,
     outlet_id: Uuid,
 ) -> AppResult<OutletReadiness> {
-    let (outlet_type, menu_mode, setup_completed_at): (String, String, Option<DateTime<Utc>>) =
+    let (outlet_type, setup_completed_at): (String, Option<DateTime<Utc>>) =
         sqlx::query_as(
-            "SELECT outlet_type::text, menu_mode::text, setup_completed_at FROM outlets WHERE id = $1",
+            "SELECT outlet_type::text, setup_completed_at FROM outlets WHERE id = $1",
         )
         .bind(outlet_id)
         .fetch_one(&mut **tx)
@@ -134,28 +133,10 @@ pub async fn fetch_outlet_readiness(
     .await?;
 
     let active_menu_items_count: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*)::bigint
-        FROM menu_items mi
-        LEFT JOIN outlet_item_overrides oio
-          ON oio.item_id = mi.id AND oio.outlet_id = $2
-        WHERE mi.tenant_id = $1
-          AND mi.is_active = TRUE
-          AND (
-            mi.scope_outlet_id = $2
-            OR (
-              mi.scope_outlet_id IS NULL
-              AND (
-                ($3 = 'INHERIT_MASTER' AND COALESCE(oio.is_active, TRUE) = TRUE)
-                OR ($3 = 'CUSTOM' AND COALESCE(oio.is_active, FALSE) = TRUE)
-              )
-            )
-          )
-        "#,
+        "SELECT COUNT(*)::bigint FROM menu_items WHERE tenant_id = $1 AND outlet_id = $2 AND is_active = TRUE",
     )
     .bind(tenant_id)
     .bind(outlet_id)
-    .bind(&menu_mode)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -187,7 +168,6 @@ pub async fn fetch_outlet_readiness(
     Ok(OutletReadiness {
         setup_completed,
         outlet_type,
-        menu_mode,
         tables_recommended,
         enabled_channels_count,
         license_active,
