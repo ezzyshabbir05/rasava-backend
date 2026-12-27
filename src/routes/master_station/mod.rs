@@ -53,7 +53,6 @@ pub struct PairingInitResponse {
     pub user_code: String,
     pub poll_secret: String,
     pub verify_url: String,
-    pub qr_payload: String,
     pub expires_at: DateTime<Utc>,
     pub poll_interval_secs: u64,
 }

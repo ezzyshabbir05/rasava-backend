@@ -115,7 +115,6 @@ pub async fn pairing_init(
 
     let web_base = state.config.public_web_url.trim_end_matches('/');
     let verify_url = format!("{web_base}/#/link?code={user_code}");
-    let qr_payload = verify_url.clone();
 
     Ok((
         StatusCode::CREATED,
@@ -124,7 +123,6 @@ pub async fn pairing_init(
             user_code,
             poll_secret,
             verify_url,
-            qr_payload,
             expires_at,
             poll_interval_secs: PAIRING_POLL_INTERVAL_SECS,
         }),
