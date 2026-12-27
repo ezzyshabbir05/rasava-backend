@@ -436,13 +436,14 @@ CREATE INDEX idx_pairing_attempts_created ON pairing_attempts(created_at DESC);
 -- =====================================================================
 
 CREATE TABLE outlet_sync_cursors (
-  outlet_id        UUID PRIMARY KEY,
-  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  settings_version BIGINT NOT NULL DEFAULT 1 CHECK (settings_version >= 1),
-  staff_version    BIGINT NOT NULL DEFAULT 1 CHECK (staff_version >= 1),
-  catalog_version  BIGINT NOT NULL DEFAULT 1 CHECK (catalog_version >= 1),
-  tables_version   BIGINT NOT NULL DEFAULT 1 CHECK (tables_version >= 1),
-  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  outlet_id         UUID PRIMARY KEY,
+  tenant_id         UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  settings_version  BIGINT NOT NULL DEFAULT 1 CHECK (settings_version >= 1),
+  staff_version     BIGINT NOT NULL DEFAULT 1 CHECK (staff_version >= 1),
+  catalog_version   BIGINT NOT NULL DEFAULT 1 CHECK (catalog_version >= 1),
+  tables_version    BIGINT NOT NULL DEFAULT 1 CHECK (tables_version >= 1),
+  inventory_version BIGINT NOT NULL DEFAULT 1 CHECK (inventory_version >= 1),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
   FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
 );
 CREATE TRIGGER trg_outlet_sync_cursors_updated_at
@@ -471,6 +472,13 @@ CREATE TABLE outlet_settings (
   require_approval_for_cancel  BOOLEAN NOT NULL DEFAULT TRUE,
   require_approval_for_reprint BOOLEAN NOT NULL DEFAULT FALSE,
   max_self_discount_bps        INTEGER NOT NULL DEFAULT 1000 CHECK (max_self_discount_bps BETWEEN 0 AND 10000),
+  upi_vpa                      TEXT,
+  upi_payee_name               TEXT,
+  receipt_header               TEXT NOT NULL DEFAULT '',
+  receipt_footer               TEXT NOT NULL DEFAULT '',
+  print_upi_qr                 BOOLEAN NOT NULL DEFAULT TRUE,
+  auto_print_kot               BOOLEAN NOT NULL DEFAULT TRUE,
+  auto_print_bill              BOOLEAN NOT NULL DEFAULT FALSE,
   version                      BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
   updated_at                   TIMESTAMPTZ NOT NULL DEFAULT now(),
   FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
@@ -1170,6 +1178,8 @@ CREATE TABLE invoices (
   supply_type         TEXT NOT NULL DEFAULT 'B2C' CHECK (supply_type IN ('B2C', 'B2B')),
   buyer_tax_id        TEXT,
   customer_id         UUID,
+  original_invoice_id UUID REFERENCES invoices(id) ON DELETE SET NULL,
+  refund_reason       TEXT,
   reprint_count       INTEGER NOT NULL DEFAULT 0 CHECK (reprint_count >= 0),
   original_printed_at TIMESTAMPTZ,
   created_by_name     TEXT NOT NULL DEFAULT '',
@@ -1287,6 +1297,261 @@ CREATE INDEX idx_day_end_reports_outlet ON day_end_reports(outlet_id, created_at
 CREATE INDEX idx_day_end_reports_outlet_bdate ON day_end_reports(outlet_id, business_date DESC);
 
 -- =====================================================================
+-- Track 2: Inventory, Recipes (BOM), Wastage, Stock Counts, Transfers & Procurement
+-- =====================================================================
+
+CREATE TABLE raw_materials (
+  id                         UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id                  UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id                  UUID NOT NULL,
+  sku                        TEXT,
+  name                       TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  category                   TEXT NOT NULL DEFAULT 'General',
+  base_unit_code             TEXT NOT NULL DEFAULT 'g',
+  purchase_unit_code         TEXT NOT NULL DEFAULT 'g',
+  purchase_to_base_factor_th BIGINT NOT NULL DEFAULT 1000 CHECK (purchase_to_base_factor_th >= 1),
+  current_stock_thousandths  BIGINT NOT NULL DEFAULT 0,
+  par_level_thousandths      BIGINT NOT NULL DEFAULT 0 CHECK (par_level_thousandths >= 0),
+  reorder_level_thousandths  BIGINT NOT NULL DEFAULT 0 CHECK (reorder_level_thousandths >= 0),
+  avg_unit_cost_milli_paise  BIGINT NOT NULL DEFAULT 0 CHECK (avg_unit_cost_milli_paise >= 0),
+  last_purchase_cost_minor   BIGINT NOT NULL DEFAULT 0 CHECK (last_purchase_cost_minor >= 0),
+  is_active                  BOOLEAN NOT NULL DEFAULT TRUE,
+  version                    BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_raw_materials_outlet_active ON raw_materials(outlet_id, is_active, category, name);
+CREATE TRIGGER trg_raw_materials_updated_at
+  BEFORE UPDATE ON raw_materials FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE recipes (
+  id                         UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id                  UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id                  UUID NOT NULL,
+  menu_item_id               UUID,
+  menu_item_variation_id     UUID,
+  addon_item_id              UUID,
+  yield_quantity_thousandths BIGINT NOT NULL DEFAULT 1000 CHECK (yield_quantity_thousandths >= 1),
+  notes                      TEXT NOT NULL DEFAULT '',
+  is_active                  BOOLEAN NOT NULL DEFAULT TRUE,
+  version                    BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  CHECK (
+    (menu_item_id IS NOT NULL)::int
+    + (menu_item_variation_id IS NOT NULL)::int
+    + (addon_item_id IS NOT NULL)::int = 1
+  )
+);
+CREATE INDEX idx_recipes_outlet ON recipes(outlet_id) WHERE is_active = TRUE;
+CREATE TRIGGER trg_recipes_updated_at
+  BEFORE UPDATE ON recipes FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE recipe_ingredients (
+  recipe_id            UUID NOT NULL,
+  raw_material_id      UUID NOT NULL,
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id            UUID NOT NULL,
+  quantity_thousandths BIGINT NOT NULL CHECK (quantity_thousandths > 0),
+  wastage_pct_bps      INTEGER NOT NULL DEFAULT 0 CHECK (wastage_pct_bps BETWEEN 0 AND 9000),
+  PRIMARY KEY (recipe_id, raw_material_id),
+  FOREIGN KEY (recipe_id, tenant_id, outlet_id) REFERENCES recipes(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (raw_material_id, tenant_id, outlet_id) REFERENCES raw_materials(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_recipe_ingredients_outlet ON recipe_ingredients(outlet_id);
+
+CREATE TABLE stock_movements (
+  id                         UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id                  UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id                  UUID NOT NULL,
+  raw_material_id            UUID NOT NULL,
+  movement_type              TEXT NOT NULL CHECK (movement_type IN ('SALE_DEDUCTION', 'REFUND_REVERSAL', 'PURCHASE_GRN', 'WASTAGE', 'STOCK_COUNT_ADJ', 'TRANSFER_OUT', 'TRANSFER_IN', 'MANUAL_ADJ')),
+  quantity_delta_thousandths BIGINT NOT NULL,
+  cost_minor                 BIGINT NOT NULL DEFAULT 0,
+  reference_type             TEXT NOT NULL DEFAULT 'MANUAL',
+  reference_id               UUID,
+  notes                      TEXT NOT NULL DEFAULT '',
+  actor_name                 TEXT NOT NULL DEFAULT '',
+  created_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (raw_material_id, tenant_id, outlet_id) REFERENCES raw_materials(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_stock_movements_outlet_created ON stock_movements(outlet_id, created_at DESC);
+CREATE INDEX idx_stock_movements_type_created ON stock_movements(outlet_id, movement_type, created_at DESC);
+
+CREATE TABLE wastage_logs (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id            UUID NOT NULL,
+  raw_material_id      UUID,
+  menu_item_id         UUID,
+  quantity_thousandths BIGINT NOT NULL CHECK (quantity_thousandths > 0),
+  reason               TEXT NOT NULL DEFAULT 'OTHER',
+  cost_minor           BIGINT NOT NULL DEFAULT 0 CHECK (cost_minor >= 0),
+  notes                TEXT NOT NULL DEFAULT '',
+  actor_name           TEXT NOT NULL DEFAULT '',
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_wastage_logs_outlet_created ON wastage_logs(outlet_id, created_at DESC);
+
+CREATE TABLE stock_counts (
+  id                  UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id           UUID NOT NULL,
+  count_number        TEXT NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'POSTED')),
+  variance_cost_minor BIGINT NOT NULL DEFAULT 0,
+  notes               TEXT NOT NULL DEFAULT '',
+  counted_by          TEXT NOT NULL DEFAULT '',
+  posted_at           TIMESTAMPTZ,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, count_number),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_stock_counts_outlet_created ON stock_counts(outlet_id, created_at DESC);
+
+CREATE TABLE stock_count_items (
+  id                       UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id                UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id                UUID NOT NULL,
+  stock_count_id           UUID NOT NULL,
+  raw_material_id          UUID NOT NULL,
+  system_qty_thousandths   BIGINT NOT NULL,
+  counted_qty_thousandths  BIGINT NOT NULL,
+  variance_qty_thousandths BIGINT NOT NULL,
+  variance_cost_minor      BIGINT NOT NULL DEFAULT 0,
+  FOREIGN KEY (stock_count_id, tenant_id, outlet_id) REFERENCES stock_counts(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (raw_material_id, tenant_id, outlet_id) REFERENCES raw_materials(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+
+CREATE TABLE stock_transfers (
+  id              UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  transfer_number TEXT NOT NULL,
+  from_outlet_id  UUID NOT NULL,
+  to_outlet_id    UUID NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'DISPATCHED' CHECK (status IN ('DRAFT', 'DISPATCHED', 'RECEIVED', 'CANCELLED')),
+  notes           TEXT NOT NULL DEFAULT '',
+  created_by_name TEXT NOT NULL DEFAULT '',
+  dispatched_at   TIMESTAMPTZ,
+  received_at     TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, transfer_number),
+  UNIQUE (id, tenant_id),
+  FOREIGN KEY (from_outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (to_outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  CHECK (from_outlet_id <> to_outlet_id)
+);
+CREATE INDEX idx_stock_transfers_tenant_created ON stock_transfers(tenant_id, created_at DESC);
+
+CREATE TABLE stock_transfer_items (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  transfer_id          UUID NOT NULL,
+  raw_material_id      UUID NOT NULL,
+  target_material_id   UUID,
+  quantity_thousandths BIGINT NOT NULL CHECK (quantity_thousandths > 0),
+  unit_cost_minor      BIGINT NOT NULL DEFAULT 0 CHECK (unit_cost_minor >= 0),
+  FOREIGN KEY (transfer_id, tenant_id) REFERENCES stock_transfers(id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE suppliers (
+  id                 UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name               TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  contact_person     TEXT NOT NULL DEFAULT '',
+  phone              TEXT NOT NULL DEFAULT '',
+  email              CITEXT,
+  gstin              TEXT CHECK (gstin IS NULL OR gstin ~ '^[0-9A-Z]{15}$'),
+  address            TEXT NOT NULL DEFAULT '',
+  payment_terms_days INTEGER NOT NULL DEFAULT 0 CHECK (payment_terms_days BETWEEN 0 AND 365),
+  is_active          BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id)
+);
+CREATE INDEX idx_suppliers_tenant_active ON suppliers(tenant_id, is_active, name);
+CREATE TRIGGER trg_suppliers_updated_at
+  BEFORE UPDATE ON suppliers FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE purchase_orders (
+  id              UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id       UUID NOT NULL,
+  po_number       TEXT NOT NULL,
+  supplier_id     UUID NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'SENT' CHECK (status IN ('DRAFT', 'SENT', 'RECEIVED', 'CANCELLED')),
+  expected_date   DATE,
+  subtotal_minor  BIGINT NOT NULL DEFAULT 0 CHECK (subtotal_minor >= 0),
+  tax_minor       BIGINT NOT NULL DEFAULT 0 CHECK (tax_minor >= 0),
+  total_minor     BIGINT NOT NULL DEFAULT 0 CHECK (total_minor >= 0),
+  notes           TEXT NOT NULL DEFAULT '',
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, po_number),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (supplier_id, tenant_id) REFERENCES suppliers(id, tenant_id) ON DELETE RESTRICT
+);
+CREATE INDEX idx_purchase_orders_outlet_created ON purchase_orders(outlet_id, created_at DESC);
+
+CREATE TABLE purchase_order_items (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id            UUID NOT NULL,
+  po_id                UUID NOT NULL,
+  raw_material_id      UUID NOT NULL,
+  quantity_thousandths BIGINT NOT NULL CHECK (quantity_thousandths > 0),
+  unit_cost_minor      BIGINT NOT NULL DEFAULT 0 CHECK (unit_cost_minor >= 0),
+  tax_rate_bps         INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps BETWEEN 0 AND 5000),
+  line_total_minor     BIGINT NOT NULL DEFAULT 0 CHECK (line_total_minor >= 0),
+  FOREIGN KEY (po_id, tenant_id, outlet_id) REFERENCES purchase_orders(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (raw_material_id, tenant_id, outlet_id) REFERENCES raw_materials(id, tenant_id, outlet_id) ON DELETE RESTRICT
+);
+
+CREATE TABLE goods_receipt_notes (
+  id             UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id      UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id      UUID NOT NULL,
+  grn_number     TEXT NOT NULL,
+  po_id          UUID,
+  supplier_id    UUID NOT NULL,
+  invoice_ref    TEXT NOT NULL DEFAULT '',
+  subtotal_minor BIGINT NOT NULL DEFAULT 0 CHECK (subtotal_minor >= 0),
+  tax_minor      BIGINT NOT NULL DEFAULT 0 CHECK (tax_minor >= 0),
+  total_minor    BIGINT NOT NULL DEFAULT 0 CHECK (total_minor >= 0),
+  notes          TEXT NOT NULL DEFAULT '',
+  received_by    TEXT NOT NULL DEFAULT '',
+  received_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, grn_number),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (po_id, tenant_id, outlet_id) REFERENCES purchase_orders(id, tenant_id, outlet_id) ON DELETE SET NULL,
+  FOREIGN KEY (supplier_id, tenant_id) REFERENCES suppliers(id, tenant_id) ON DELETE RESTRICT
+);
+CREATE INDEX idx_grn_outlet_received ON goods_receipt_notes(outlet_id, received_at DESC);
+
+CREATE TABLE grn_items (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id            UUID NOT NULL,
+  grn_id               UUID NOT NULL,
+  raw_material_id      UUID NOT NULL,
+  quantity_thousandths BIGINT NOT NULL CHECK (quantity_thousandths > 0),
+  unit_cost_minor      BIGINT NOT NULL DEFAULT 0 CHECK (unit_cost_minor >= 0),
+  tax_rate_bps         INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps BETWEEN 0 AND 5000),
+  line_total_minor     BIGINT NOT NULL DEFAULT 0 CHECK (line_total_minor >= 0),
+  FOREIGN KEY (grn_id, tenant_id, outlet_id) REFERENCES goods_receipt_notes(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (raw_material_id, tenant_id, outlet_id) REFERENCES raw_materials(id, tenant_id, outlet_id) ON DELETE RESTRICT
+);
+
+-- =====================================================================
 -- Row-Level Security (RLS) — explicit USING and WITH CHECK
 -- =====================================================================
 
@@ -1340,7 +1605,21 @@ BEGIN
     'sync_event_receipts',
     'pos_audit_logs',
     'cash_shifts',
-    'day_end_reports'
+    'day_end_reports',
+    'raw_materials',
+    'recipes',
+    'recipe_ingredients',
+    'stock_movements',
+    'wastage_logs',
+    'stock_counts',
+    'stock_count_items',
+    'stock_transfers',
+    'stock_transfer_items',
+    'suppliers',
+    'purchase_orders',
+    'purchase_order_items',
+    'goods_receipt_notes',
+    'grn_items'
   ] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', tbl);
     EXECUTE format(
