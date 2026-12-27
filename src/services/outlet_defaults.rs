@@ -92,6 +92,36 @@ pub async fn ensure_outlet_defaults(
         .await?;
     }
 
+    let outlet_type: String = sqlx::query_scalar(
+        "SELECT outlet_type::text FROM outlets WHERE id = $1",
+    )
+    .bind(outlet_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or_else(|| "DINE_IN".into());
+    let dine_in_default = !matches!(outlet_type.as_str(), "CLOUD_KITCHEN" | "QSR" | "BAKERY");
+
+    for (code, order, default_enabled) in [
+        ("DINE_IN", 1i16, dine_in_default),
+        ("TAKEAWAY", 2i16, true),
+        ("DELIVERY", 3i16, true),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO outlet_order_channels (outlet_id, channel_code, tenant_id, is_enabled, display_order)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (outlet_id, channel_code) DO NOTHING
+            "#,
+        )
+        .bind(outlet_id)
+        .bind(code)
+        .bind(tenant_id)
+        .bind(default_enabled)
+        .bind(order)
+        .execute(&mut **tx)
+        .await?;
+    }
+
     for (code, name, is_credit, req_ref, req_cust, order) in [
         ("CASH", "Cash", false, false, false, 1i16),
         ("UPI", "UPI", false, true, false, 2i16),
@@ -113,6 +143,20 @@ pub async fn ensure_outlet_defaults(
         .bind(is_credit)
         .bind(req_ref)
         .bind(req_cust)
+        .bind(order)
+        .execute(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO outlet_payment_methods (outlet_id, method_code, tenant_id, is_enabled, display_order)
+            VALUES ($1, $2, $3, TRUE, $4)
+            ON CONFLICT (outlet_id, method_code) DO NOTHING
+            "#,
+        )
+        .bind(outlet_id)
+        .bind(code)
+        .bind(tenant_id)
         .bind(order)
         .execute(&mut **tx)
         .await?;

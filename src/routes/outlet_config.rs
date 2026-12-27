@@ -412,6 +412,214 @@ pub async fn create_tax_group(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
+pub async fn list_outlet_staff(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(outlet_id): Path<Uuid>,
+) -> AppResult<Json<Vec<StaffProfileDto>>> {
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    type StaffListRow = (Uuid, String, String, Option<String>, Uuid, String, bool, i64);
+    let rows: Vec<StaffListRow> = sqlx::query_as(
+        r#"
+        SELECT DISTINCT
+          s.id, s.username::text, s.full_name, s.phone, s.role_id, r.name,
+          s.is_active, s.version
+        FROM staff_profiles s
+        JOIN roles r ON r.id = s.role_id
+        JOIN staff_outlet_assignments a ON a.staff_id = s.id
+        WHERE a.outlet_id = $1
+        ORDER BY s.full_name ASC
+        "#,
+    )
+    .bind(outlet_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let outlet_ids: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT outlet_id FROM staff_outlet_assignments WHERE staff_id = $1",
+        )
+        .bind(r.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        out.push(StaffProfileDto {
+            id: r.0,
+            username: r.1,
+            full_name: r.2,
+            phone: r.3,
+            role_id: r.4,
+            role_name: r.5,
+            outlet_ids: outlet_ids.into_iter().map(|x| x.0).collect(),
+            is_active: r.6,
+            version: r.7,
+        });
+    }
+    tx.commit().await?;
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToggleCodeItem {
+    pub code: String,
+    pub is_enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateOutletTogglesRequest {
+    pub items: Vec<ToggleCodeItem>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct OutletChannelConfigDto {
+    pub code: String,
+    pub label: String,
+    pub requires_table: bool,
+    pub requires_address: bool,
+    pub requires_phone: bool,
+    pub is_enabled: bool,
+    pub display_order: i16,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct OutletPaymentMethodConfigDto {
+    pub code: String,
+    pub name: String,
+    pub is_credit: bool,
+    pub requires_reference: bool,
+    pub requires_customer: bool,
+    pub is_enabled: bool,
+    pub display_order: i16,
+}
+
+pub async fn get_outlet_channels(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(outlet_id): Path<Uuid>,
+) -> AppResult<Json<Vec<OutletChannelConfigDto>>> {
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
+    let rows = sqlx::query_as::<_, OutletChannelConfigDto>(
+        r#"
+        SELECT
+          oc.code, oc.label, oc.requires_table, oc.requires_address, oc.requires_phone,
+          COALESCE(ooc.is_enabled, oc.is_active) AS is_enabled,
+          COALESCE(ooc.display_order, oc.display_order) AS display_order
+        FROM order_channels oc
+        LEFT JOIN outlet_order_channels ooc
+          ON ooc.outlet_id = $1 AND upper(ooc.channel_code) = upper(oc.code)
+        WHERE oc.tenant_id = $2
+        ORDER BY COALESCE(ooc.display_order, oc.display_order) ASC, oc.code ASC
+        "#,
+    )
+    .bind(outlet_id)
+    .bind(user.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+pub async fn update_outlet_channels(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(outlet_id): Path<Uuid>,
+    Json(req): Json<UpdateOutletTogglesRequest>,
+) -> AppResult<Json<Vec<OutletChannelConfigDto>>> {
+    if !user.role.can_manage_outlet_devices() {
+        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can update order channels."));
+    }
+    if !req.items.iter().any(|i| i.is_enabled) {
+        return Err(AppError::bad_request("CHANNEL_REQUIRED", "Keep at least one order channel enabled."));
+    }
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
+    for item in &req.items {
+        let code = item.code.trim().to_ascii_uppercase();
+        sqlx::query(
+            r#"
+            INSERT INTO outlet_order_channels (outlet_id, channel_code, tenant_id, is_enabled)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (outlet_id, channel_code) DO UPDATE SET is_enabled = EXCLUDED.is_enabled
+            "#,
+        )
+        .bind(outlet_id)
+        .bind(code)
+        .bind(user.tenant_id)
+        .bind(item.is_enabled)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let _ = bump_outlet_cursor(&mut tx, outlet_id, "settings_version").await?;
+    tx.commit().await?;
+    state.notify_outlet(outlet_id, "SETTINGS_UPDATED");
+    get_outlet_channels(State(state), user, Path(outlet_id)).await
+}
+
+pub async fn get_outlet_payment_methods(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(outlet_id): Path<Uuid>,
+) -> AppResult<Json<Vec<OutletPaymentMethodConfigDto>>> {
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
+    let rows = sqlx::query_as::<_, OutletPaymentMethodConfigDto>(
+        r#"
+        SELECT
+          pm.code, pm.name, pm.is_credit, pm.requires_reference, pm.requires_customer,
+          COALESCE(opm.is_enabled, pm.is_active) AS is_enabled,
+          COALESCE(opm.display_order, pm.display_order) AS display_order
+        FROM payment_methods pm
+        LEFT JOIN outlet_payment_methods opm
+          ON opm.outlet_id = $1 AND upper(opm.method_code) = upper(pm.code)
+        WHERE pm.tenant_id = $2
+        ORDER BY COALESCE(opm.display_order, pm.display_order) ASC, pm.code ASC
+        "#,
+    )
+    .bind(outlet_id)
+    .bind(user.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+pub async fn update_outlet_payment_methods(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(outlet_id): Path<Uuid>,
+    Json(req): Json<UpdateOutletTogglesRequest>,
+) -> AppResult<Json<Vec<OutletPaymentMethodConfigDto>>> {
+    if !user.role.can_manage_outlet_devices() {
+        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can update payment methods."));
+    }
+    if !req.items.iter().any(|i| i.is_enabled) {
+        return Err(AppError::bad_request("PAYMENT_REQUIRED", "Keep at least one payment method enabled."));
+    }
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
+    for item in &req.items {
+        let code = item.code.trim().to_ascii_uppercase();
+        sqlx::query(
+            r#"
+            INSERT INTO outlet_payment_methods (outlet_id, method_code, tenant_id, is_enabled)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (outlet_id, method_code) DO UPDATE SET is_enabled = EXCLUDED.is_enabled
+            "#,
+        )
+        .bind(outlet_id)
+        .bind(code)
+        .bind(user.tenant_id)
+        .bind(item.is_enabled)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let _ = bump_outlet_cursor(&mut tx, outlet_id, "settings_version").await?;
+    tx.commit().await?;
+    state.notify_outlet(outlet_id, "SETTINGS_UPDATED");
+    get_outlet_payment_methods(State(state), user, Path(outlet_id)).await
+}
+
 pub async fn list_staff(
     State(state): State<AppState>,
     user: TenantUser,
@@ -793,16 +1001,38 @@ pub async fn device_sync_pull(
         .await?;
 
         let channels = sqlx::query_as::<_, OrderChannelDto>(
-            "SELECT code, label, requires_table, requires_address, requires_phone, is_active, display_order FROM order_channels WHERE tenant_id = $1 ORDER BY display_order",
+            r#"
+            SELECT
+              oc.code, oc.label, oc.requires_table, oc.requires_address, oc.requires_phone,
+              COALESCE(ooc.is_enabled, oc.is_active) AS is_active,
+              COALESCE(ooc.display_order, oc.display_order) AS display_order
+            FROM order_channels oc
+            LEFT JOIN outlet_order_channels ooc
+              ON ooc.outlet_id = $2 AND upper(ooc.channel_code) = upper(oc.code)
+            WHERE oc.tenant_id = $1
+            ORDER BY COALESCE(ooc.display_order, oc.display_order)
+            "#,
         )
         .bind(device.tenant_id)
+        .bind(device.outlet_id)
         .fetch_all(&mut *tx)
         .await?;
 
         let payment_methods = sqlx::query_as::<_, PaymentMethodDto>(
-            "SELECT code, name, is_credit, requires_reference, requires_customer, is_active, display_order FROM payment_methods WHERE tenant_id = $1 ORDER BY display_order",
+            r#"
+            SELECT
+              pm.code, pm.name, pm.is_credit, pm.requires_reference, pm.requires_customer,
+              COALESCE(opm.is_enabled, pm.is_active) AS is_active,
+              COALESCE(opm.display_order, pm.display_order) AS display_order
+            FROM payment_methods pm
+            LEFT JOIN outlet_payment_methods opm
+              ON opm.outlet_id = $2 AND upper(opm.method_code) = upper(pm.code)
+            WHERE pm.tenant_id = $1
+            ORDER BY COALESCE(opm.display_order, pm.display_order)
+            "#,
         )
         .bind(device.tenant_id)
+        .bind(device.outlet_id)
         .fetch_all(&mut *tx)
         .await?;
 

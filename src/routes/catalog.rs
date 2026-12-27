@@ -21,6 +21,7 @@ use crate::state::AppState;
 #[derive(Debug, Serialize, FromRow)]
 pub struct MenuCategoryDto {
     pub id: Uuid,
+    pub scope_outlet_id: Option<Uuid>,
     pub parent_id: Option<Uuid>,
     pub name: String,
     pub description: String,
@@ -31,6 +32,7 @@ pub struct MenuCategoryDto {
 
 #[derive(Debug, Deserialize)]
 pub struct UpsertCategoryRequest {
+    pub scope_outlet_id: Option<Uuid>,
     pub parent_id: Option<Uuid>,
     pub name: String,
     pub description: Option<String>,
@@ -41,6 +43,7 @@ pub struct UpsertCategoryRequest {
 #[derive(Debug, Serialize, FromRow)]
 pub struct MenuItemDto {
     pub id: Uuid,
+    pub scope_outlet_id: Option<Uuid>,
     pub category_id: Uuid,
     pub category_name: String,
     pub name: String,
@@ -62,6 +65,7 @@ pub struct MenuItemDto {
 #[derive(Debug, Serialize, FromRow)]
 pub struct OutletMergedMenuItemDto {
     pub id: Uuid,
+    pub scope_outlet_id: Option<Uuid>,
     pub category_id: Uuid,
     pub category_name: String,
     pub name: String,
@@ -78,6 +82,7 @@ pub struct OutletMergedMenuItemDto {
     pub schedule_json: Option<serde_json::Value>,
     pub is_available: bool,
     pub is_active: bool,
+    pub outlet_enabled: bool,
     pub has_override: bool,
     pub version: i64,
 }
@@ -94,6 +99,7 @@ pub struct ItemPriceOverrideDto {
 
 #[derive(Debug, Deserialize)]
 pub struct UpsertMenuItemRequest {
+    pub scope_outlet_id: Option<Uuid>,
     pub category_id: Uuid,
     pub name: String,
     pub short_code: Option<String>,
@@ -137,6 +143,13 @@ pub struct ReplaceItemPricesRequest {
 #[derive(Debug, Deserialize)]
 pub struct BulkPushCatalogRequest {
     pub outlet_ids: Option<Vec<Uuid>>,
+    pub item_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OutletMenuVisibilityRequest {
+    pub item_ids: Vec<Uuid>,
+    pub is_active: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,6 +160,7 @@ pub struct DeviceItemAvailabilityRequest {
 
 #[derive(Debug, Serialize)]
 pub struct CatalogBundle {
+    pub menu_mode: String,
     pub categories: Vec<MenuCategoryDto>,
     pub items: Vec<OutletMergedMenuItemDto>,
     pub price_overrides: Vec<ItemPriceOverrideDto>,
@@ -242,15 +256,25 @@ pub async fn load_catalog_bundle(
     tenant_id: Uuid,
     outlet_id: Uuid,
 ) -> AppResult<CatalogBundle> {
+    let menu_mode: String = sqlx::query_scalar(
+        "SELECT menu_mode::text FROM outlets WHERE id = $1",
+    )
+    .bind(outlet_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or_else(|| "INHERIT_MASTER".into());
+
     let categories = sqlx::query_as::<_, MenuCategoryDto>(
         r#"
-        SELECT id, parent_id, name, description, display_order, is_active, version
+        SELECT id, scope_outlet_id, parent_id, name, description, display_order, is_active, version
         FROM menu_categories
         WHERE tenant_id = $1
+          AND (scope_outlet_id IS NULL OR scope_outlet_id = $2)
         ORDER BY display_order ASC, name ASC
         "#,
     )
     .bind(tenant_id)
+    .bind(outlet_id)
     .fetch_all(&mut **tx)
     .await?;
 
@@ -258,6 +282,7 @@ pub async fn load_catalog_bundle(
         r#"
         SELECT
           mi.id,
+          mi.scope_outlet_id,
           mi.category_id,
           mc.name AS category_name,
           mi.name,
@@ -273,7 +298,16 @@ pub async fn load_catalog_bundle(
           mi.modifiers_json,
           mi.schedule_json,
           COALESCE(ov.is_available, TRUE) AS is_available,
-          (mi.is_active AND COALESCE(ov.is_active, TRUE)) AS is_active,
+          (mi.is_active AND CASE
+            WHEN mi.scope_outlet_id = $2 THEN TRUE
+            WHEN $3 = 'CUSTOM' THEN COALESCE(ov.is_active, FALSE)
+            ELSE COALESCE(ov.is_active, TRUE)
+          END) AS is_active,
+          CASE
+            WHEN mi.scope_outlet_id = $2 THEN TRUE
+            WHEN $3 = 'CUSTOM' THEN COALESCE(ov.is_active, FALSE)
+            ELSE COALESCE(ov.is_active, TRUE)
+          END AS outlet_enabled,
           (ov.item_id IS NOT NULL) AS has_override,
           GREATEST(mi.version, COALESCE(ov.version, 0)) AS version
         FROM menu_items mi
@@ -281,11 +315,18 @@ pub async fn load_catalog_bundle(
         LEFT JOIN outlet_item_overrides ov
           ON ov.item_id = mi.id AND ov.outlet_id = $2
         WHERE mi.tenant_id = $1
+          AND (mi.scope_outlet_id IS NULL OR mi.scope_outlet_id = $2)
+          AND (
+            $3 = 'INHERIT_MASTER'
+            OR mi.scope_outlet_id = $2
+            OR ov.item_id IS NOT NULL
+          )
         ORDER BY mc.display_order ASC, mi.name ASC
         "#,
     )
     .bind(tenant_id)
     .bind(outlet_id)
+    .bind(&menu_mode)
     .fetch_all(&mut **tx)
     .await?;
 
@@ -301,6 +342,7 @@ pub async fn load_catalog_bundle(
     .await?;
 
     Ok(CatalogBundle {
+        menu_mode,
         categories,
         items,
         price_overrides,
@@ -317,7 +359,7 @@ pub async fn list_categories(
 ) -> AppResult<Json<Vec<MenuCategoryDto>>> {
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     let rows = sqlx::query_as::<_, MenuCategoryDto>(
-        "SELECT id, parent_id, name, description, display_order, is_active, version FROM menu_categories ORDER BY display_order ASC, name ASC",
+        "SELECT id, scope_outlet_id, parent_id, name, description, display_order, is_active, version FROM menu_categories WHERE scope_outlet_id IS NULL ORDER BY display_order ASC, name ASC",
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -346,13 +388,14 @@ pub async fn create_category(
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     let dto = sqlx::query_as::<_, MenuCategoryDto>(
         r#"
-        INSERT INTO menu_categories (id, tenant_id, parent_id, name, description, display_order, is_active, version)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 1)
-        RETURNING id, parent_id, name, description, display_order, is_active, version
+        INSERT INTO menu_categories (id, tenant_id, scope_outlet_id, parent_id, name, description, display_order, is_active, version)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1)
+        RETURNING id, scope_outlet_id, parent_id, name, description, display_order, is_active, version
         "#,
     )
     .bind(id)
     .bind(user.tenant_id)
+    .bind(req.scope_outlet_id)
     .bind(req.parent_id)
     .bind(name)
     .bind(desc)
@@ -361,7 +404,13 @@ pub async fn create_category(
     .fetch_one(&mut *tx)
     .await?;
 
-    let notified = bump_tenant_catalog_cursors(&mut tx, user.tenant_id, None).await?;
+    let notified = match req.scope_outlet_id {
+        Some(oid) => {
+            let _ = bump_single_outlet_catalog_cursor(&mut tx, user.tenant_id, oid).await?;
+            vec![oid]
+        }
+        None => bump_tenant_catalog_cursors(&mut tx, user.tenant_id, None).await?,
+    };
     record_audit(
         &mut tx,
         Some(user.tenant_id),
@@ -407,7 +456,7 @@ pub async fn update_category(
           is_active     = COALESCE($6, is_active),
           version       = version + 1
         WHERE id = $1
-        RETURNING id, parent_id, name, description, display_order, is_active, version
+        RETURNING id, scope_outlet_id, parent_id, name, description, display_order, is_active, version
         "#,
     )
     .bind(cat_id)
@@ -487,12 +536,13 @@ pub async fn list_items(
     let rows = sqlx::query_as::<_, MenuItemDto>(
         r#"
         SELECT
-          mi.id, mi.category_id, mc.name AS category_name, mi.name, mi.short_code, mi.description,
+          mi.id, mi.scope_outlet_id, mi.category_id, mc.name AS category_name, mi.name, mi.short_code, mi.description,
           mi.dietary_type, mi.base_price_minor, mi.container_charge_minor, mi.tax_group_id,
           mi.hsn_sac_code, mi.kitchen_station, mi.modifiers_json, mi.schedule_json,
           mi.external_code, mi.is_active, mi.version
         FROM menu_items mi
         JOIN menu_categories mc ON mc.id = mi.category_id
+        WHERE mi.scope_outlet_id IS NULL
         ORDER BY mc.display_order ASC, mi.name ASC
         "#,
     )
@@ -530,15 +580,16 @@ pub async fn create_item(
     sqlx::query(
         r#"
         INSERT INTO menu_items
-          (id, tenant_id, category_id, name, short_code, description, dietary_type,
+          (id, tenant_id, scope_outlet_id, category_id, name, short_code, description, dietary_type,
            base_price_minor, container_charge_minor, tax_group_id, hsn_sac_code,
            kitchen_station, modifiers_json, schedule_json, external_code, is_active, version)
         VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1)
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1)
         "#,
     )
     .bind(id)
     .bind(user.tenant_id)
+    .bind(req.scope_outlet_id)
     .bind(req.category_id)
     .bind(name)
     .bind(short_code)
@@ -559,7 +610,7 @@ pub async fn create_item(
     let dto = sqlx::query_as::<_, MenuItemDto>(
         r#"
         SELECT
-          mi.id, mi.category_id, mc.name AS category_name, mi.name, mi.short_code, mi.description,
+          mi.id, mi.scope_outlet_id, mi.category_id, mc.name AS category_name, mi.name, mi.short_code, mi.description,
           mi.dietary_type, mi.base_price_minor, mi.container_charge_minor, mi.tax_group_id,
           mi.hsn_sac_code, mi.kitchen_station, mi.modifiers_json, mi.schedule_json,
           mi.external_code, mi.is_active, mi.version
@@ -572,7 +623,13 @@ pub async fn create_item(
     .fetch_one(&mut *tx)
     .await?;
 
-    let notified = bump_tenant_catalog_cursors(&mut tx, user.tenant_id, None).await?;
+    let notified = match req.scope_outlet_id {
+        Some(oid) => {
+            let _ = bump_single_outlet_catalog_cursor(&mut tx, user.tenant_id, oid).await?;
+            vec![oid]
+        }
+        None => bump_tenant_catalog_cursors(&mut tx, user.tenant_id, None).await?,
+    };
     record_audit(
         &mut tx,
         Some(user.tenant_id),
@@ -663,7 +720,7 @@ pub async fn update_item(
     let dto = sqlx::query_as::<_, MenuItemDto>(
         r#"
         SELECT
-          mi.id, mi.category_id, mc.name AS category_name, mi.name, mi.short_code, mi.description,
+          mi.id, mi.scope_outlet_id, mi.category_id, mc.name AS category_name, mi.name, mi.short_code, mi.description,
           mi.dietary_type, mi.base_price_minor, mi.container_charge_minor, mi.tax_group_id,
           mi.hsn_sac_code, mi.kitchen_station, mi.modifiers_json, mi.schedule_json,
           mi.external_code, mi.is_active, mi.version
@@ -676,7 +733,13 @@ pub async fn update_item(
     .fetch_one(&mut *tx)
     .await?;
 
-    let notified = bump_tenant_catalog_cursors(&mut tx, user.tenant_id, None).await?;
+    let notified = match dto.scope_outlet_id {
+        Some(oid) => {
+            let _ = bump_single_outlet_catalog_cursor(&mut tx, user.tenant_id, oid).await?;
+            vec![oid]
+        }
+        None => bump_tenant_catalog_cursors(&mut tx, user.tenant_id, None).await?,
+    };
     record_audit(
         &mut tx,
         Some(user.tenant_id),
@@ -854,6 +917,88 @@ pub async fn replace_item_price_overrides(
     Ok(Json(serde_json::json!({ "ok": true, "catalog_version": ver })))
 }
 
+pub async fn promote_item_to_master(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: TenantUser,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !user.role.can_manage_outlet_devices() {
+        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can promote items to Master Menu."));
+    }
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    let cat_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT category_id FROM menu_items WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(item_id)
+    .bind(user.tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(cat_id) = cat_id else {
+        return Err(AppError::not_found("ITEM_NOT_FOUND", "Menu item not found"));
+    };
+    sqlx::query("UPDATE menu_categories SET scope_outlet_id = NULL, version = version + 1 WHERE id = $1")
+        .bind(cat_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE menu_items SET scope_outlet_id = NULL, version = version + 1 WHERE id = $1")
+        .bind(item_id)
+        .execute(&mut *tx)
+        .await?;
+    let notified = bump_tenant_catalog_cursors(&mut tx, user.tenant_id, None).await?;
+    record_audit(
+        &mut tx,
+        Some(user.tenant_id),
+        None,
+        Some(user.user_id),
+        Some(user.role.as_str()),
+        "MENU_ITEM_PROMOTE_MASTER",
+        "menu_item",
+        Some(item_id),
+        serde_json::json!({}),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await?;
+    tx.commit().await?;
+    for oid in notified {
+        state.notify_outlet(oid, "CATALOG_UPDATED");
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn set_outlet_menu_visibility(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(outlet_id): Path<Uuid>,
+    Json(req): Json<OutletMenuVisibilityRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !user.role.can_manage_outlet_devices() {
+        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
+    }
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    for item_id in &req.item_ids {
+        sqlx::query(
+            r#"
+            INSERT INTO outlet_item_overrides (outlet_id, item_id, tenant_id, is_active, version)
+            VALUES ($1, $2, $3, $4, 1)
+            ON CONFLICT (outlet_id, item_id) DO UPDATE SET
+              is_active = $4,
+              version   = outlet_item_overrides.version + 1
+            "#,
+        )
+        .bind(outlet_id)
+        .bind(*item_id)
+        .bind(user.tenant_id)
+        .bind(req.is_active)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let ver = bump_single_outlet_catalog_cursor(&mut tx, user.tenant_id, outlet_id).await?;
+    tx.commit().await?;
+    state.notify_outlet(outlet_id, "CATALOG_UPDATED");
+    Ok(Json(serde_json::json!({ "ok": true, "updated": req.item_ids.len(), "catalog_version": ver })))
+}
+
 pub async fn bulk_push_catalog(
     State(state): State<AppState>,
     user: TenantUser,
@@ -863,12 +1008,70 @@ pub async fn bulk_push_catalog(
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
     }
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let notified = bump_tenant_catalog_cursors(&mut tx, user.tenant_id, req.outlet_ids.as_deref()).await?;
+    let target_outlets: Vec<Uuid> = match req.outlet_ids.as_deref() {
+        Some(list) if !list.is_empty() => {
+            sqlx::query_scalar("SELECT id FROM outlets WHERE tenant_id = $1 AND id = ANY($2)")
+                .bind(user.tenant_id)
+                .bind(list)
+                .fetch_all(&mut *tx)
+                .await?
+        }
+        _ => {
+            sqlx::query_scalar("SELECT id FROM outlets WHERE tenant_id = $1")
+                .bind(user.tenant_id)
+                .fetch_all(&mut *tx)
+                .await?
+        }
+    };
+
+    let item_ids: Vec<Uuid> = match req.item_ids.as_deref() {
+        Some(list) if !list.is_empty() => {
+            sqlx::query_scalar(
+                "SELECT id FROM menu_items WHERE tenant_id = $1 AND scope_outlet_id IS NULL AND id = ANY($2)",
+            )
+            .bind(user.tenant_id)
+            .bind(list)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+        _ => {
+            sqlx::query_scalar(
+                "SELECT id FROM menu_items WHERE tenant_id = $1 AND scope_outlet_id IS NULL AND is_active = TRUE",
+            )
+            .bind(user.tenant_id)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+    };
+
+    for oid in &target_outlets {
+        for item_id in &item_ids {
+            sqlx::query(
+                r#"
+                INSERT INTO outlet_item_overrides (outlet_id, item_id, tenant_id, is_active, is_available, version)
+                VALUES ($1, $2, $3, TRUE, TRUE, 1)
+                ON CONFLICT (outlet_id, item_id) DO UPDATE SET
+                  is_active = TRUE,
+                  version   = outlet_item_overrides.version + 1
+                "#,
+            )
+            .bind(*oid)
+            .bind(*item_id)
+            .bind(user.tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    let notified = bump_tenant_catalog_cursors(&mut tx, user.tenant_id, Some(&target_outlets)).await?;
     tx.commit().await?;
     for oid in &notified {
         state.notify_outlet(*oid, "CATALOG_UPDATED");
     }
-    Ok(Json(serde_json::json!({ "pushed_outlets": notified.len() })))
+    Ok(Json(serde_json::json!({
+        "pushed_outlets": notified.len(),
+        "pushed_items": item_ids.len(),
+    })))
 }
 
 /// Device-authenticated live 86 (Out-of-Stock) toggle pushed from a Master Station.

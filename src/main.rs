@@ -109,7 +109,7 @@ fn build_router(state: AppState) -> Router {
         .route("/auth/sessions", get(routes::auth::list_sessions))
         .route("/auth/sessions/{id}", delete(routes::auth::revoke_session))
         .route("/auth/change-password", post(routes::auth::change_password))
-        .route("/auth/complete-setup", post(routes::auth::complete_setup))
+        .route("/auth/complete-account-setup", post(routes::auth::complete_account_setup))
         .route("/auth/me", get(routes::auth::me))
         // Public plans & server time (used by clock-skewed billing PCs to diagnose PoP drift)
         .route("/plans", get(routes::plans::list_plans))
@@ -164,6 +164,31 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/catalog/items/{id}",
             patch(routes::catalog::update_item).delete(routes::catalog::delete_item),
+        )
+        .route("/ho/overview", get(routes::outlets::ho_overview))
+        .route("/outlets/{id}/complete-setup", post(routes::outlets::complete_outlet_setup))
+        .route(
+            "/outlets/{id}/clone-from/{source_id}",
+            post(routes::outlets::clone_outlet),
+        )
+        .route(
+            "/catalog/items/{id}/promote",
+            post(routes::catalog::promote_item_to_master),
+        )
+        .route(
+            "/outlets/{id}/menu/visibility",
+            axum::routing::put(routes::catalog::set_outlet_menu_visibility),
+        )
+        .route("/outlets/{id}/staff", get(routes::outlet_config::list_outlet_staff))
+        .route(
+            "/outlets/{id}/channels",
+            get(routes::outlet_config::get_outlet_channels)
+                .put(routes::outlet_config::update_outlet_channels),
+        )
+        .route(
+            "/outlets/{id}/payment-methods",
+            get(routes::outlet_config::get_outlet_payment_methods)
+                .put(routes::outlet_config::update_outlet_payment_methods),
         )
         .route("/catalog/bulk-push", post(routes::catalog::bulk_push_catalog))
         .route("/outlets/{id}/menu", get(routes::catalog::get_outlet_menu))

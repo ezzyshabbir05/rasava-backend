@@ -16,13 +16,10 @@ use crate::auth::{
     build_refresh_cookie, extract_client_ip, extract_refresh_candidates, extract_user_agent,
     hash_password, hash_token, parse_user_role, sign_access_token, verify_password, AuthUser,
 };
-use crate::db::{begin_tenant_tx, record_audit};
-use crate::domain::india::{
-    normalize_phone, state_name_from_code, validate_fssai, validate_gstin, validate_pincode,
-};
+use crate::db::record_audit;
+use crate::domain::india::normalize_phone;
 use crate::domain::{new_id, UserRole};
 use crate::error::{AppError, AppResult};
-use crate::services::outlet_defaults::ensure_outlet_defaults;
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -38,28 +35,10 @@ pub struct ChangePasswordRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct CompleteSetupRequest {
+pub struct CompleteAccountSetupRequest {
     pub new_password: Option<String>,
     pub full_name: Option<String>,
     pub phone: Option<String>,
-    pub outlet_id: Uuid,
-    pub trade_name: String,
-    pub legal_name: Option<String>,
-    pub gstin: Option<String>,
-    pub fssai_number: Option<String>,
-    pub address_line1: String,
-    pub city: String,
-    pub state_name: String,
-    pub pincode: String,
-    pub day_cutoff_hour: Option<i16>,
-    // Billing rules
-    pub gst_registration_type: Option<String>,
-    pub tax_pricing_mode: Option<String>,
-    pub round_off_mode: Option<String>,
-    pub invoice_number_template: Option<String>,
-    pub kot_prefix: Option<String>,
-    pub require_manager_approval_for_cancel: Option<bool>,
-    pub require_manager_approval_for_reprint: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -431,17 +410,17 @@ pub async fn me(
     }))
 }
 
-/// First-login onboarding completion endpoint.
-/// Intentionally does NOT allow modifying the account's login email address.
-pub async fn complete_setup(
+/// Account-only first-login security gate (sets permanent password & owner contact details).
+/// Outlet profile, format, billing, and channels are configured separately per outlet.
+pub async fn complete_account_setup(
     State(state): State<AppState>,
     headers: HeaderMap,
     user: AuthUser,
-    Json(req): Json<CompleteSetupRequest>,
+    Json(req): Json<CompleteAccountSetupRequest>,
 ) -> AppResult<Json<UserProfile>> {
     let tenant_id = user
         .tenant_id
-        .ok_or_else(|| AppError::forbidden("FORBIDDEN", "Only restaurant accounts complete outlet setup."))?;
+        .ok_or_else(|| AppError::forbidden("FORBIDDEN", "Only restaurant accounts complete account setup."))?;
     let meta = session_meta(&headers);
 
     let (must_change_pw, existing_name, existing_phone): (bool, String, Option<String>) =
@@ -460,7 +439,7 @@ pub async fn complete_setup(
         None if must_change_pw => {
             return Err(AppError::bad_request(
                 "PASSWORD_CHANGE_REQUIRED",
-                "Please set a new permanent password before completing setup.",
+                "Please set a new permanent password before continuing.",
             ));
         }
         None => None,
@@ -470,21 +449,6 @@ pub async fn complete_setup(
         Some(raw) => Some(normalize_phone(raw).map_err(|e| AppError::bad_request("INVALID_PHONE", e.to_string()))?),
         None => existing_phone,
     };
-    let pincode = validate_pincode(&req.pincode)
-        .map_err(|e| AppError::bad_request("INVALID_PINCODE", e.to_string()))?;
-    let (gstin, gst_state_code, resolved_state) = match req.gstin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            let (norm, sc) = validate_gstin(raw).map_err(|e| AppError::bad_request("INVALID_GSTIN", e.to_string()))?;
-            let sn = state_name_from_code(&sc).map(str::to_string).unwrap_or_else(|| req.state_name.trim().to_string());
-            (Some(norm), Some(sc), sn)
-        }
-        None => (None, None, req.state_name.trim().to_string()),
-    };
-    let fssai = match req.fssai_number.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(validate_fssai(raw).map_err(|e| AppError::bad_request("INVALID_FSSAI", e.to_string()))?),
-        None => None,
-    };
-
     let full_name = req
         .full_name
         .as_deref()
@@ -493,34 +457,7 @@ pub async fn complete_setup(
         .unwrap_or(&existing_name)
         .to_string();
 
-    if req.trade_name.trim().is_empty() {
-        return Err(AppError::bad_request("INVALID_TRADE_NAME", "Restaurant trade name is required."));
-    }
-    let gst_reg_type = match req.gst_registration_type.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
-        Some(v) if matches!(v.as_str(), "REGULAR" | "COMPOSITION" | "UNREGISTERED") => Some(v),
-        Some(_) => return Err(AppError::bad_request("INVALID_GST_MODE", "Invalid GST registration type.")),
-        None => None,
-    };
-    let tax_mode = match req.tax_pricing_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
-        Some(v) if matches!(v.as_str(), "INCLUSIVE" | "EXCLUSIVE") => Some(v),
-        Some(_) => return Err(AppError::bad_request("INVALID_TAX_MODE", "Invalid tax pricing mode.")),
-        None => None,
-    };
-    let round_off = match req.round_off_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
-        Some(v) if matches!(v.as_str(), "NEAREST_WHOLE" | "NEAREST_HALF" | "NONE") => Some(v),
-        Some(_) => return Err(AppError::bad_request("INVALID_ROUND_OFF", "Invalid round-off mode.")),
-        None => None,
-    };
-    let invoice_tpl = match req.invoice_number_template.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(v) if (4..=24).contains(&v.chars().count()) => Some(v.to_string()),
-        Some(_) => return Err(AppError::bad_request("INVALID_TEMPLATE", "Invoice number template must be 4–24 characters.")),
-        None => None,
-    };
-    let kot_prefix = req.kot_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty());
-
-    let mut tx = begin_tenant_tx(&state.db, tenant_id).await?;
-    ensure_outlet_defaults(&mut tx, tenant_id, req.outlet_id).await?;
-
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         r#"
         UPDATE users SET
@@ -543,79 +480,15 @@ pub async fn complete_setup(
         let _ = revoke_other_sessions(&mut tx, user.user_id, user.session_id).await?;
     }
 
-    sqlx::query(
-        r#"
-        UPDATE outlets SET
-          trade_name      = $2,
-          legal_name      = COALESCE($3, legal_name),
-          gstin           = COALESCE($4, gstin),
-          gst_state_code  = COALESCE($5, gst_state_code),
-          fssai_number    = COALESCE($6, fssai_number),
-          address_line1   = $7,
-          city            = $8,
-          state_name      = $9,
-          pincode         = $10,
-          phone           = COALESCE($11, phone),
-          day_cutoff_hour = COALESCE($12, day_cutoff_hour)
-        WHERE id = $1
-        "#,
-    )
-    .bind(req.outlet_id)
-    .bind(req.trade_name.trim())
-    .bind(req.legal_name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(gstin.as_deref())
-    .bind(gst_state_code.as_deref())
-    .bind(fssai.as_deref())
-    .bind(req.address_line1.trim())
-    .bind(req.city.trim())
-    .bind(&resolved_state)
-    .bind(&pincode)
-    .bind(phone.as_deref())
-    .bind(req.day_cutoff_hour.map(|h| h.clamp(0, 12)))
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        r#"
-        UPDATE outlet_settings SET
-          gst_registration_type           = COALESCE($2, gst_registration_type),
-          tax_pricing_mode                = COALESCE($3, tax_pricing_mode),
-          round_off_mode                  = COALESCE($4, round_off_mode),
-          invoice_number_template         = COALESCE($5, invoice_number_template),
-          kot_prefix                      = COALESCE($6, kot_prefix),
-          require_manager_approval_for_cancel  = COALESCE($7, require_manager_approval_for_cancel),
-          require_manager_approval_for_reprint = COALESCE($8, require_manager_approval_for_reprint),
-          version                              = version + 1
-        WHERE outlet_id = $1
-        "#,
-    )
-    .bind(req.outlet_id)
-    .bind(gst_reg_type.as_deref())
-    .bind(tax_mode.as_deref())
-    .bind(round_off.as_deref())
-    .bind(invoice_tpl.as_deref())
-    .bind(kot_prefix)
-    .bind(req.require_manager_approval_for_cancel)
-    .bind(req.require_manager_approval_for_reprint)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        "UPDATE outlet_sync_cursors SET settings_version = settings_version + 1, updated_at = now() WHERE outlet_id = $1",
-    )
-    .bind(req.outlet_id)
-    .execute(&mut *tx)
-    .await?;
-
     record_audit(
         &mut tx,
         Some(tenant_id),
-        Some(req.outlet_id),
+        None,
         Some(user.user_id),
         Some(user.role.as_str()),
-        "OWNER_SETUP_COMPLETE",
-        "outlet",
-        Some(req.outlet_id),
+        "ACCOUNT_SETUP_COMPLETE",
+        "user",
+        Some(user.user_id),
         serde_json::json!({ "password_changed": new_pw_hash.is_some() }),
         meta.ip_address.as_deref(),
     )
@@ -634,9 +507,6 @@ pub async fn complete_setup(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-
-    state.notify_outlet(req.outlet_id, "OUTLET_UPDATED");
-    state.notify_outlet(req.outlet_id, "SETTINGS_UPDATED");
 
     Ok(Json(UserProfile {
         id: user.user_id,

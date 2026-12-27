@@ -11,6 +11,11 @@ use crate::services::licensing::fetch_outlet_license;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OutletReadiness {
+    pub setup_completed: bool,
+    pub outlet_type: String,
+    pub menu_mode: String,
+    pub tables_recommended: bool,
+    pub enabled_channels_count: i64,
     pub license_active: bool,
     pub active_staff_count: i64,
     pub active_menu_items_count: i64,
@@ -103,6 +108,16 @@ pub async fn fetch_outlet_readiness(
     tenant_id: Uuid,
     outlet_id: Uuid,
 ) -> AppResult<OutletReadiness> {
+    let (outlet_type, menu_mode, setup_completed_at): (String, String, Option<DateTime<Utc>>) =
+        sqlx::query_as(
+            "SELECT outlet_type::text, menu_mode::text, setup_completed_at FROM outlets WHERE id = $1",
+        )
+        .bind(outlet_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let setup_completed = setup_completed_at.is_some();
+    let tables_recommended = crate::services::outlet_clone::outlet_type_recommends_tables(&outlet_type);
+
     let lic = fetch_outlet_license(tx, outlet_id).await?.into_summary(Utc::now());
     let license_active = lic.allows_pos_access;
 
@@ -126,11 +141,21 @@ pub async fn fetch_outlet_readiness(
           ON oio.item_id = mi.id AND oio.outlet_id = $2
         WHERE mi.tenant_id = $1
           AND mi.is_active = TRUE
-          AND COALESCE(oio.is_active, TRUE) = TRUE
+          AND (
+            mi.scope_outlet_id = $2
+            OR (
+              mi.scope_outlet_id IS NULL
+              AND (
+                ($3 = 'INHERIT_MASTER' AND COALESCE(oio.is_active, TRUE) = TRUE)
+                OR ($3 = 'CUSTOM' AND COALESCE(oio.is_active, FALSE) = TRUE)
+              )
+            )
+          )
         "#,
     )
     .bind(tenant_id)
     .bind(outlet_id)
+    .bind(&menu_mode)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -141,7 +166,17 @@ pub async fn fetch_outlet_readiness(
     .fetch_one(&mut **tx)
     .await?;
 
+    let enabled_channels_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM outlet_order_channels WHERE outlet_id = $1 AND is_enabled = TRUE",
+    )
+    .bind(outlet_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
     let mut missing_requirements = Vec::new();
+    if !setup_completed {
+        missing_requirements.push("Complete outlet setup".into());
+    }
     if !license_active {
         missing_requirements.push("Active outlet license".into());
     }
@@ -150,6 +185,11 @@ pub async fn fetch_outlet_readiness(
     }
 
     Ok(OutletReadiness {
+        setup_completed,
+        outlet_type,
+        menu_mode,
+        tables_recommended,
+        enabled_channels_count,
         license_active,
         active_staff_count,
         active_menu_items_count,
