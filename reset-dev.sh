@@ -771,6 +771,7 @@ def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, station
             tax_buckets = {}
             line_items_json = []
             kot_items_json = []
+            item_sql_lines = []
 
             for line_idx, item in enumerate(chosen):
                 qty = rng.choices([1, 2, 3], weights=[72, 22, 6], k=1)[0]
@@ -794,14 +795,14 @@ def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, station
                 k_status = "VOID" if is_void else "SERVED"
                 inv_qty_th = 0 if (is_void or is_cancelled) else qty_th
 
-                sql_lines.append(
+                item_sql_lines.append(
                     f"INSERT INTO order_items (id, tenant_id, outlet_id, order_id, menu_item_id, menu_item_variation_id, variation_name, item_name, category_name, dietary_type, kitchen_station, unit_price_minor, quantity_thousandths, invoiced_quantity_thousandths, tax_rate_bps, is_tax_inclusive, is_discountable, is_complimentary, kitchen_status, void_reason, approved_by_name, created_at) "
                     f"VALUES ({sql_str(oi_id)}, {sql_str(tenant_id)}, {sql_str(outlet_id)}, {sql_str(oid)}, {sql_str(item['menu_item_id'])}, {sql_str(item['menu_item_variation_id'])}, {sql_str(item['variation_name'])}, {sql_str(item['item_name'])}, {sql_str(item['category_name'])}, {sql_str(item['dietary_type'])}, {sql_str(item['kitchen_station'])}, {unit_p}, {qty_th}, {inv_qty_th}, {rate_bps}, {'TRUE' if is_incl else 'FALSE'}, TRUE, {'TRUE' if is_comp else 'FALSE'}, {sql_str(k_status)}, {sql_str('Guest changed mind' if is_void else None)}, {sql_str('Priya Nair' if (is_void or is_comp) else None)}, {sql_ts(odt)});"
                 )
 
                 if is_void:
                     stats["audit_logs"] += 1
-                    sql_lines.append(
+                    item_sql_lines.append(
                         f"INSERT INTO pos_audit_logs (id, tenant_id, outlet_id, action, entity_type, entity_id, actor_name, approved_by_name, reason, metadata, created_at) "
                         f"VALUES ({sql_str(str(uuid.uuid4()))}, {sql_str(tenant_id)}, {sql_str(outlet_id)}, 'VOID_ITEM', 'order_item', {sql_str(oi_id)}, {sql_str(staff)}, 'Priya Nair', 'Guest changed mind', {sql_json({'item_name': item['item_name'], 'amount_minor': line_gross})}, {sql_ts(odt + datetime.timedelta(minutes=4))});"
                     )
@@ -809,7 +810,7 @@ def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, station
 
                 if is_comp:
                     stats["audit_logs"] += 1
-                    sql_lines.append(
+                    item_sql_lines.append(
                         f"INSERT INTO pos_audit_logs (id, tenant_id, outlet_id, action, entity_type, entity_id, actor_name, approved_by_name, reason, metadata, created_at) "
                         f"VALUES ({sql_str(str(uuid.uuid4()))}, {sql_str(tenant_id)}, {sql_str(outlet_id)}, 'COMP_ITEM', 'order_item', {sql_str(oi_id)}, {sql_str(staff)}, 'Priya Nair', 'Guest recovery', {sql_json({'item_name': item['item_name'], 'amount_minor': line_gross})}, {sql_ts(odt + datetime.timedelta(minutes=8))});"
                     )
@@ -876,6 +877,7 @@ def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, station
                 f"VALUES ({sql_str(oid)}, {sql_str(tenant_id)}, {sql_str(outlet_id)}, {sql_str(order_no)}, {sql_str(channel)}, {sql_str(tbl['id'] if tbl else None)}, {sql_str(tbl['table_code'] if tbl else None)}, {sql_str(cust[0] if cust else None)}, {sql_str(cust[1] if cust else '')}, {sql_str(cust[2] if cust else '')}, {sql_str(order_status)}, {disc_minor}, {sql_str(staff)}, {sql_ts(odt)}, {sql_ts(closed_dt)});"
             )
             stats["orders"] += 1
+            sql_lines.extend(item_sql_lines)
 
             sql_lines.append(
                 f"INSERT INTO kitchen_order_tickets (id, tenant_id, outlet_id, order_id, kot_number, kot_type, kitchen_status, items, created_by_name, created_at) "
