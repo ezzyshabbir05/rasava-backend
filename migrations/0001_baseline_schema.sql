@@ -472,10 +472,11 @@ CREATE TABLE outlet_settings (
   require_approval_for_cancel  BOOLEAN NOT NULL DEFAULT TRUE,
   require_approval_for_reprint BOOLEAN NOT NULL DEFAULT FALSE,
   max_self_discount_bps        INTEGER NOT NULL DEFAULT 1000 CHECK (max_self_discount_bps BETWEEN 0 AND 10000),
-  upi_vpa                      TEXT,
+  upi_vpa                      TEXT
+                               CHECK (upi_vpa IS NULL OR upi_vpa ~ '^[a-zA-Z0-9.\-_]{2,}@[a-zA-Z]{2,}$'),
   upi_payee_name               TEXT,
   receipt_header               TEXT NOT NULL DEFAULT '',
-  receipt_footer               TEXT NOT NULL DEFAULT '',
+  receipt_footer               TEXT NOT NULL DEFAULT 'Thank you! Visit again.',
   print_upi_qr                 BOOLEAN NOT NULL DEFAULT TRUE,
   auto_print_kot               BOOLEAN NOT NULL DEFAULT TRUE,
   auto_print_bill              BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1178,7 +1179,7 @@ CREATE TABLE invoices (
   supply_type         TEXT NOT NULL DEFAULT 'B2C' CHECK (supply_type IN ('B2C', 'B2B')),
   buyer_tax_id        TEXT,
   customer_id         UUID,
-  original_invoice_id UUID REFERENCES invoices(id) ON DELETE SET NULL,
+  original_invoice_id UUID,
   refund_reason       TEXT,
   reprint_count       INTEGER NOT NULL DEFAULT 0 CHECK (reprint_count >= 0),
   original_printed_at TIMESTAMPTZ,
@@ -1187,8 +1188,12 @@ CREATE TABLE invoices (
   updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (outlet_id, invoice_number),
   UNIQUE (id, tenant_id, outlet_id),
-  FOREIGN KEY (order_id, tenant_id, outlet_id) REFERENCES orders(id, tenant_id, outlet_id) ON DELETE CASCADE
+  FOREIGN KEY (order_id, tenant_id, outlet_id) REFERENCES orders(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (original_invoice_id, tenant_id, outlet_id) REFERENCES invoices(id, tenant_id, outlet_id) ON DELETE RESTRICT
 );
+CREATE INDEX idx_invoices_original_invoice
+  ON invoices(original_invoice_id)
+  WHERE original_invoice_id IS NOT NULL;
 CREATE INDEX idx_invoices_outlet_created ON invoices(outlet_id, created_at DESC);
 CREATE INDEX idx_invoices_outlet_active_created
   ON invoices(outlet_id, created_at DESC)
@@ -1322,6 +1327,8 @@ CREATE TABLE raw_materials (
   UNIQUE (id, tenant_id, outlet_id),
   FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
 );
+CREATE UNIQUE INDEX idx_raw_materials_outlet_name
+  ON raw_materials(outlet_id, lower(name)) WHERE is_active = TRUE;
 CREATE INDEX idx_raw_materials_outlet_active ON raw_materials(outlet_id, is_active, category, name);
 CREATE TRIGGER trg_raw_materials_updated_at
   BEFORE UPDATE ON raw_materials FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1341,13 +1348,20 @@ CREATE TABLE recipes (
   updated_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (id, tenant_id, outlet_id),
   FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (menu_item_id, tenant_id, outlet_id) REFERENCES menu_items(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (menu_item_variation_id, tenant_id, outlet_id) REFERENCES menu_item_variations(id, tenant_id, outlet_id) ON DELETE CASCADE,
   CHECK (
     (menu_item_id IS NOT NULL)::int
     + (menu_item_variation_id IS NOT NULL)::int
     + (addon_item_id IS NOT NULL)::int = 1
   )
 );
-CREATE INDEX idx_recipes_outlet ON recipes(outlet_id) WHERE is_active = TRUE;
+CREATE UNIQUE INDEX idx_recipes_item_unique
+  ON recipes(outlet_id, menu_item_id) WHERE menu_item_id IS NOT NULL AND is_active = TRUE;
+CREATE UNIQUE INDEX idx_recipes_variation_unique
+  ON recipes(outlet_id, menu_item_variation_id) WHERE menu_item_variation_id IS NOT NULL AND is_active = TRUE;
+CREATE UNIQUE INDEX idx_recipes_addon_unique
+  ON recipes(outlet_id, addon_item_id) WHERE addon_item_id IS NOT NULL AND is_active = TRUE;
 CREATE TRIGGER trg_recipes_updated_at
   BEFORE UPDATE ON recipes FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
@@ -1381,6 +1395,7 @@ CREATE TABLE stock_movements (
   FOREIGN KEY (raw_material_id, tenant_id, outlet_id) REFERENCES raw_materials(id, tenant_id, outlet_id) ON DELETE CASCADE
 );
 CREATE INDEX idx_stock_movements_outlet_created ON stock_movements(outlet_id, created_at DESC);
+CREATE INDEX idx_stock_movements_mat_time ON stock_movements(raw_material_id, created_at DESC);
 CREATE INDEX idx_stock_movements_type_created ON stock_movements(outlet_id, movement_type, created_at DESC);
 
 CREATE TABLE wastage_logs (
@@ -1390,12 +1405,14 @@ CREATE TABLE wastage_logs (
   raw_material_id      UUID,
   menu_item_id         UUID,
   quantity_thousandths BIGINT NOT NULL CHECK (quantity_thousandths > 0),
-  reason               TEXT NOT NULL DEFAULT 'OTHER',
+  reason               TEXT NOT NULL CHECK (reason IN ('SPOILAGE', 'OVER_PREP', 'DROPPED', 'EXPIRED', 'STAFF_MEAL', 'OTHER')),
   cost_minor           BIGINT NOT NULL DEFAULT 0 CHECK (cost_minor >= 0),
   notes                TEXT NOT NULL DEFAULT '',
   actor_name           TEXT NOT NULL DEFAULT '',
   created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (raw_material_id, tenant_id, outlet_id) REFERENCES raw_materials(id, tenant_id, outlet_id) ON DELETE RESTRICT,
+  CHECK (raw_material_id IS NOT NULL OR menu_item_id IS NOT NULL)
 );
 CREATE INDEX idx_wastage_logs_outlet_created ON wastage_logs(outlet_id, created_at DESC);
 
@@ -1423,7 +1440,7 @@ CREATE TABLE stock_count_items (
   stock_count_id           UUID NOT NULL,
   raw_material_id          UUID NOT NULL,
   system_qty_thousandths   BIGINT NOT NULL,
-  counted_qty_thousandths  BIGINT NOT NULL,
+  counted_qty_thousandths  BIGINT NOT NULL CHECK (counted_qty_thousandths >= 0),
   variance_qty_thousandths BIGINT NOT NULL,
   variance_cost_minor      BIGINT NOT NULL DEFAULT 0,
   FOREIGN KEY (stock_count_id, tenant_id, outlet_id) REFERENCES stock_counts(id, tenant_id, outlet_id) ON DELETE CASCADE,
@@ -1476,6 +1493,8 @@ CREATE TABLE suppliers (
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (id, tenant_id)
 );
+CREATE UNIQUE INDEX idx_suppliers_tenant_name
+  ON suppliers(tenant_id, lower(name)) WHERE is_active = TRUE;
 CREATE INDEX idx_suppliers_tenant_active ON suppliers(tenant_id, is_active, name);
 CREATE TRIGGER trg_suppliers_updated_at
   BEFORE UPDATE ON suppliers FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1486,7 +1505,8 @@ CREATE TABLE purchase_orders (
   outlet_id       UUID NOT NULL,
   po_number       TEXT NOT NULL,
   supplier_id     UUID NOT NULL,
-  status          TEXT NOT NULL DEFAULT 'SENT' CHECK (status IN ('DRAFT', 'SENT', 'RECEIVED', 'CANCELLED')),
+  status          TEXT NOT NULL DEFAULT 'DRAFT'
+                  CHECK (status IN ('DRAFT', 'SENT', 'PARTIAL', 'RECEIVED', 'CANCELLED')),
   expected_date   DATE,
   subtotal_minor  BIGINT NOT NULL DEFAULT 0 CHECK (subtotal_minor >= 0),
   tax_minor       BIGINT NOT NULL DEFAULT 0 CHECK (tax_minor >= 0),
@@ -1494,12 +1514,15 @@ CREATE TABLE purchase_orders (
   notes           TEXT NOT NULL DEFAULT '',
   created_by_name TEXT NOT NULL DEFAULT '',
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (outlet_id, po_number),
   UNIQUE (id, tenant_id, outlet_id),
   FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
   FOREIGN KEY (supplier_id, tenant_id) REFERENCES suppliers(id, tenant_id) ON DELETE RESTRICT
 );
 CREATE INDEX idx_purchase_orders_outlet_created ON purchase_orders(outlet_id, created_at DESC);
+CREATE TRIGGER trg_purchase_orders_updated_at
+  BEFORE UPDATE ON purchase_orders FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 CREATE TABLE purchase_order_items (
   id                   UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -1508,6 +1531,7 @@ CREATE TABLE purchase_order_items (
   po_id                UUID NOT NULL,
   raw_material_id      UUID NOT NULL,
   quantity_thousandths BIGINT NOT NULL CHECK (quantity_thousandths > 0),
+  received_thousandths BIGINT NOT NULL DEFAULT 0 CHECK (received_thousandths >= 0),
   unit_cost_minor      BIGINT NOT NULL DEFAULT 0 CHECK (unit_cost_minor >= 0),
   tax_rate_bps         INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps BETWEEN 0 AND 5000),
   line_total_minor     BIGINT NOT NULL DEFAULT 0 CHECK (line_total_minor >= 0),
@@ -1529,6 +1553,7 @@ CREATE TABLE goods_receipt_notes (
   notes          TEXT NOT NULL DEFAULT '',
   received_by    TEXT NOT NULL DEFAULT '',
   received_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (outlet_id, grn_number),
   UNIQUE (id, tenant_id, outlet_id),
   FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
@@ -1550,6 +1575,19 @@ CREATE TABLE grn_items (
   FOREIGN KEY (grn_id, tenant_id, outlet_id) REFERENCES goods_receipt_notes(id, tenant_id, outlet_id) ON DELETE CASCADE,
   FOREIGN KEY (raw_material_id, tenant_id, outlet_id) REFERENCES raw_materials(id, tenant_id, outlet_id) ON DELETE RESTRICT
 );
+
+-- Track 3: Head Office Consolidated Analytics & Compliance Indexes
+CREATE INDEX idx_invoices_tenant_active_created
+  ON invoices(tenant_id, created_at DESC)
+  INCLUDE (outlet_id, grand_total_minor, tax_minor, discount_minor, charges_minor, supply_type)
+  WHERE status <> 'CANCELLED';
+
+CREATE INDEX idx_pos_audit_logs_tenant_action_time
+  ON pos_audit_logs(tenant_id, action, created_at DESC);
+
+CREATE INDEX idx_order_items_outlet_leakage
+  ON order_items(outlet_id, created_at DESC)
+  WHERE kitchen_status = 'VOID' OR is_complimentary = TRUE;
 
 -- =====================================================================
 -- Row-Level Security (RLS) — explicit USING and WITH CHECK
