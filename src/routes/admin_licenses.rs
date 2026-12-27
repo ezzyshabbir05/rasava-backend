@@ -31,7 +31,7 @@ pub struct ActivateOrRenewRequest {
     pub payment_mode: Option<String>,
     pub payment_reference: Option<String>,
     pub discount_minor: Option<i64>,
-    pub is_comp: Option<bool>,
+    pub is_complimentary: Option<bool>,
     pub starts_at: Option<DateTime<Utc>>,
     pub notes: Option<String>,
 }
@@ -43,7 +43,7 @@ pub struct BulkLicenseRequest {
     pub payment_mode: Option<String>,
     pub payment_reference: Option<String>,
     pub discount_per_outlet_minor: Option<i64>,
-    pub is_comp: Option<bool>,
+    pub is_complimentary: Option<bool>,
     pub notes: Option<String>,
 }
 
@@ -65,8 +65,8 @@ pub struct SuspendRequest {
 
 const ALLOWED_PAYMENT_MODES: &[&str] = &["UPI", "NEFT", "IMPS", "CARD", "CASH", "RAZORPAY", "ADMIN_COMP"];
 
-fn normalize_payment_mode(raw: Option<&str>, is_comp: bool) -> AppResult<Option<String>> {
-    if is_comp {
+fn normalize_payment_mode(raw: Option<&str>, is_complimentary: bool) -> AppResult<Option<String>> {
+    if is_complimentary {
         return Ok(Some("ADMIN_COMP".to_string()));
     }
     let Some(mode) = raw.map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) else {
@@ -101,8 +101,8 @@ pub(crate) async fn apply_plan_tx(
     req: &ActivateOrRenewRequest,
     now: DateTime<Utc>,
 ) -> AppResult<serde_json::Value> {
-    let is_comp = req.is_comp.unwrap_or(false);
-    if is_comp && !admin.0.role.is_super_admin() {
+    let is_complimentary = req.is_complimentary.unwrap_or(false);
+    if is_complimentary && !admin.0.role.is_super_admin() {
         return Err(AppError::forbidden(
             "SUPER_ADMIN_REQUIRED",
             "Only Super Admin can issue complimentary licenses.",
@@ -149,13 +149,13 @@ pub(crate) async fn apply_plan_tx(
         plan.7 as i64,
     );
     let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3, plan.4);
-    let discount_minor = if is_comp {
+    let discount_minor = if is_complimentary {
         base_minor
     } else {
         req.discount_minor.unwrap_or(0).clamp(0, base_minor)
     };
     let total_minor = (base_minor - discount_minor + gst_minor).max(0);
-    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_comp)?;
+    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_complimentary)?;
     let payment_ref = req
         .payment_reference
         .as_deref()
@@ -183,7 +183,7 @@ pub(crate) async fn apply_plan_tx(
         let bid = new_id();
         sqlx::query(
             r#"
-            INSERT INTO payment_batches (id, tenant_id, payment_mode, payment_reference, total_amount_minor, outlet_count, notes, performed_by)
+            INSERT INTO payment_batches (id, tenant_id, payment_mode, payment_reference, total_amount_minor, outlet_count, notes, performed_by_user_id)
             VALUES ($1, $2, $3, $4, $5, 1, $6, $7)
             "#,
         )
@@ -208,7 +208,7 @@ pub(crate) async fn apply_plan_tx(
         r#"
         UPDATE outlet_licenses
         SET plan_id = $2, status = 'ACTIVE', starts_at = $3, valid_until = $4, grace_until = $5,
-            license_version = $6, suspended_reason = NULL, updated_by = $7
+            license_version = $6, suspended_reason = NULL, updated_by_user_id = $7
         WHERE id = $1
         "#,
     )
@@ -227,8 +227,8 @@ pub(crate) async fn apply_plan_tx(
         r#"
         INSERT INTO license_transactions
           (id, tenant_id, outlet_id, outlet_license_id, payment_batch_id, plan_id, action, paid_months, bonus_months,
-           base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_comp,
-           payment_mode, payment_reference, receipt_number, prev_valid_until, new_valid_until, notes, performed_by)
+           base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_complimentary,
+           payment_mode, payment_reference, receipt_number, prev_valid_until, new_valid_until, notes, performed_by_user_id)
         VALUES
           ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
         "#,
@@ -246,7 +246,7 @@ pub(crate) async fn apply_plan_tx(
     .bind(discount_minor)
     .bind(gst_minor)
     .bind(total_minor)
-    .bind(is_comp)
+    .bind(is_complimentary)
     .bind(payment_mode.as_deref())
     .bind(payment_ref.as_deref())
     .bind(&receipt_no)
@@ -273,7 +273,7 @@ pub(crate) async fn apply_plan_tx(
             "receipt_number": receipt_no,
             "payment_batch_id": batch_id,
             "discount_minor": discount_minor,
-            "is_comp": is_comp,
+            "is_complimentary": is_complimentary,
             "total_amount_minor": total_minor,
             "total_months": window.total_months,
             "new_valid_until": window.valid_until,
@@ -383,7 +383,7 @@ pub async fn extend_license_days(
     let next_ver = current.4 + 1;
 
     sqlx::query(
-        "UPDATE outlet_licenses SET status = 'ACTIVE', starts_at = COALESCE(starts_at, $2), valid_until = $3, grace_until = $4, license_version = $5, suspended_reason = NULL, updated_by = $6 WHERE id = $1",
+        "UPDATE outlet_licenses SET status = 'ACTIVE', starts_at = COALESCE(starts_at, $2), valid_until = $3, grace_until = $4, license_version = $5, suspended_reason = NULL, updated_by_user_id = $6 WHERE id = $1",
     )
     .bind(current.0)
     .bind(now)
@@ -397,7 +397,7 @@ pub async fn extend_license_days(
     sqlx::query(
         r#"
         INSERT INTO license_transactions
-          (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, extra_days, prev_valid_until, new_valid_until, notes, performed_by)
+          (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, extra_days, prev_valid_until, new_valid_until, notes, performed_by_user_id)
         VALUES
           ($1, $2, $3, $4, $5, 'EXTEND_DAYS', $6, $7, $8, $9, $10)
         "#,
@@ -461,7 +461,7 @@ pub async fn suspend_license(
     .await?;
 
     sqlx::query(
-        "UPDATE outlet_licenses SET status = 'SUSPENDED', suspended_reason = $2, license_version = $3, updated_by = $4 WHERE id = $1",
+        "UPDATE outlet_licenses SET status = 'SUSPENDED', suspended_reason = $2, license_version = $3, updated_by_user_id = $4 WHERE id = $1",
     )
     .bind(current.0)
     .bind(req.reason.trim())
@@ -479,7 +479,7 @@ pub async fn suspend_license(
     .await?;
 
     sqlx::query(
-        "INSERT INTO license_transactions (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, prev_valid_until, new_valid_until, notes, performed_by) VALUES ($1, $2, $3, $4, $5, 'SUSPEND', $6, $6, $7, $8)",
+        "INSERT INTO license_transactions (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, prev_valid_until, new_valid_until, notes, performed_by_user_id) VALUES ($1, $2, $3, $4, $5, 'SUSPEND', $6, $6, $7, $8)",
     )
     .bind(new_id())
     .bind(current.1)
@@ -534,7 +534,7 @@ pub async fn reactivate_license(
     };
 
     sqlx::query(
-        "UPDATE outlet_licenses SET status = $2::license_status, suspended_reason = NULL, license_version = $3, updated_by = $4 WHERE id = $1",
+        "UPDATE outlet_licenses SET status = $2::license_status, suspended_reason = NULL, license_version = $3, updated_by_user_id = $4 WHERE id = $1",
     )
     .bind(current.0)
     .bind(next_status)
@@ -544,7 +544,7 @@ pub async fn reactivate_license(
     .await?;
 
     sqlx::query(
-        "INSERT INTO license_transactions (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, prev_valid_until, new_valid_until, performed_by) VALUES ($1, $2, $3, $4, $5, 'REACTIVATE', $6, $6, $7)",
+        "INSERT INTO license_transactions (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, prev_valid_until, new_valid_until, performed_by_user_id) VALUES ($1, $2, $3, $4, $5, 'REACTIVATE', $6, $6, $7)",
     )
     .bind(new_id())
     .bind(current.1)
@@ -597,8 +597,8 @@ pub async fn bulk_license(
     }
     let now = Utc::now();
     let ip = extract_client_ip(&headers);
-    let is_comp = req.is_comp.unwrap_or(false);
-    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_comp)?;
+    let is_complimentary = req.is_complimentary.unwrap_or(false);
+    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_complimentary)?;
     let shared_ref = req
         .payment_reference
         .as_deref()
@@ -632,7 +632,7 @@ pub async fn bulk_license(
     }
 
     let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3, plan.4);
-    let discount_minor = if is_comp {
+    let discount_minor = if is_complimentary {
         base_minor
     } else {
         req.discount_per_outlet_minor.unwrap_or(0).clamp(0, base_minor)
@@ -644,7 +644,7 @@ pub async fn bulk_license(
     let batch_id = new_id();
     sqlx::query(
         r#"
-        INSERT INTO payment_batches (id, tenant_id, payment_mode, payment_reference, total_amount_minor, outlet_count, notes, performed_by)
+        INSERT INTO payment_batches (id, tenant_id, payment_mode, payment_reference, total_amount_minor, outlet_count, notes, performed_by_user_id)
         VALUES ($1, NULL, $2, $3, $4, $5, $6, $7)
         "#,
     )
@@ -683,7 +683,7 @@ pub async fn bulk_license(
         let receipt_no = next_receipt_number(&mut tx, now).await?;
 
         sqlx::query(
-            "UPDATE outlet_licenses SET plan_id = $2, status = 'ACTIVE', starts_at = $3, valid_until = $4, grace_until = $5, license_version = $6, suspended_reason = NULL, updated_by = $7 WHERE id = $1",
+            "UPDATE outlet_licenses SET plan_id = $2, status = 'ACTIVE', starts_at = $3, valid_until = $4, grace_until = $5, license_version = $6, suspended_reason = NULL, updated_by_user_id = $7 WHERE id = $1",
         )
         .bind(current.0)
         .bind(plan.0)
@@ -700,8 +700,8 @@ pub async fn bulk_license(
             r#"
             INSERT INTO license_transactions
               (id, tenant_id, outlet_id, outlet_license_id, payment_batch_id, plan_id, action, paid_months, bonus_months,
-               base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_comp,
-               payment_mode, payment_reference, receipt_number, prev_valid_until, new_valid_until, notes, performed_by)
+               base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_complimentary,
+               payment_mode, payment_reference, receipt_number, prev_valid_until, new_valid_until, notes, performed_by_user_id)
             VALUES
               ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
             "#,
@@ -719,7 +719,7 @@ pub async fn bulk_license(
         .bind(discount_minor)
         .bind(gst_minor)
         .bind(total_minor)
-        .bind(is_comp)
+        .bind(is_complimentary)
         .bind(payment_mode.as_deref())
         .bind(shared_ref.as_deref())
         .bind(&receipt_no)
@@ -832,7 +832,7 @@ pub async fn void_license_transaction(
         ));
     }
 
-    sqlx::query("UPDATE license_transactions SET is_voided = TRUE, voided_at = now(), voided_by = $2, void_reason = $3 WHERE id = $1")
+    sqlx::query("UPDATE license_transactions SET is_voided = TRUE, voided_at = now(), voided_by_user_id = $2, void_reason = $3 WHERE id = $1")
         .bind(tx_id)
         .bind(admin.0.user_id)
         .bind(req.reason.trim())
@@ -878,7 +878,7 @@ pub async fn void_license_transaction(
     let restored_grace = orig.7.map(|v| v + Duration::days(plan_grace_days));
 
     sqlx::query(
-        "UPDATE outlet_licenses SET status = $2::license_status, valid_until = $3, grace_until = $4, license_version = $5, updated_by = $6 WHERE id = $1",
+        "UPDATE outlet_licenses SET status = $2::license_status, valid_until = $3, grace_until = $4, license_version = $5, updated_by_user_id = $6 WHERE id = $1",
     )
     .bind(orig.2)
     .bind(restored_status)
@@ -892,7 +892,7 @@ pub async fn void_license_transaction(
     sqlx::query(
         r#"
         INSERT INTO license_transactions
-          (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, prev_valid_until, new_valid_until, notes, performed_by, voids_tx_id)
+          (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, prev_valid_until, new_valid_until, notes, performed_by_user_id, reverses_transaction_id)
         VALUES
           ($1, $2, $3, $4, $5, 'VOID', $6, $7, $8, $9, $10)
         "#,

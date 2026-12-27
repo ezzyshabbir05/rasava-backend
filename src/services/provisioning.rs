@@ -87,8 +87,8 @@ pub async fn ensure_outlet_owner_staff_tx(
     let existing_for_outlet: Option<(Uuid, String)> = sqlx::query_as(
         r#"
         SELECT sp.id, sp.username::text
-        FROM staff_profiles sp
-        JOIN staff_outlet_assignments soa ON soa.staff_id = sp.id
+        FROM staff_members sp
+        JOIN staff_member_outlets soa ON soa.staff_member_id = sp.id
         WHERE soa.outlet_id = $1 AND sp.is_active = TRUE
         ORDER BY sp.created_at ASC
         LIMIT 1
@@ -110,8 +110,8 @@ pub async fn ensure_outlet_owner_staff_tx(
     let existing_owner_staff: Option<(Uuid, String)> = sqlx::query_as(
         r#"
         SELECT sp.id, sp.username::text
-        FROM staff_profiles sp
-        JOIN roles r ON r.id = sp.role_id
+        FROM staff_members sp
+        JOIN staff_roles r ON r.id = sp.role_id
         WHERE sp.tenant_id = $1 AND sp.is_active = TRUE AND r.is_super_role = TRUE
         ORDER BY sp.created_at ASC
         LIMIT 1
@@ -123,7 +123,7 @@ pub async fn ensure_outlet_owner_staff_tx(
 
     if let Some((staff_id, username)) = existing_owner_staff {
         sqlx::query(
-            "INSERT INTO staff_outlet_assignments (staff_id, outlet_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            "INSERT INTO staff_member_outlets (staff_member_id, outlet_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
         )
         .bind(staff_id)
         .bind(outlet_id)
@@ -147,7 +147,7 @@ pub async fn ensure_outlet_owner_staff_tx(
 
     // 3. Create brand-new Owner super-role POS staff account.
     let owner_role_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM roles WHERE tenant_id = $1 AND (is_super_role = TRUE OR lower(name) = 'owner') ORDER BY is_super_role DESC LIMIT 1",
+        "SELECT id FROM staff_roles WHERE tenant_id = $1 AND (is_super_role = TRUE OR lower(name) = 'owner') ORDER BY is_super_role DESC LIMIT 1",
     )
     .bind(tenant_id)
     .fetch_one(&mut **tx)
@@ -155,7 +155,7 @@ pub async fn ensure_outlet_owner_staff_tx(
 
     let mut username = "owner".to_string();
     let taken: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM staff_profiles WHERE tenant_id = $1 AND lower(username::text) = lower($2)",
+        "SELECT id FROM staff_members WHERE tenant_id = $1 AND lower(username::text) = lower($2)",
     )
     .bind(tenant_id)
     .bind(&username)
@@ -181,7 +181,7 @@ pub async fn ensure_outlet_owner_staff_tx(
 
     sqlx::query(
         r#"
-        INSERT INTO staff_profiles
+        INSERT INTO staff_members
           (id, tenant_id, username, full_name, phone, role_id, password_hash, is_active)
         VALUES
           ($1, $2, $3, $4, $5, $6, $7, TRUE)
@@ -198,7 +198,7 @@ pub async fn ensure_outlet_owner_staff_tx(
     .await?;
 
     sqlx::query(
-        "INSERT INTO staff_outlet_assignments (staff_id, outlet_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        "INSERT INTO staff_member_outlets (staff_member_id, outlet_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
     )
     .bind(staff_id)
     .bind(outlet_id)
@@ -237,8 +237,8 @@ pub async fn ensure_outlets_keep_active_staff_tx(
         let remaining: i64 = sqlx::query_scalar(
             r#"
             SELECT COUNT(DISTINCT sp.id)::bigint
-            FROM staff_profiles sp
-            JOIN staff_outlet_assignments soa ON soa.staff_id = sp.id
+            FROM staff_members sp
+            JOIN staff_member_outlets soa ON soa.staff_member_id = sp.id
             WHERE soa.outlet_id = $1
               AND sp.is_active = TRUE
               AND sp.id <> $2

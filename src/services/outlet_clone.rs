@@ -103,18 +103,18 @@ pub async fn clone_outlet_config_tx(
             UPDATE outlet_settings tgt SET
               gst_registration_type                     = src.gst_registration_type,
               tax_pricing_mode                          = src.tax_pricing_mode,
-              round_off_mode                            = src.round_off_mode,
+              rounding_mode                            = src.rounding_mode,
               discount_base                             = src.discount_base,
               kot_prefix                                = src.kot_prefix,
               kot_daily_reset                           = src.kot_daily_reset,
               session_ttl_hours                         = src.session_ttl_hours,
-              kds_warning_min                           = src.kds_warning_min,
-              kds_overdue_min                           = src.kds_overdue_min,
+              kds_warning_minutes                           = src.kds_warning_minutes,
+              kds_overdue_minutes                           = src.kds_overdue_minutes,
               default_credit_term_days                  = src.default_credit_term_days,
               block_overdue_credit                      = src.block_overdue_credit,
-              require_manager_approval_for_cancel       = src.require_manager_approval_for_cancel,
-              require_manager_approval_for_reprint      = src.require_manager_approval_for_reprint,
-              require_manager_approval_for_discount_bps = src.require_manager_approval_for_discount_bps,
+              require_approval_for_cancel       = src.require_approval_for_cancel,
+              require_approval_for_reprint      = src.require_approval_for_reprint,
+              max_self_discount_bps = src.max_self_discount_bps,
               version                                   = tgt.version + 1
             FROM outlet_settings src
             WHERE src.outlet_id = $1 AND tgt.outlet_id = $2
@@ -130,11 +130,11 @@ pub async fn clone_outlet_config_tx(
     if opts.copy_channels_and_payments {
         let ch = sqlx::query(
             r#"
-            INSERT INTO outlet_order_channels (outlet_id, channel_code, tenant_id, is_enabled, display_order)
-            SELECT $2, channel_code, tenant_id, is_enabled, display_order
+            INSERT INTO outlet_order_channels (outlet_id, order_channel_code, tenant_id, is_enabled, display_order)
+            SELECT $2, order_channel_code, tenant_id, is_enabled, display_order
             FROM outlet_order_channels
             WHERE outlet_id = $1
-            ON CONFLICT (outlet_id, channel_code) DO UPDATE SET
+            ON CONFLICT (outlet_id, order_channel_code) DO UPDATE SET
               is_enabled = EXCLUDED.is_enabled,
               display_order = EXCLUDED.display_order
             "#,
@@ -147,11 +147,11 @@ pub async fn clone_outlet_config_tx(
 
         let pm = sqlx::query(
             r#"
-            INSERT INTO outlet_payment_methods (outlet_id, method_code, tenant_id, is_enabled, display_order)
-            SELECT $2, method_code, tenant_id, is_enabled, display_order
+            INSERT INTO outlet_payment_methods (outlet_id, payment_method_code, tenant_id, is_enabled, display_order)
+            SELECT $2, payment_method_code, tenant_id, is_enabled, display_order
             FROM outlet_payment_methods
             WHERE outlet_id = $1
-            ON CONFLICT (outlet_id, method_code) DO UPDATE SET
+            ON CONFLICT (outlet_id, payment_method_code) DO UPDATE SET
               is_enabled = EXCLUDED.is_enabled,
               display_order = EXCLUDED.display_order
             "#,
@@ -229,7 +229,7 @@ pub async fn clone_outlet_config_tx(
             summary.copied_sections += 1;
 
             let tables: Vec<(String, i16, i16, bool)> = sqlx::query_as(
-                "SELECT table_code, capacity, display_order, is_active FROM dining_tables WHERE section_id = $1 ORDER BY display_order ASC",
+                "SELECT table_code, seat_capacity, display_order, is_active FROM dining_tables WHERE section_id = $1 ORDER BY display_order ASC",
             )
             .bind(src_sec_id)
             .fetch_all(&mut **tx)
@@ -237,7 +237,7 @@ pub async fn clone_outlet_config_tx(
             for (code, cap, t_order, t_active) in tables {
                 sqlx::query(
                     r#"
-                    INSERT INTO dining_tables (id, tenant_id, outlet_id, section_id, table_code, capacity, display_order, is_active)
+                    INSERT INTO dining_tables (id, tenant_id, outlet_id, section_id, table_code, seat_capacity, display_order, is_active)
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                     ON CONFLICT (outlet_id, table_code) DO NOTHING
                     "#,

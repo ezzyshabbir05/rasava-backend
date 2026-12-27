@@ -1,13 +1,16 @@
 pub mod admin;
 pub mod admin_licenses;
+pub mod analytics;
 pub mod auth;
 pub mod catalog;
 pub mod catalog_addons;
 pub mod floorplan;
+pub mod inventory;
 pub mod master_station;
 pub mod outlet_config;
 pub mod outlets;
 pub mod outlets_billing;
 pub mod plans;
 pub mod pos_sync;
+pub mod procurement;
 pub mod reports;

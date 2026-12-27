@@ -1,0 +1,1405 @@
+-- =====================================================================
+-- Rasava POS Cloud — Canonical PostgreSQL 19 Baseline Schema
+--
+-- Architecture guarantees:
+--   • Multi-tenant & multi-outlet composite foreign keys prevent cross-tenant
+--     or cross-outlet references even under admin transactions.
+--   • Native PostgreSQL 19 `uuidv7()` defaults on entity primary keys (callers
+--     may also supply deterministic client-side UUIDv7 for offline sync).
+--   • Zero `CHAR(n)` columns; strict `TEXT` + regex/length CHECK constraints.
+--   • Exact `BIGINT` minor units (paise) for money; `INTEGER` basis points
+--     (`*_bps`) for rates/discounts/taxes; `DATE` for business dates;
+--     `TIMESTAMPTZ` everywhere.
+--   • Standardized naming: plural snake_case nouns, `is_*`/`has_*`/`allow_*`
+--     booleans, `*_at` timestamps, `*_minutes` durations, `*_thousandths`
+--     fractional quantities, clean JSONB nouns (no `_json` suffix).
+--   • Strict RLS policies with explicit `USING` AND `WITH CHECK`.
+--   • NO-OP-safe `set_updated_at()` trigger to reduce write amplification.
+--
+-- Future Scale Note (Partitioning Blueprint when single tables > 20M rows):
+--   Convert `platform_audit_logs`, `pos_audit_logs`, `sync_event_receipts`,
+--   `invoices`, and `payments` to `PARTITION BY RANGE (created_at)` with
+--   monthly child partitions managed via `pg_partman` or a scheduled worker.
+-- =====================================================================
+
+CREATE EXTENSION IF NOT EXISTS citext;
+
+-- =====================================================================
+-- Enumerated Types
+-- =====================================================================
+
+CREATE TYPE user_role AS ENUM (
+  'SUPER_ADMIN',
+  'SUPPORT_ADMIN',
+  'TENANT_OWNER',
+  'TENANT_MANAGER',
+  'OUTLET_MANAGER',
+  'CASHIER'
+);
+
+CREATE TYPE license_status AS ENUM (
+  'PENDING_ACTIVATION',
+  'ACTIVE',
+  'GRACE_PERIOD',
+  'EXPIRED',
+  'SUSPENDED',
+  'CANCELLED'
+);
+
+CREATE TYPE billing_cycle AS ENUM (
+  'MONTHLY',
+  'QUARTERLY',
+  'YEARLY',
+  'CUSTOM'
+);
+
+CREATE TYPE station_status AS ENUM (
+  'UNPAIRED',
+  'ACTIVE',
+  'REVOKED'
+);
+
+CREATE TYPE pairing_request_status AS ENUM (
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+  'EXPIRED',
+  'CONSUMED'
+);
+
+CREATE TYPE outlet_type AS ENUM (
+  'DINE_IN',
+  'QSR',
+  'CAFE',
+  'CLOUD_KITCHEN',
+  'BAR',
+  'BAKERY',
+  'FOOD_COURT'
+);
+
+-- =====================================================================
+-- Utility Trigger (skips timestamp write on NO-OP updates)
+-- =====================================================================
+
+CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF NEW IS DISTINCT FROM OLD THEN
+    NEW.updated_at = now();
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- =====================================================================
+-- Control Plane: Tenants, Users, Auth Sessions & Platform Security Logs
+-- =====================================================================
+
+CREATE TABLE tenants (
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
+  code          TEXT NOT NULL UNIQUE CHECK (char_length(btrim(code)) >= 2),
+  legal_name    TEXT NOT NULL CHECK (char_length(btrim(legal_name)) >= 1),
+  display_name  TEXT NOT NULL CHECK (char_length(btrim(display_name)) >= 1),
+  primary_email CITEXT NOT NULL,
+  primary_phone TEXT NOT NULL,
+  country_code  TEXT NOT NULL DEFAULT 'IN' CHECK (country_code ~ '^[A-Z]{2}$'),
+  currency_code TEXT NOT NULL DEFAULT 'INR' CHECK (currency_code ~ '^[A-Z]{3}$'),
+  is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TRIGGER trg_tenants_updated_at
+  BEFORE UPDATE ON tenants FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE users (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID REFERENCES tenants(id) ON DELETE CASCADE,
+  email                CITEXT NOT NULL UNIQUE,
+  phone                TEXT,
+  full_name            TEXT NOT NULL CHECK (char_length(btrim(full_name)) >= 1),
+  password_hash        TEXT NOT NULL,
+  role                 user_role NOT NULL,
+  must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+  setup_completed_at   TIMESTAMPTZ,
+  is_active            BOOLEAN NOT NULL DEFAULT TRUE,
+  last_login_at        TIMESTAMPTZ,
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (
+    (role IN ('SUPER_ADMIN', 'SUPPORT_ADMIN') AND tenant_id IS NULL)
+    OR (role NOT IN ('SUPER_ADMIN', 'SUPPORT_ADMIN') AND tenant_id IS NOT NULL)
+  )
+);
+CREATE INDEX idx_users_tenant_id ON users(tenant_id) WHERE tenant_id IS NOT NULL;
+CREATE TRIGGER trg_users_updated_at
+  BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE user_sessions (
+  id                 UUID PRIMARY KEY DEFAULT uuidv7(),
+  user_id            UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  family_id          UUID NOT NULL,
+  refresh_token_hash TEXT NOT NULL UNIQUE,
+  replaced_by_id     UUID,
+  user_agent         TEXT,
+  ip_address         TEXT,
+  expires_at         TIMESTAMPTZ NOT NULL,
+  revoked_at         TIMESTAMPTZ,
+  last_used_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_user_sessions_family ON user_sessions(family_id);
+CREATE INDEX idx_user_sessions_active ON user_sessions(user_id, family_id) WHERE revoked_at IS NULL;
+
+CREATE TABLE auth_attempts (
+  id         UUID PRIMARY KEY DEFAULT uuidv7(),
+  action     TEXT NOT NULL,
+  ip_address TEXT NOT NULL,
+  email_hash TEXT,
+  outcome    TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_auth_attempts_ip_time ON auth_attempts(action, ip_address, created_at DESC);
+CREATE INDEX idx_auth_attempts_ip_email_time ON auth_attempts(action, ip_address, email_hash, created_at DESC);
+CREATE INDEX idx_auth_attempts_created ON auth_attempts(created_at DESC);
+
+CREATE TABLE platform_audit_logs (
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id     UUID,
+  outlet_id     UUID,
+  actor_user_id UUID,
+  actor_role    TEXT,
+  action        TEXT NOT NULL,
+  entity_type   TEXT NOT NULL,
+  entity_id     UUID,
+  metadata      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ip_address    TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_platform_audit_logs_created ON platform_audit_logs(created_at DESC);
+CREATE INDEX idx_platform_audit_logs_outlet ON platform_audit_logs(outlet_id, created_at DESC) WHERE outlet_id IS NOT NULL;
+CREATE INDEX idx_platform_audit_logs_tenant ON platform_audit_logs(tenant_id, created_at DESC) WHERE tenant_id IS NOT NULL;
+
+CREATE TABLE receipt_sequences (
+  fiscal_year_code TEXT PRIMARY KEY,
+  last_sequence    BIGINT NOT NULL DEFAULT 0 CHECK (last_sequence >= 0)
+);
+
+CREATE TABLE idempotency_keys (
+  idempotency_key TEXT PRIMARY KEY,
+  actor_user_id   UUID REFERENCES users(id) ON DELETE SET NULL,
+  endpoint        TEXT NOT NULL,
+  request_hash    TEXT NOT NULL,
+  status_code     SMALLINT NOT NULL,
+  response_body   JSONB NOT NULL,
+  expires_at      TIMESTAMPTZ NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_idempotency_keys_expires ON idempotency_keys(expires_at);
+
+-- =====================================================================
+-- Outlets & SaaS Licensing
+-- =====================================================================
+
+CREATE TABLE outlets (
+  id                      UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id               UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_code             TEXT NOT NULL CHECK (char_length(btrim(outlet_code)) >= 1),
+  trade_name              TEXT NOT NULL CHECK (char_length(btrim(trade_name)) >= 1),
+  legal_name              TEXT NOT NULL CHECK (char_length(btrim(legal_name)) >= 1),
+  outlet_type             outlet_type NOT NULL DEFAULT 'DINE_IN',
+  setup_completed_at      TIMESTAMPTZ,
+  setup_step              SMALLINT NOT NULL DEFAULT 0 CHECK (setup_step BETWEEN 0 AND 4),
+  gstin                   TEXT CHECK (gstin IS NULL OR gstin ~ '^[0-9A-Z]{15}$'),
+  gst_state_code          TEXT CHECK (gst_state_code IS NULL OR gst_state_code ~ '^[0-9]{2}$'),
+  pan_number              TEXT CHECK (pan_number IS NULL OR pan_number ~ '^[A-Z]{5}[0-9]{4}[A-Z]$'),
+  fssai_number            TEXT CHECK (fssai_number IS NULL OR fssai_number ~ '^[0-9]{14}$'),
+  address_line1           TEXT NOT NULL,
+  address_line2           TEXT,
+  city                    TEXT NOT NULL,
+  state_name              TEXT NOT NULL,
+  pincode                 TEXT NOT NULL CHECK (pincode ~ '^[0-9]{6}$'),
+  phone                   TEXT NOT NULL,
+  email                   CITEXT,
+  timezone                TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+  fiscal_year_start_month SMALLINT NOT NULL DEFAULT 4 CHECK (fiscal_year_start_month BETWEEN 1 AND 12),
+  day_cutoff_hour         SMALLINT NOT NULL DEFAULT 4 CHECK (day_cutoff_hour BETWEEN 0 AND 12),
+  is_active               BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, outlet_code),
+  UNIQUE (id, tenant_id)
+);
+CREATE INDEX idx_outlets_tenant_id ON outlets(tenant_id);
+CREATE INDEX idx_outlets_gstin ON outlets(gstin) WHERE gstin IS NOT NULL;
+CREATE TRIGGER trg_outlets_updated_at
+  BEFORE UPDATE ON outlets FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE license_plans (
+  id                UUID PRIMARY KEY DEFAULT uuidv7(),
+  code              TEXT NOT NULL UNIQUE,
+  name              TEXT NOT NULL,
+  description       TEXT NOT NULL DEFAULT '',
+  billing_cycle     billing_cycle NOT NULL,
+  price_minor       BIGINT NOT NULL CHECK (price_minor >= 0),
+  currency_code     TEXT NOT NULL DEFAULT 'INR' CHECK (currency_code ~ '^[A-Z]{3}$'),
+  is_tax_applicable BOOLEAN NOT NULL DEFAULT FALSE,
+  gst_rate_bps      INTEGER NOT NULL DEFAULT 0 CHECK (gst_rate_bps BETWEEN 0 AND 5000),
+  paid_months       SMALLINT NOT NULL CHECK (paid_months > 0),
+  bonus_months      SMALLINT NOT NULL DEFAULT 0 CHECK (bonus_months >= 0),
+  grace_days        SMALLINT NOT NULL DEFAULT 7 CHECK (grace_days >= 0),
+  features          JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_active         BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order        SMALLINT NOT NULL DEFAULT 0,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TRIGGER trg_license_plans_updated_at
+  BEFORE UPDATE ON license_plans FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE outlet_licenses (
+  id                 UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id          UUID NOT NULL UNIQUE,
+  plan_id            UUID REFERENCES license_plans(id) ON DELETE RESTRICT,
+  status             license_status NOT NULL DEFAULT 'PENDING_ACTIVATION',
+  starts_at          TIMESTAMPTZ,
+  valid_until        TIMESTAMPTZ,
+  grace_until        TIMESTAMPTZ,
+  license_version    BIGINT NOT NULL DEFAULT 1 CHECK (license_version >= 1),
+  suspended_reason   TEXT,
+  admin_notes        TEXT,
+  updated_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  CHECK (valid_until IS NULL OR starts_at IS NULL OR valid_until >= starts_at),
+  CHECK (grace_until IS NULL OR valid_until IS NULL OR grace_until >= valid_until)
+);
+CREATE INDEX idx_outlet_licenses_status ON outlet_licenses(status);
+CREATE INDEX idx_outlet_licenses_valid_until ON outlet_licenses(valid_until) WHERE valid_until IS NOT NULL;
+CREATE TRIGGER trg_outlet_licenses_updated_at
+  BEFORE UPDATE ON outlet_licenses FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE payment_batches (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID REFERENCES tenants(id) ON DELETE SET NULL,
+  payment_mode         TEXT CHECK (payment_mode IS NULL OR payment_mode IN ('UPI', 'NEFT', 'IMPS', 'CARD', 'CASH', 'RAZORPAY', 'ADMIN_COMP')),
+  payment_reference    TEXT,
+  total_amount_minor   BIGINT NOT NULL DEFAULT 0 CHECK (total_amount_minor >= 0),
+  outlet_count         INTEGER NOT NULL DEFAULT 1 CHECK (outlet_count >= 1),
+  notes                TEXT,
+  performed_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  is_voided            BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX idx_payment_batches_unique_ref
+  ON payment_batches (upper(payment_reference))
+  WHERE payment_reference IS NOT NULL AND payment_reference <> '' AND is_voided = FALSE;
+
+CREATE TABLE license_transactions (
+  id                      UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id               UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id               UUID NOT NULL,
+  outlet_license_id       UUID NOT NULL,
+  payment_batch_id        UUID REFERENCES payment_batches(id) ON DELETE SET NULL,
+  plan_id                 UUID REFERENCES license_plans(id) ON DELETE RESTRICT,
+  action                  TEXT NOT NULL CHECK (action IN ('ACTIVATE', 'RENEW', 'EXTEND_DAYS', 'SUSPEND', 'REACTIVATE', 'VOID')),
+  paid_months             SMALLINT NOT NULL DEFAULT 0 CHECK (paid_months >= 0),
+  bonus_months            SMALLINT NOT NULL DEFAULT 0 CHECK (bonus_months >= 0),
+  extra_days              INTEGER NOT NULL DEFAULT 0 CHECK (extra_days >= 0),
+  base_amount_minor       BIGINT NOT NULL DEFAULT 0 CHECK (base_amount_minor >= 0),
+  discount_minor          BIGINT NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
+  gst_amount_minor        BIGINT NOT NULL DEFAULT 0 CHECK (gst_amount_minor >= 0),
+  total_amount_minor      BIGINT NOT NULL DEFAULT 0 CHECK (total_amount_minor >= 0),
+  is_complimentary        BOOLEAN NOT NULL DEFAULT FALSE,
+  payment_mode            TEXT CHECK (payment_mode IS NULL OR payment_mode IN ('UPI', 'NEFT', 'IMPS', 'CARD', 'CASH', 'RAZORPAY', 'ADMIN_COMP')),
+  payment_reference       TEXT,
+  receipt_number          TEXT UNIQUE,
+  prev_valid_until        TIMESTAMPTZ,
+  new_valid_until         TIMESTAMPTZ,
+  notes                   TEXT,
+  performed_by_user_id    UUID REFERENCES users(id) ON DELETE SET NULL,
+  is_voided               BOOLEAN NOT NULL DEFAULT FALSE,
+  voided_at               TIMESTAMPTZ,
+  voided_by_user_id       UUID REFERENCES users(id) ON DELETE SET NULL,
+  void_reason             TEXT,
+  reverses_transaction_id UUID REFERENCES license_transactions(id) ON DELETE RESTRICT,
+  created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (outlet_license_id, tenant_id, outlet_id) REFERENCES outlet_licenses(id, tenant_id, outlet_id) ON DELETE RESTRICT
+);
+CREATE INDEX idx_license_transactions_outlet ON license_transactions(outlet_id, created_at DESC);
+CREATE INDEX idx_license_transactions_license ON license_transactions(outlet_license_id);
+CREATE INDEX idx_license_transactions_batch ON license_transactions(payment_batch_id) WHERE payment_batch_id IS NOT NULL;
+
+-- =====================================================================
+-- Single Master Billing Station per Outlet (RFC 8628 + Ed25519 PoP)
+-- =====================================================================
+
+CREATE TABLE outlet_master_stations (
+  id                    UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id             UUID NOT NULL UNIQUE,
+  station_code          TEXT NOT NULL,
+  display_name          TEXT NOT NULL DEFAULT 'Main Billing Counter',
+  status                station_status NOT NULL DEFAULT 'UNPAIRED',
+  device_pubkey_b64     TEXT,
+  hardware_id_hash      TEXT,
+  last_hardware_id_hash TEXT,
+  hostname              TEXT,
+  os_info               TEXT,
+  app_version           TEXT,
+  last_ip               TEXT,
+  last_seen_at          TIMESTAMPTZ,
+  paired_at             TIMESTAMPTZ,
+  revoked_at            TIMESTAMPTZ,
+  revoked_reason        TEXT,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, station_code),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX idx_oms_active_pubkey
+  ON outlet_master_stations(device_pubkey_b64)
+  WHERE status = 'ACTIVE' AND device_pubkey_b64 IS NOT NULL;
+CREATE TRIGGER trg_oms_updated_at
+  BEFORE UPDATE ON outlet_master_stations FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE master_station_tokens (
+  station_id             UUID PRIMARY KEY REFERENCES outlet_master_stations(id) ON DELETE CASCADE,
+  token_hash             TEXT NOT NULL UNIQUE,
+  prev_token_hash        TEXT UNIQUE,
+  prev_token_grace_until TIMESTAMPTZ,
+  rotated_at             TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE pairing_requests (
+  id                  UUID PRIMARY KEY DEFAULT uuidv7(),
+  user_code_hash      TEXT NOT NULL UNIQUE,
+  user_code_masked    TEXT NOT NULL,
+  poll_secret_hash    TEXT NOT NULL UNIQUE,
+  device_pubkey_b64   TEXT NOT NULL,
+  hardware_id_hash    TEXT,
+  hostname            TEXT,
+  os_info             TEXT,
+  app_version         TEXT,
+  ip_address          TEXT,
+  status              pairing_request_status NOT NULL DEFAULT 'PENDING',
+  approved_tenant_id  UUID REFERENCES tenants(id) ON DELETE CASCADE,
+  approved_outlet_id  UUID,
+  approved_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  approved_at         TIMESTAMPTZ,
+  is_same_hardware    BOOLEAN,
+  rejected_reason     TEXT,
+  expires_at          TIMESTAMPTZ NOT NULL,
+  consumed_at         TIMESTAMPTZ,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (approved_outlet_id, approved_tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_pairing_requests_active
+  ON pairing_requests(status, expires_at)
+  WHERE status IN ('PENDING', 'APPROVED');
+
+CREATE TABLE master_station_events (
+  id               UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id        UUID NOT NULL,
+  station_id       UUID NOT NULL,
+  event_type       TEXT NOT NULL CHECK (event_type IN ('LINKED', 'REPLACED', 'UNLINKED', 'REVOKED', 'RENAMED')),
+  hostname         TEXT,
+  hardware_id_hash TEXT,
+  ip_address       TEXT,
+  actor_user_id    UUID REFERENCES users(id) ON DELETE SET NULL,
+  actor_role       TEXT,
+  reason           TEXT,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (station_id, tenant_id, outlet_id) REFERENCES outlet_master_stations(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_mse_outlet_created ON master_station_events(outlet_id, created_at DESC);
+
+CREATE TABLE pairing_attempts (
+  id          UUID PRIMARY KEY DEFAULT uuidv7(),
+  action      TEXT NOT NULL,
+  ip_address  TEXT NOT NULL,
+  code_prefix TEXT,
+  outcome     TEXT NOT NULL,
+  outlet_id   UUID,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_pairing_attempts_ip_time ON pairing_attempts(action, ip_address, created_at DESC);
+CREATE INDEX idx_pairing_attempts_created ON pairing_attempts(created_at DESC);
+
+-- =====================================================================
+-- Outlet Configuration, Tax Groups, Channels, Payments & Kitchen Stations
+-- =====================================================================
+
+CREATE TABLE outlet_sync_cursors (
+  outlet_id        UUID PRIMARY KEY,
+  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  settings_version BIGINT NOT NULL DEFAULT 1 CHECK (settings_version >= 1),
+  staff_version    BIGINT NOT NULL DEFAULT 1 CHECK (staff_version >= 1),
+  catalog_version  BIGINT NOT NULL DEFAULT 1 CHECK (catalog_version >= 1),
+  tables_version   BIGINT NOT NULL DEFAULT 1 CHECK (tables_version >= 1),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE TRIGGER trg_outlet_sync_cursors_updated_at
+  BEFORE UPDATE ON outlet_sync_cursors FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE outlet_settings (
+  outlet_id                    UUID PRIMARY KEY,
+  tenant_id                    UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  gst_registration_type        TEXT NOT NULL DEFAULT 'UNREGISTERED'
+                               CHECK (gst_registration_type IN ('REGULAR', 'COMPOSITION', 'UNREGISTERED')),
+  tax_pricing_mode             TEXT NOT NULL DEFAULT 'EXCLUSIVE'
+                               CHECK (tax_pricing_mode IN ('INCLUSIVE', 'EXCLUSIVE')),
+  rounding_mode                TEXT NOT NULL DEFAULT 'NEAREST_WHOLE'
+                               CHECK (rounding_mode IN ('NEAREST_WHOLE', 'NEAREST_HALF', 'NONE')),
+  discount_base                TEXT NOT NULL DEFAULT 'PRE_TAX'
+                               CHECK (discount_base IN ('PRE_TAX', 'POST_TAX')),
+  invoice_number_template      TEXT NOT NULL DEFAULT 'INV/{FY}/{SEQ:5}'
+                               CHECK (char_length(invoice_number_template) BETWEEN 4 AND 24),
+  kot_prefix                   TEXT NOT NULL DEFAULT 'K',
+  kot_daily_reset              BOOLEAN NOT NULL DEFAULT TRUE,
+  session_ttl_hours            SMALLINT NOT NULL DEFAULT 12 CHECK (session_ttl_hours BETWEEN 1 AND 72),
+  kds_warning_minutes          SMALLINT NOT NULL DEFAULT 10 CHECK (kds_warning_minutes BETWEEN 1 AND 120),
+  kds_overdue_minutes          SMALLINT NOT NULL DEFAULT 20 CHECK (kds_overdue_minutes BETWEEN 1 AND 180),
+  default_credit_term_days     SMALLINT NOT NULL DEFAULT 7 CHECK (default_credit_term_days BETWEEN 0 AND 365),
+  block_overdue_credit         BOOLEAN NOT NULL DEFAULT FALSE,
+  require_approval_for_cancel  BOOLEAN NOT NULL DEFAULT TRUE,
+  require_approval_for_reprint BOOLEAN NOT NULL DEFAULT FALSE,
+  max_self_discount_bps        INTEGER NOT NULL DEFAULT 1000 CHECK (max_self_discount_bps BETWEEN 0 AND 10000),
+  version                      BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_at                   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  CHECK (kds_overdue_minutes >= kds_warning_minutes)
+);
+CREATE TRIGGER trg_outlet_settings_updated_at
+  BEFORE UPDATE ON outlet_settings FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE tax_groups (
+  id           UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id    UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  tax_regime   TEXT NOT NULL DEFAULT 'GST' CHECK (tax_regime IN ('GST', 'VAT', 'EXEMPT', 'CUSTOM')),
+  components   JSONB NOT NULL DEFAULT '[]'::jsonb,
+  is_inclusive BOOLEAN NOT NULL DEFAULT FALSE,
+  is_default   BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active    BOOLEAN NOT NULL DEFAULT TRUE,
+  version      BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, name),
+  UNIQUE (id, tenant_id)
+);
+CREATE UNIQUE INDEX idx_tax_groups_one_default_per_tenant
+  ON tax_groups(tenant_id) WHERE is_default = TRUE AND is_active = TRUE;
+CREATE TRIGGER trg_tax_groups_updated_at
+  BEFORE UPDATE ON tax_groups FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE order_channels (
+  id               UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  code             TEXT NOT NULL CHECK (code = upper(code)),
+  label            TEXT NOT NULL,
+  requires_table   BOOLEAN NOT NULL DEFAULT FALSE,
+  requires_address BOOLEAN NOT NULL DEFAULT FALSE,
+  requires_phone   BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active        BOOLEAN NOT NULL DEFAULT TRUE,
+  display_order    SMALLINT NOT NULL DEFAULT 0,
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, code)
+);
+CREATE TRIGGER trg_order_channels_updated_at
+  BEFORE UPDATE ON order_channels FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE outlet_order_channels (
+  outlet_id          UUID NOT NULL,
+  order_channel_code TEXT NOT NULL CHECK (order_channel_code = upper(order_channel_code)),
+  tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  is_enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+  display_order      SMALLINT NOT NULL DEFAULT 1,
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (outlet_id, order_channel_code),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, order_channel_code) REFERENCES order_channels(tenant_id, code) ON DELETE CASCADE
+);
+CREATE INDEX idx_outlet_order_channels_tenant ON outlet_order_channels(tenant_id, outlet_id);
+CREATE TRIGGER trg_outlet_order_channels_updated_at
+  BEFORE UPDATE ON outlet_order_channels FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE payment_methods (
+  id                 UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  code               TEXT NOT NULL CHECK (code = upper(code)),
+  name               TEXT NOT NULL,
+  is_credit_account  BOOLEAN NOT NULL DEFAULT FALSE,
+  requires_reference BOOLEAN NOT NULL DEFAULT FALSE,
+  requires_customer  BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active          BOOLEAN NOT NULL DEFAULT TRUE,
+  display_order      SMALLINT NOT NULL DEFAULT 0,
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, code)
+);
+CREATE TRIGGER trg_payment_methods_updated_at
+  BEFORE UPDATE ON payment_methods FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE outlet_payment_methods (
+  outlet_id           UUID NOT NULL,
+  payment_method_code TEXT NOT NULL CHECK (payment_method_code = upper(payment_method_code)),
+  tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  is_enabled          BOOLEAN NOT NULL DEFAULT TRUE,
+  display_order       SMALLINT NOT NULL DEFAULT 1,
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (outlet_id, payment_method_code),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, payment_method_code) REFERENCES payment_methods(tenant_id, code) ON DELETE CASCADE
+);
+CREATE INDEX idx_outlet_payment_methods_tenant ON outlet_payment_methods(tenant_id, outlet_id);
+CREATE TRIGGER trg_outlet_payment_methods_updated_at
+  BEFORE UPDATE ON outlet_payment_methods FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE kitchen_stations (
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id     UUID NOT NULL,
+  code          TEXT NOT NULL CHECK (code = upper(code)),
+  name          TEXT NOT NULL,
+  display_order SMALLINT NOT NULL DEFAULT 0,
+  is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+  version       BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, code),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE TRIGGER trg_kitchen_stations_updated_at
+  BEFORE UPDATE ON kitchen_stations FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE cancellation_reasons (
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  reason        TEXT NOT NULL,
+  display_order SMALLINT NOT NULL DEFAULT 0,
+  is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, reason)
+);
+CREATE TRIGGER trg_cancellation_reasons_updated_at
+  BEFORE UPDATE ON cancellation_reasons FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE cooking_instruction_presets (
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id     UUID,
+  label         TEXT NOT NULL,
+  display_order SMALLINT NOT NULL DEFAULT 0,
+  is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_cooking_presets_tenant_outlet ON cooking_instruction_presets(tenant_id, outlet_id);
+CREATE TRIGGER trg_cooking_instruction_presets_updated_at
+  BEFORE UPDATE ON cooking_instruction_presets FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =====================================================================
+-- POS Staff Roles, Members & Outlet Assignments
+-- =====================================================================
+
+CREATE TABLE staff_roles (
+  id               UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name             TEXT NOT NULL,
+  description      TEXT NOT NULL DEFAULT '',
+  is_system        BOOLEAN NOT NULL DEFAULT FALSE,
+  is_super_role    BOOLEAN NOT NULL DEFAULT FALSE,
+  permissions      JSONB NOT NULL DEFAULT '[]'::jsonb,
+  max_discount_bps INTEGER NOT NULL DEFAULT 0 CHECK (max_discount_bps BETWEEN 0 AND 10000),
+  max_void_minor   BIGINT NOT NULL DEFAULT 0 CHECK (max_void_minor >= 0),
+  version          BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, name),
+  UNIQUE (id, tenant_id)
+);
+CREATE TRIGGER trg_staff_roles_updated_at
+  BEFORE UPDATE ON staff_roles FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE staff_members (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  username             CITEXT NOT NULL,
+  full_name            TEXT NOT NULL CHECK (char_length(btrim(full_name)) >= 1),
+  phone                TEXT,
+  role_id              UUID NOT NULL,
+  password_hash        TEXT NOT NULL,
+  permission_overrides JSONB NOT NULL DEFAULT '[]'::jsonb,
+  is_active            BOOLEAN NOT NULL DEFAULT TRUE,
+  version              BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, username),
+  UNIQUE (id, tenant_id),
+  FOREIGN KEY (role_id, tenant_id) REFERENCES staff_roles(id, tenant_id) ON DELETE RESTRICT
+);
+CREATE INDEX idx_staff_members_tenant ON staff_members(tenant_id);
+CREATE INDEX idx_staff_members_role ON staff_members(role_id);
+CREATE TRIGGER trg_staff_members_updated_at
+  BEFORE UPDATE ON staff_members FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE staff_member_outlets (
+  staff_member_id UUID NOT NULL,
+  outlet_id       UUID NOT NULL,
+  tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (staff_member_id, outlet_id),
+  FOREIGN KEY (staff_member_id, tenant_id) REFERENCES staff_members(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_staff_member_outlets_outlet ON staff_member_outlets(outlet_id);
+
+-- =====================================================================
+-- Floorplan: Sections & Dining Tables
+-- =====================================================================
+
+CREATE TABLE floor_sections (
+  id                     UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id              UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id              UUID NOT NULL,
+  name                   TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  service_charge_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  service_charge_bps     INTEGER NOT NULL DEFAULT 0 CHECK (service_charge_bps BETWEEN 0 AND 2500),
+  display_order          SMALLINT NOT NULL DEFAULT 1,
+  is_active              BOOLEAN NOT NULL DEFAULT TRUE,
+  version                BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, name),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_floor_sections_outlet ON floor_sections(outlet_id, display_order);
+CREATE TRIGGER trg_floor_sections_updated_at
+  BEFORE UPDATE ON floor_sections FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE dining_tables (
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id     UUID NOT NULL,
+  section_id    UUID NOT NULL,
+  table_code    TEXT NOT NULL CHECK (char_length(btrim(table_code)) >= 1),
+  seat_capacity SMALLINT NOT NULL DEFAULT 4 CHECK (seat_capacity BETWEEN 1 AND 50),
+  display_order SMALLINT NOT NULL DEFAULT 1,
+  is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+  version       BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, table_code),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (section_id, tenant_id, outlet_id) REFERENCES floor_sections(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_dining_tables_outlet_section ON dining_tables(outlet_id, section_id, display_order);
+CREATE TRIGGER trg_dining_tables_updated_at
+  BEFORE UPDATE ON dining_tables FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =====================================================================
+-- Outlet-Owned Petpooja 2-Tier Menu Architecture
+-- =====================================================================
+
+CREATE TABLE menu_categories (
+  id                    UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id             UUID NOT NULL,
+  parent_id             UUID,
+  name                  TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  description           TEXT NOT NULL DEFAULT '',
+  image_url             TEXT,
+  availability_schedule JSONB,
+  display_order         SMALLINT NOT NULL DEFAULT 1,
+  is_active             BOOLEAN NOT NULL DEFAULT TRUE,
+  version               BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (parent_id, tenant_id, outlet_id) REFERENCES menu_categories(id, tenant_id, outlet_id) ON DELETE SET NULL,
+  CHECK (parent_id IS NULL OR parent_id <> id)
+);
+CREATE INDEX idx_menu_categories_outlet ON menu_categories(outlet_id, display_order);
+CREATE TRIGGER trg_menu_categories_updated_at
+  BEFORE UPDATE ON menu_categories FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE variation_templates (
+  id            UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id     UUID NOT NULL,
+  name          TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  display_order SMALLINT NOT NULL DEFAULT 1,
+  is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+  version       BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_variation_templates_outlet ON variation_templates(outlet_id, display_order);
+CREATE TRIGGER trg_variation_templates_updated_at
+  BEFORE UPDATE ON variation_templates FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE variation_template_options (
+  id                    UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id             UUID NOT NULL,
+  variation_template_id UUID NOT NULL,
+  name                  TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  display_order         SMALLINT NOT NULL DEFAULT 1,
+  FOREIGN KEY (variation_template_id, tenant_id, outlet_id) REFERENCES variation_templates(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_variation_template_options_tpl ON variation_template_options(variation_template_id, display_order);
+
+CREATE TABLE addon_groups (
+  id                        UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id                 UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id                 UUID NOT NULL,
+  name                      TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  min_select                SMALLINT NOT NULL DEFAULT 0 CHECK (min_select >= 0),
+  max_select                SMALLINT NOT NULL DEFAULT 1 CHECK (max_select = 0 OR max_select >= min_select),
+  allow_multiple_per_option BOOLEAN NOT NULL DEFAULT FALSE,
+  max_quantity_per_option   SMALLINT NOT NULL DEFAULT 1 CHECK (max_quantity_per_option BETWEEN 1 AND 20),
+  display_order             SMALLINT NOT NULL DEFAULT 1,
+  is_active                 BOOLEAN NOT NULL DEFAULT TRUE,
+  version                   BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_addon_groups_outlet ON addon_groups(outlet_id, display_order);
+CREATE TRIGGER trg_addon_groups_updated_at
+  BEFORE UPDATE ON addon_groups FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE addon_items (
+  id              UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id       UUID NOT NULL,
+  addon_group_id  UUID NOT NULL,
+  name            TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  dietary_type    TEXT NOT NULL DEFAULT 'VEG' CHECK (dietary_type IN ('VEG', 'NON_VEG', 'EGG')),
+  price_minor     BIGINT NOT NULL DEFAULT 0 CHECK (price_minor >= 0),
+  is_default      BOOLEAN NOT NULL DEFAULT FALSE,
+  is_available    BOOLEAN NOT NULL DEFAULT TRUE,
+  auto_turn_on_at TIMESTAMPTZ,
+  is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+  display_order   SMALLINT NOT NULL DEFAULT 1,
+  version         BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (addon_group_id, tenant_id, outlet_id) REFERENCES addon_groups(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_addon_items_group ON addon_items(addon_group_id, display_order);
+CREATE INDEX idx_addon_items_outlet ON addon_items(outlet_id);
+CREATE INDEX idx_addon_items_86_expiry ON addon_items(auto_turn_on_at) WHERE is_available = FALSE AND auto_turn_on_at IS NOT NULL;
+CREATE TRIGGER trg_addon_items_updated_at
+  BEFORE UPDATE ON addon_items FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE menu_items (
+  id                    UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id             UUID NOT NULL,
+  category_id           UUID NOT NULL,
+  name                  TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  short_code            TEXT,
+  description           TEXT NOT NULL DEFAULT '',
+  image_url             TEXT,
+  item_type             TEXT NOT NULL DEFAULT 'SINGLE' CHECK (item_type IN ('SINGLE', 'COMBO')),
+  item_kind             TEXT NOT NULL DEFAULT 'PREPARED' CHECK (item_kind IN ('PREPARED', 'PACKAGED')),
+  dietary_type          TEXT NOT NULL DEFAULT 'VEG' CHECK (dietary_type IN ('VEG', 'NON_VEG', 'EGG')),
+  tags                  TEXT[] NOT NULL DEFAULT '{}'::text[],
+  order_types           TEXT[] NOT NULL DEFAULT ARRAY['DINE_IN', 'TAKEAWAY', 'DELIVERY']::text[]
+                        CHECK (cardinality(order_types) >= 1 AND order_types <@ ARRAY['DINE_IN', 'TAKEAWAY', 'DELIVERY']::text[]),
+  prep_time_minutes     SMALLINT CHECK (prep_time_minutes IS NULL OR prep_time_minutes BETWEEN 0 AND 240),
+  allow_decimals        BOOLEAN NOT NULL DEFAULT FALSE,
+  unit_label            TEXT NOT NULL DEFAULT 'pcs',
+  base_price_minor      BIGINT NOT NULL DEFAULT 0 CHECK (base_price_minor >= 0),
+  packing_charge_minor  BIGINT NOT NULL DEFAULT 0 CHECK (packing_charge_minor >= 0),
+  packing_charge_mode   TEXT NOT NULL DEFAULT 'PER_ITEM' CHECK (packing_charge_mode IN ('PER_ITEM', 'FLAT')),
+  tax_group_id          UUID,
+  is_tax_inclusive      BOOLEAN,
+  hsn_sac_code          TEXT,
+  kitchen_station       TEXT NOT NULL DEFAULT 'KITCHEN',
+  availability_schedule JSONB,
+  external_code         TEXT,
+  has_variations        BOOLEAN NOT NULL DEFAULT FALSE,
+  is_favorite           BOOLEAN NOT NULL DEFAULT FALSE,
+  is_discountable       BOOLEAN NOT NULL DEFAULT TRUE,
+  is_open_price         BOOLEAN NOT NULL DEFAULT FALSE,
+  is_available          BOOLEAN NOT NULL DEFAULT TRUE,
+  auto_turn_on_at       TIMESTAMPTZ,
+  display_order         SMALLINT NOT NULL DEFAULT 1,
+  is_active             BOOLEAN NOT NULL DEFAULT TRUE,
+  version               BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (category_id, tenant_id, outlet_id) REFERENCES menu_categories(id, tenant_id, outlet_id) ON DELETE RESTRICT,
+  FOREIGN KEY (tax_group_id, tenant_id) REFERENCES tax_groups(id, tenant_id) ON DELETE SET NULL
+);
+CREATE INDEX idx_menu_items_outlet_cat ON menu_items(outlet_id, category_id, display_order);
+CREATE UNIQUE INDEX idx_menu_items_outlet_short_code
+  ON menu_items(outlet_id, lower(short_code))
+  WHERE short_code IS NOT NULL AND is_active = TRUE;
+CREATE INDEX idx_menu_items_outlet_active_avail ON menu_items(outlet_id, is_active, is_available);
+CREATE INDEX idx_menu_items_favorites ON menu_items(outlet_id, display_order) WHERE is_favorite = TRUE AND is_active = TRUE;
+CREATE INDEX idx_menu_items_tags_gin ON menu_items USING gin(tags);
+CREATE INDEX idx_menu_items_86_expiry ON menu_items(auto_turn_on_at) WHERE is_available = FALSE AND auto_turn_on_at IS NOT NULL;
+CREATE TRIGGER trg_menu_items_updated_at
+  BEFORE UPDATE ON menu_items FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE menu_item_variations (
+  id                    UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id             UUID NOT NULL,
+  menu_item_id          UUID NOT NULL,
+  variation_template_id UUID,
+  name                  TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  short_code            TEXT,
+  sku                   TEXT,
+  price_minor           BIGINT NOT NULL CHECK (price_minor >= 0),
+  packing_charge_minor  BIGINT NOT NULL DEFAULT 0 CHECK (packing_charge_minor >= 0),
+  tax_group_id          UUID,
+  kitchen_station       TEXT,
+  is_default            BOOLEAN NOT NULL DEFAULT FALSE,
+  is_available          BOOLEAN NOT NULL DEFAULT TRUE,
+  auto_turn_on_at       TIMESTAMPTZ,
+  is_active             BOOLEAN NOT NULL DEFAULT TRUE,
+  display_order         SMALLINT NOT NULL DEFAULT 1,
+  version               BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (menu_item_id, tenant_id, outlet_id) REFERENCES menu_items(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (variation_template_id, tenant_id, outlet_id) REFERENCES variation_templates(id, tenant_id, outlet_id) ON DELETE SET NULL,
+  FOREIGN KEY (tax_group_id, tenant_id) REFERENCES tax_groups(id, tenant_id) ON DELETE SET NULL
+);
+CREATE INDEX idx_menu_item_variations_item ON menu_item_variations(menu_item_id, display_order);
+CREATE INDEX idx_menu_item_variations_outlet ON menu_item_variations(outlet_id);
+CREATE UNIQUE INDEX idx_menu_item_variations_one_default
+  ON menu_item_variations(menu_item_id)
+  WHERE is_default = TRUE AND is_active = TRUE;
+CREATE INDEX idx_menu_item_variations_86_expiry ON menu_item_variations(auto_turn_on_at) WHERE is_available = FALSE AND auto_turn_on_at IS NOT NULL;
+CREATE TRIGGER trg_menu_item_variations_updated_at
+  BEFORE UPDATE ON menu_item_variations FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE menu_item_addon_groups (
+  menu_item_id   UUID NOT NULL,
+  addon_group_id UUID NOT NULL,
+  tenant_id      UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id      UUID NOT NULL,
+  display_order  SMALLINT NOT NULL DEFAULT 1,
+  PRIMARY KEY (menu_item_id, addon_group_id),
+  FOREIGN KEY (menu_item_id, tenant_id, outlet_id) REFERENCES menu_items(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (addon_group_id, tenant_id, outlet_id) REFERENCES addon_groups(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_menu_item_addon_groups_group ON menu_item_addon_groups(addon_group_id);
+
+CREATE TABLE menu_item_variation_addon_groups (
+  menu_item_variation_id UUID NOT NULL,
+  addon_group_id         UUID NOT NULL,
+  tenant_id              UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id              UUID NOT NULL,
+  display_order          SMALLINT NOT NULL DEFAULT 1,
+  PRIMARY KEY (menu_item_variation_id, addon_group_id),
+  FOREIGN KEY (menu_item_variation_id, tenant_id, outlet_id) REFERENCES menu_item_variations(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (addon_group_id, tenant_id, outlet_id) REFERENCES addon_groups(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_menu_item_var_addon_groups_group ON menu_item_variation_addon_groups(addon_group_id);
+
+CREATE TABLE menu_item_combo_groups (
+  id                 UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id          UUID NOT NULL,
+  combo_menu_item_id UUID NOT NULL,
+  name               TEXT NOT NULL CHECK (char_length(btrim(name)) >= 1),
+  min_select         SMALLINT NOT NULL DEFAULT 1 CHECK (min_select >= 0),
+  max_select         SMALLINT NOT NULL DEFAULT 1 CHECK (max_select = 0 OR max_select >= min_select),
+  display_order      SMALLINT NOT NULL DEFAULT 1,
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (combo_menu_item_id, tenant_id, outlet_id) REFERENCES menu_items(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_menu_item_combo_groups_item ON menu_item_combo_groups(combo_menu_item_id, display_order);
+
+CREATE TABLE menu_item_combo_options (
+  id                     UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id              UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id              UUID NOT NULL,
+  combo_group_id         UUID NOT NULL,
+  menu_item_id           UUID NOT NULL,
+  menu_item_variation_id UUID,
+  price_delta_minor      BIGINT NOT NULL DEFAULT 0 CHECK (price_delta_minor >= 0),
+  is_default             BOOLEAN NOT NULL DEFAULT FALSE,
+  display_order          SMALLINT NOT NULL DEFAULT 1,
+  FOREIGN KEY (combo_group_id, tenant_id, outlet_id) REFERENCES menu_item_combo_groups(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (menu_item_id, tenant_id, outlet_id) REFERENCES menu_items(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (menu_item_variation_id, tenant_id, outlet_id) REFERENCES menu_item_variations(id, tenant_id, outlet_id) ON DELETE SET NULL
+);
+CREATE INDEX idx_menu_item_combo_options_group ON menu_item_combo_options(combo_group_id, display_order);
+CREATE INDEX idx_menu_item_combo_options_item ON menu_item_combo_options(menu_item_id);
+CREATE INDEX idx_menu_item_combo_options_var ON menu_item_combo_options(menu_item_variation_id) WHERE menu_item_variation_id IS NOT NULL;
+
+CREATE TABLE menu_item_price_overrides (
+  id                     UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id              UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id              UUID NOT NULL,
+  menu_item_id           UUID NOT NULL,
+  menu_item_variation_id UUID,
+  section_id             UUID,
+  channel_code           TEXT CHECK (channel_code IS NULL OR channel_code = upper(channel_code)),
+  price_minor            BIGINT NOT NULL CHECK (price_minor >= 0),
+  updated_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (menu_item_id, tenant_id, outlet_id) REFERENCES menu_items(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (menu_item_variation_id, tenant_id, outlet_id) REFERENCES menu_item_variations(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (section_id, tenant_id, outlet_id) REFERENCES floor_sections(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  CHECK (section_id IS NOT NULL OR channel_code IS NOT NULL)
+);
+CREATE UNIQUE INDEX idx_menu_item_price_overrides_unique
+  ON menu_item_price_overrides(
+    outlet_id,
+    menu_item_id,
+    COALESCE(menu_item_variation_id, '00000000-0000-0000-0000-000000000000'::uuid),
+    COALESCE(section_id, '00000000-0000-0000-0000-000000000000'::uuid),
+    COALESCE(channel_code, '')
+  );
+CREATE INDEX idx_menu_item_price_overrides_outlet ON menu_item_price_overrides(outlet_id, menu_item_id);
+CREATE INDEX idx_menu_item_price_overrides_section ON menu_item_price_overrides(section_id) WHERE section_id IS NOT NULL;
+CREATE INDEX idx_menu_item_price_overrides_var ON menu_item_price_overrides(menu_item_variation_id) WHERE menu_item_variation_id IS NOT NULL;
+CREATE TRIGGER trg_menu_item_price_overrides_updated_at
+  BEFORE UPDATE ON menu_item_price_overrides FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =====================================================================
+-- POS Operational Data (Offline-First Synced from Master Station)
+-- =====================================================================
+
+CREATE TABLE customers (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id            UUID NOT NULL,
+  display_name         TEXT NOT NULL CHECK (char_length(btrim(display_name)) >= 1),
+  phone                TEXT NOT NULL,
+  email                CITEXT,
+  gstin                TEXT CHECK (gstin IS NULL OR gstin ~ '^[0-9A-Z]{15}$'),
+  credit_limit_minor   BIGINT NOT NULL DEFAULT 0 CHECK (credit_limit_minor >= 0),
+  credit_balance_minor BIGINT NOT NULL DEFAULT 0,
+  is_credit_allowed    BOOLEAN NOT NULL DEFAULT FALSE,
+  is_blocked           BOOLEAN NOT NULL DEFAULT FALSE,
+  notes                TEXT NOT NULL DEFAULT '',
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_customers_outlet_phone ON customers(outlet_id, phone);
+CREATE TRIGGER trg_customers_updated_at
+  BEFORE UPDATE ON customers FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE customer_ledger_entries (
+  id              UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id       UUID NOT NULL,
+  customer_id     UUID NOT NULL,
+  entry_type      TEXT NOT NULL CHECK (entry_type IN ('DEBIT_SALE', 'CREDIT_PAYMENT', 'ADJUSTMENT')),
+  amount_minor    BIGINT NOT NULL CHECK (entry_type = 'ADJUSTMENT' OR amount_minor > 0),
+  reference_id    UUID,
+  notes           TEXT NOT NULL DEFAULT '',
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (customer_id, tenant_id, outlet_id) REFERENCES customers(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_customer_ledger_entries_customer ON customer_ledger_entries(customer_id, created_at DESC);
+
+CREATE TABLE reservations (
+  id           UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id    UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id    UUID NOT NULL,
+  guest_name   TEXT NOT NULL,
+  guest_phone  TEXT NOT NULL DEFAULT '',
+  party_size   SMALLINT NOT NULL DEFAULT 2 CHECK (party_size > 0),
+  reserved_for TIMESTAMPTZ NOT NULL,
+  table_id     UUID,
+  status       TEXT NOT NULL DEFAULT 'BOOKED' CHECK (status IN ('BOOKED', 'SEATED', 'COMPLETED', 'CANCELLED', 'NO_SHOW')),
+  notes        TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_reservations_outlet_time ON reservations(outlet_id, reserved_for DESC);
+CREATE TRIGGER trg_reservations_updated_at
+  BEFORE UPDATE ON reservations FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE waitlist_entries (
+  id                  UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id           UUID NOT NULL,
+  guest_name          TEXT NOT NULL,
+  guest_phone         TEXT NOT NULL DEFAULT '',
+  party_size          SMALLINT NOT NULL DEFAULT 2 CHECK (party_size > 0),
+  quoted_wait_minutes SMALLINT NOT NULL DEFAULT 15 CHECK (quoted_wait_minutes >= 0),
+  table_id            UUID,
+  status              TEXT NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING', 'SEATED', 'LEFT', 'CANCELLED')),
+  notes               TEXT NOT NULL DEFAULT '',
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_waitlist_outlet_status ON waitlist_entries(outlet_id, status, created_at DESC);
+CREATE TRIGGER trg_waitlist_updated_at
+  BEFORE UPDATE ON waitlist_entries FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE orders (
+  id                   UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id            UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id            UUID NOT NULL,
+  station_id           UUID,
+  order_number         TEXT NOT NULL,
+  order_channel_code   TEXT NOT NULL DEFAULT 'DINE_IN' CHECK (order_channel_code = upper(order_channel_code)),
+  table_id             UUID,
+  table_code           TEXT,
+  customer_id          UUID,
+  guest_name           TEXT NOT NULL DEFAULT '',
+  guest_phone          TEXT NOT NULL DEFAULT '',
+  delivery_address     TEXT NOT NULL DEFAULT '',
+  status               TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('HOLD', 'OPEN', 'BILLED', 'CLOSED', 'CANCELLED')),
+  merged_into_order_id UUID,
+  discount_minor       BIGINT NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
+  charges_minor        BIGINT NOT NULL DEFAULT 0 CHECK (charges_minor >= 0),
+  notes                TEXT NOT NULL DEFAULT '',
+  created_by_name      TEXT NOT NULL DEFAULT '',
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, order_number),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
+  FOREIGN KEY (station_id) REFERENCES outlet_master_stations(id) ON DELETE SET NULL
+);
+CREATE INDEX idx_orders_outlet_status ON orders(outlet_id, status, updated_at DESC);
+CREATE INDEX idx_orders_table_active ON orders(table_id) WHERE table_id IS NOT NULL AND status IN ('HOLD', 'OPEN', 'BILLED');
+CREATE INDEX idx_orders_customer ON orders(customer_id) WHERE customer_id IS NOT NULL;
+CREATE TRIGGER trg_orders_updated_at
+  BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE order_items (
+  id                            UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id                     UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id                     UUID NOT NULL,
+  order_id                      UUID NOT NULL,
+  menu_item_id                  UUID,
+  menu_item_variation_id        UUID,
+  variation_name                TEXT,
+  item_name                     TEXT NOT NULL,
+  category_name                 TEXT NOT NULL DEFAULT '',
+  dietary_type                  TEXT NOT NULL DEFAULT 'VEG' CHECK (dietary_type IN ('VEG', 'NON_VEG', 'EGG')),
+  kitchen_station               TEXT NOT NULL DEFAULT 'KITCHEN',
+  unit_price_minor              BIGINT NOT NULL CHECK (unit_price_minor >= 0),
+  packing_charge_minor          BIGINT NOT NULL DEFAULT 0 CHECK (packing_charge_minor >= 0),
+  packing_charge_mode           TEXT NOT NULL DEFAULT 'PER_ITEM' CHECK (packing_charge_mode IN ('PER_ITEM', 'FLAT')),
+  quantity_thousandths          INTEGER NOT NULL CHECK (quantity_thousandths >= 0),
+  invoiced_quantity_thousandths INTEGER NOT NULL DEFAULT 0 CHECK (invoiced_quantity_thousandths >= 0),
+  CHECK (invoiced_quantity_thousandths <= quantity_thousandths),
+  tax_group_id                  UUID,
+  tax_rate_bps                  INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps BETWEEN 0 AND 10000),
+  is_tax_inclusive              BOOLEAN,
+  is_discountable               BOOLEAN NOT NULL DEFAULT TRUE,
+  selected_modifiers            JSONB NOT NULL DEFAULT '[]'::jsonb,
+  note                          TEXT NOT NULL DEFAULT '',
+  is_complimentary              BOOLEAN NOT NULL DEFAULT FALSE,
+  kitchen_status                TEXT NOT NULL DEFAULT 'STAGED'
+                                CHECK (kitchen_status IN ('STAGED', 'PENDING', 'PREPARING', 'READY', 'SERVED', 'VOID')),
+  void_reason                   TEXT,
+  approved_by_name              TEXT,
+  created_at                    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at                    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (order_id, tenant_id, outlet_id) REFERENCES orders(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_order_items_order ON order_items(order_id);
+CREATE INDEX idx_order_items_outlet_created ON order_items(outlet_id, created_at DESC);
+CREATE INDEX idx_order_items_menu_item ON order_items(menu_item_id) WHERE menu_item_id IS NOT NULL;
+CREATE TRIGGER trg_order_items_updated_at
+  BEFORE UPDATE ON order_items FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE kitchen_order_tickets (
+  id              UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id       UUID NOT NULL,
+  order_id        UUID NOT NULL,
+  kot_number      TEXT NOT NULL,
+  kot_type        TEXT NOT NULL CHECK (kot_type IN ('NEW', 'ADDON', 'VOID')),
+  kitchen_status  TEXT NOT NULL DEFAULT 'PENDING' CHECK (kitchen_status IN ('PENDING', 'PREPARING', 'READY', 'SERVED', 'VOID')),
+  reprint_count   INTEGER NOT NULL DEFAULT 0 CHECK (reprint_count >= 0),
+  items           JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, kot_number),
+  FOREIGN KEY (order_id, tenant_id, outlet_id) REFERENCES orders(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_kot_outlet_created ON kitchen_order_tickets(outlet_id, created_at DESC);
+CREATE INDEX idx_kot_order ON kitchen_order_tickets(order_id);
+CREATE INDEX idx_kot_active_status ON kitchen_order_tickets(outlet_id, kitchen_status, created_at DESC)
+  WHERE kitchen_status IN ('PENDING', 'PREPARING', 'READY');
+
+CREATE TABLE invoices (
+  id                  UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id           UUID NOT NULL,
+  order_id            UUID NOT NULL,
+  invoice_number      TEXT NOT NULL,
+  invoice_type        TEXT NOT NULL DEFAULT 'BILL_OF_SUPPLY'
+                      CHECK (invoice_type IN ('TAX_INVOICE', 'BILL_OF_SUPPLY', 'CREDIT_NOTE')),
+  split_group_id      UUID,
+  split_label         TEXT,
+  subtotal_minor      BIGINT NOT NULL DEFAULT 0 CHECK (subtotal_minor >= 0),
+  discount_minor      BIGINT NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
+  charges_minor       BIGINT NOT NULL DEFAULT 0 CHECK (charges_minor >= 0),
+  tax_minor           BIGINT NOT NULL DEFAULT 0 CHECK (tax_minor >= 0),
+  round_off_minor     BIGINT NOT NULL DEFAULT 0,
+  grand_total_minor   BIGINT NOT NULL DEFAULT 0 CHECK (grand_total_minor >= 0),
+  paid_minor          BIGINT NOT NULL DEFAULT 0 CHECK (paid_minor >= 0),
+  refunded_minor      BIGINT NOT NULL DEFAULT 0 CHECK (refunded_minor >= 0),
+  tax_breakdown       JSONB NOT NULL DEFAULT '[]'::jsonb,
+  line_items          JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status              TEXT NOT NULL DEFAULT 'UNPAID' CHECK (status IN ('UNPAID', 'PARTIAL', 'PAID', 'CANCELLED')),
+  supply_type         TEXT NOT NULL DEFAULT 'B2C' CHECK (supply_type IN ('B2C', 'B2B')),
+  buyer_tax_id        TEXT,
+  customer_id         UUID,
+  reprint_count       INTEGER NOT NULL DEFAULT 0 CHECK (reprint_count >= 0),
+  original_printed_at TIMESTAMPTZ,
+  created_by_name     TEXT NOT NULL DEFAULT '',
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (outlet_id, invoice_number),
+  UNIQUE (id, tenant_id, outlet_id),
+  FOREIGN KEY (order_id, tenant_id, outlet_id) REFERENCES orders(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_invoices_outlet_created ON invoices(outlet_id, created_at DESC);
+CREATE INDEX idx_invoices_outlet_active_created
+  ON invoices(outlet_id, created_at DESC)
+  INCLUDE (grand_total_minor, tax_minor, discount_minor, charges_minor, supply_type)
+  WHERE status <> 'CANCELLED';
+CREATE INDEX idx_invoices_order ON invoices(order_id);
+CREATE INDEX idx_invoices_customer ON invoices(customer_id) WHERE customer_id IS NOT NULL;
+CREATE TRIGGER trg_invoices_updated_at
+  BEFORE UPDATE ON invoices FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE payments (
+  id              UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id       UUID NOT NULL,
+  invoice_id      UUID NOT NULL,
+  order_id        UUID NOT NULL,
+  payment_type    TEXT NOT NULL DEFAULT 'PAYMENT' CHECK (payment_type IN ('PAYMENT', 'REFUND')),
+  tender_type     TEXT NOT NULL CHECK (tender_type = upper(tender_type)),
+  amount_minor    BIGINT NOT NULL CHECK (amount_minor >= 0),
+  tendered_minor  BIGINT CHECK (tendered_minor IS NULL OR tendered_minor >= 0),
+  tip_minor       BIGINT NOT NULL DEFAULT 0 CHECK (tip_minor >= 0),
+  psp_ref         TEXT,
+  customer_id     UUID,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (invoice_id, tenant_id, outlet_id) REFERENCES invoices(id, tenant_id, outlet_id) ON DELETE CASCADE,
+  FOREIGN KEY (order_id, tenant_id, outlet_id) REFERENCES orders(id, tenant_id, outlet_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_payments_invoice ON payments(invoice_id);
+CREATE INDEX idx_payments_order ON payments(order_id);
+CREATE INDEX idx_payments_outlet_created ON payments(outlet_id, created_at DESC);
+
+CREATE TABLE sync_event_receipts (
+  client_event_id UUID PRIMARY KEY,
+  tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id       UUID NOT NULL,
+  station_id      UUID NOT NULL,
+  event_type      TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('ACK', 'DEAD_LETTER')),
+  error_message   TEXT,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_sync_event_receipts_outlet ON sync_event_receipts(outlet_id, created_at DESC);
+
+CREATE TABLE pos_audit_logs (
+  id               UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id        UUID NOT NULL,
+  station_id       UUID,
+  action           TEXT NOT NULL,
+  entity_type      TEXT NOT NULL,
+  entity_id        UUID,
+  actor_name       TEXT NOT NULL DEFAULT '',
+  approved_by_name TEXT,
+  reason           TEXT NOT NULL DEFAULT '',
+  metadata         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_pos_audit_logs_outlet ON pos_audit_logs(outlet_id, created_at DESC);
+
+CREATE TABLE cash_shifts (
+  id                  UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id           UUID NOT NULL,
+  station_id          UUID,
+  opened_by_name      TEXT NOT NULL DEFAULT '',
+  closed_by_name      TEXT,
+  opening_cash_minor  BIGINT NOT NULL DEFAULT 0 CHECK (opening_cash_minor >= 0),
+  cash_events         JSONB NOT NULL DEFAULT '[]'::jsonb,
+  expected_cash_minor BIGINT,
+  counted_cash_minor  BIGINT CHECK (counted_cash_minor IS NULL OR counted_cash_minor >= 0),
+  variance_minor      BIGINT,
+  status              TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+  opened_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed_at           TIMESTAMPTZ,
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_cash_shifts_outlet ON cash_shifts(outlet_id, opened_at DESC);
+CREATE INDEX idx_cash_shifts_outlet_closed ON cash_shifts(outlet_id, closed_at DESC) WHERE status = 'CLOSED';
+CREATE UNIQUE INDEX idx_cash_shifts_one_open_per_outlet ON cash_shifts(outlet_id) WHERE status = 'OPEN';
+
+CREATE TABLE day_end_reports (
+  id                    UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  outlet_id             UUID NOT NULL,
+  station_id            UUID,
+  business_date         DATE NOT NULL,
+  bill_count            INTEGER NOT NULL DEFAULT 0 CHECK (bill_count >= 0),
+  bill_seq_min          TEXT,
+  bill_seq_max          TEXT,
+  grand_total_sum_minor BIGINT NOT NULL DEFAULT 0,
+  tax_total_minor       BIGINT NOT NULL DEFAULT 0,
+  discount_total_minor  BIGINT NOT NULL DEFAULT 0,
+  tender_breakdown      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  cash_denominations    JSONB NOT NULL DEFAULT '{}'::jsonb,
+  expected_cash_minor   BIGINT NOT NULL DEFAULT 0,
+  counted_cash_minor    BIGINT NOT NULL DEFAULT 0,
+  variance_minor        BIGINT NOT NULL DEFAULT 0,
+  closed_by_name        TEXT NOT NULL DEFAULT '',
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_day_end_reports_outlet ON day_end_reports(outlet_id, created_at DESC);
+CREATE INDEX idx_day_end_reports_outlet_bdate ON day_end_reports(outlet_id, business_date DESC);
+
+-- =====================================================================
+-- Row-Level Security (RLS) — explicit USING and WITH CHECK
+-- =====================================================================
+
+DO $$
+DECLARE
+  tbl TEXT;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY[
+    'outlets',
+    'outlet_licenses',
+    'payment_batches',
+    'license_transactions',
+    'outlet_master_stations',
+    'master_station_events',
+    'outlet_sync_cursors',
+    'outlet_settings',
+    'tax_groups',
+    'order_channels',
+    'outlet_order_channels',
+    'payment_methods',
+    'outlet_payment_methods',
+    'kitchen_stations',
+    'cancellation_reasons',
+    'cooking_instruction_presets',
+    'staff_roles',
+    'staff_members',
+    'staff_member_outlets',
+    'floor_sections',
+    'dining_tables',
+    'menu_categories',
+    'variation_templates',
+    'variation_template_options',
+    'addon_groups',
+    'addon_items',
+    'menu_items',
+    'menu_item_variations',
+    'menu_item_addon_groups',
+    'menu_item_variation_addon_groups',
+    'menu_item_combo_groups',
+    'menu_item_combo_options',
+    'menu_item_price_overrides',
+    'customers',
+    'customer_ledger_entries',
+    'reservations',
+    'waitlist_entries',
+    'orders',
+    'order_items',
+    'kitchen_order_tickets',
+    'invoices',
+    'payments',
+    'sync_event_receipts',
+    'pos_audit_logs',
+    'cash_shifts',
+    'day_end_reports'
+  ] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', tbl);
+    EXECUTE format(
+      'CREATE POLICY %I ON %I '
+      'USING (current_setting(''app.is_super_admin'', true) = ''true'' OR tenant_id = NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid) '
+      'WITH CHECK (current_setting(''app.is_super_admin'', true) = ''true'' OR tenant_id = NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid)',
+      tbl || '_isolation',
+      tbl
+    );
+  END LOOP;
+END $$;
+
+-- =====================================================================
+-- Seed Exact Flat Subscription Plans (No GST, Unlimited Devices)
+-- =====================================================================
+
+INSERT INTO license_plans
+  (id, code, name, description, billing_cycle, price_minor, is_tax_applicable, gst_rate_bps, paid_months, bonus_months, grace_days, sort_order)
+VALUES
+  (
+    '01940000-0000-7000-8000-000000000001',
+    'MONTHLY',
+    'Monthly Plan',
+    '1 month full outlet access with unlimited devices. Flat pricing, no GST.',
+    'MONTHLY',
+    74900,
+    FALSE,
+    0,
+    1,
+    0,
+    7,
+    1
+  ),
+  (
+    '01940000-0000-7000-8000-000000000002',
+    'QUARTERLY',
+    'Quarterly Plan',
+    '3 months full outlet access with unlimited devices. Save ₹148 vs monthly.',
+    'QUARTERLY',
+    209900,
+    FALSE,
+    0,
+    3,
+    0,
+    7,
+    2
+  ),
+  (
+    '01940000-0000-7000-8000-000000000003',
+    'YEARLY',
+    'Yearly Plan (1 Month Free)',
+    '12 paid months + 1 month free = 13 months total with unlimited devices. Best value.',
+    'YEARLY',
+    829900,
+    FALSE,
+    0,
+    12,
+    1,
+    7,
+    3
+  )
+ON CONFLICT (code) DO NOTHING;

@@ -27,7 +27,7 @@ pub async fn heartbeat(
 ) -> AppResult<Json<HeartbeatResponse>> {
     let ip = extract_client_ip(&headers);
     let now = Utc::now();
-
+    let _client_proto = crate::protocol::check_protocol_compat(&headers)?;
     verify_station_pop(&headers, station.station_id, &station.pubkey_b64, now.timestamp())?;
     station.require_active()?;
 
@@ -125,6 +125,9 @@ pub async fn heartbeat(
         license,
         license_lease_jwt: lease_jwt,
         server_time_utc: now,
+        protocol_version: crate::protocol::PROTOCOL_VERSION,
+        min_protocol_version: crate::protocol::MIN_SUPPORTED_PROTOCOL_VERSION,
+        capabilities: crate::protocol::capabilities_vec(),
         app_update,
         sync_cursors,
         new_station_token,
@@ -202,6 +205,7 @@ pub async fn station_events(
     station: StationAuth,
 ) -> AppResult<impl IntoResponse> {
     let now = Utc::now();
+    let _client_proto = crate::protocol::check_protocol_compat(&headers)?;
     verify_station_pop(&headers, station.station_id, &station.pubkey_b64, now.timestamp())?;
     station.require_active()?;
 

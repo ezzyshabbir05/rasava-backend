@@ -28,6 +28,7 @@ pub async fn pairing_init(
     headers: HeaderMap,
     Json(req): Json<PairingInitRequest>,
 ) -> AppResult<(StatusCode, Json<PairingInitResponse>)> {
+    let _client_proto = crate::protocol::check_protocol_compat(&headers)?;
     let ip = extract_client_ip(&headers);
     let ip_key = ip.as_deref().unwrap_or("unknown");
 
@@ -36,8 +37,8 @@ pub async fn pairing_init(
     if verifying_key_from_b64(&req.device_pubkey_b64).is_err() {
         record_pairing_attempt(&state.db, "INIT", ip_key, None, "BAD_PUBKEY", None).await;
         return Err(AppError::bad_request(
-            "INVALID_PUBKEY",
-            "Public key must be a valid base64url-encoded 32-byte Ed25519 key",
+            "INVALID_TERMINAL_KEY",
+            "Invalid terminal security key.",
         ));
     }
     let hw_hash = validate_hardware_hash(req.hardware_id_hash.as_deref())?;
@@ -132,11 +133,13 @@ pub async fn pairing_init(
 /// Cancels an active pending pairing request from the initiating billing PC using its private `poll_secret`.
 pub async fn pairing_cancel(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<PairingPollRequest>,
 ) -> AppResult<StatusCode> {
+    let _client_proto = crate::protocol::check_protocol_compat(&headers)?;
     let poll_raw = req.poll_secret.trim();
     if poll_raw.is_empty() {
-        return Err(AppError::bad_request("MISSING_POLL_SECRET", "poll_secret is required"));
+        return Err(AppError::bad_request("MISSING_SESSION_TOKEN", "Pairing session token is missing."));
     }
     let poll_hash = hash_poll_secret(poll_raw);
     sqlx::query(
@@ -156,10 +159,11 @@ pub async fn pairing_poll(
     headers: HeaderMap,
     Json(req): Json<PairingPollRequest>,
 ) -> AppResult<Json<PairingPollResponse>> {
+    let _client_proto = crate::protocol::check_protocol_compat(&headers)?;
     let ip = extract_client_ip(&headers);
     let poll_raw = req.poll_secret.trim();
     if poll_raw.is_empty() {
-        return Err(AppError::bad_request("MISSING_POLL_SECRET", "poll_secret is required"));
+        return Err(AppError::bad_request("MISSING_SESSION_TOKEN", "Pairing session token is missing."));
     }
     let poll_hash = hash_poll_secret(poll_raw);
     let now = Utc::now();
@@ -184,7 +188,7 @@ pub async fn pairing_poll(
         r#"
         SELECT
           id, status::text, device_pubkey_b64, hardware_id_hash, hostname, os_info, app_version,
-          approved_tenant_id, approved_outlet_id, approved_by, is_same_hardware, rejected_reason, expires_at
+          approved_tenant_id, approved_outlet_id, approved_by_user_id, is_same_hardware, rejected_reason, expires_at
         FROM pairing_requests
         WHERE poll_secret_hash = $1
         FOR UPDATE
@@ -204,7 +208,7 @@ pub async fn pairing_poll(
         app_version,
         approved_tenant_id,
         approved_outlet_id,
-        approved_by,
+        approved_by_user_id,
         is_same_hw,
         rejected_reason,
         expires_at,
@@ -392,7 +396,7 @@ pub async fn pairing_poll(
         hostname.as_deref(),
         hw_hash.as_deref(),
         ip.as_deref(),
-        approved_by,
+        approved_by_user_id,
         Some("STATION"),
         Some(reason),
     )
@@ -402,7 +406,7 @@ pub async fn pairing_poll(
         &mut tx,
         Some(tenant_id),
         Some(outlet_id),
-        approved_by,
+        approved_by_user_id,
         Some("STATION"),
         event_type,
         "master_station",

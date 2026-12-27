@@ -54,7 +54,7 @@ pub struct ItemMixRow {
     pub item_name: String,
     pub category_name: String,
     pub dietary_type: String,
-    pub qty_thousandths: i64,
+    pub quantity_thousandths: i64,
     pub gross_minor: i64,
     pub void_count: i64,
 }
@@ -105,7 +105,7 @@ pub struct CashShiftReportRow {
 #[derive(Debug, Serialize, FromRow)]
 pub struct ZReportRow {
     pub id: Uuid,
-    pub business_date: String,
+    pub business_date: NaiveDate,
     pub bill_count: i32,
     pub bill_seq_min: Option<String>,
     pub bill_seq_max: Option<String>,
@@ -115,7 +115,7 @@ pub struct ZReportRow {
     pub expected_cash_minor: i64,
     pub counted_cash_minor: i64,
     pub variance_minor: i64,
-    pub tender_breakdown_json: serde_json::Value,
+    pub tender_breakdown: serde_json::Value,
     pub closed_by_name: String,
     pub created_at: DateTime<Utc>,
 }
@@ -200,7 +200,7 @@ async fn load_sales_summary_tx(
     let channels = sqlx::query_as::<_, ChannelBreakdownRow>(
         r#"
         SELECT
-          o.channel_code,
+          o.order_channel_code,
           COUNT(DISTINCT i.id)::bigint AS order_count,
           COALESCE(SUM(i.grand_total_minor), 0)::bigint AS gross_sales_minor
         FROM invoices i
@@ -209,7 +209,7 @@ async fn load_sales_summary_tx(
           AND i.status <> 'CANCELLED'
           AND i.created_at >= $2
           AND i.created_at < $3
-        GROUP BY o.channel_code
+        GROUP BY o.order_channel_code
         ORDER BY gross_sales_minor DESC
         "#,
     )
@@ -313,9 +313,9 @@ pub async fn get_item_mix(
           oi.item_name,
           oi.category_name,
           oi.dietary_type,
-          COALESCE(SUM(oi.qty_thousandths) FILTER (WHERE oi.kot_status <> 'VOID' AND NOT oi.is_complimentary), 0)::bigint AS qty_thousandths,
-          COALESCE(SUM((oi.unit_price_minor * oi.qty_thousandths) / 1000) FILTER (WHERE oi.kot_status <> 'VOID' AND NOT oi.is_complimentary), 0)::bigint AS gross_minor,
-          COUNT(*) FILTER (WHERE oi.kot_status = 'VOID')::bigint AS void_count
+          COALESCE(SUM(oi.quantity_thousandths) FILTER (WHERE oi.kitchen_status <> 'VOID' AND NOT oi.is_complimentary), 0)::bigint AS quantity_thousandths,
+          COALESCE(SUM((oi.unit_price_minor * oi.quantity_thousandths) / 1000) FILTER (WHERE oi.kitchen_status <> 'VOID' AND NOT oi.is_complimentary), 0)::bigint AS gross_minor,
+          COUNT(*) FILTER (WHERE oi.kitchen_status = 'VOID')::bigint AS void_count
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
         WHERE oi.outlet_id = $1
@@ -347,7 +347,7 @@ pub async fn get_tax_report(
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     let rows: Vec<(String, i64, i64, serde_json::Value)> = sqlx::query_as(
         r#"
-        SELECT supply_type, grand_total_minor, tax_minor, tax_breakdown_json
+        SELECT supply_type, grand_total_minor, tax_minor, tax_breakdown
         FROM invoices
         WHERE outlet_id = $1
           AND status <> 'CANCELLED'
@@ -498,7 +498,7 @@ pub async fn get_z_reports(
           id, business_date, bill_count, bill_seq_min, bill_seq_max,
           grand_total_sum_minor, tax_total_minor, discount_total_minor,
           expected_cash_minor, counted_cash_minor, variance_minor,
-          tender_breakdown_json, closed_by_name, created_at
+          tender_breakdown, closed_by_name, created_at
         FROM day_end_reports
         WHERE outlet_id = $1 AND created_at >= $2 AND created_at < $3
         ORDER BY created_at DESC

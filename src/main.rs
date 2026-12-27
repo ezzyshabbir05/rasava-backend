@@ -3,13 +3,16 @@ mod config;
 mod db;
 mod domain;
 mod error;
+mod protocol;
 mod routes;
 mod services;
 mod state;
 
 use anyhow::Result;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use crate::domain::lease::generate_ed25519_keypair_b64;
@@ -27,8 +30,42 @@ use crate::config::AppConfig;
 use crate::db::{create_pool, run_migrations};
 use crate::state::AppState;
 
+/// Preserves client `X-Request-Id` or assigns a UUIDv7, echoes it on every response,
+/// and binds it to the structured tracing span for end-to-end Cloud <-> Terminal debugging.
+async fn request_id_middleware(mut req: Request, next: Next) -> Response {
+    let req_id = req
+        .headers()
+        .get(protocol::REQUEST_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(str::to_string)
+        .unwrap_or_else(|| new_id().to_string());
+    if let Ok(hv) = HeaderValue::from_str(&req_id) {
+        req.headers_mut()
+            .insert(HeaderName::from_static("x-request-id"), hv);
+    }
+    let method = req.method().clone();
+    let uri = req.uri().path().to_string();
+    let span = tracing::info_span!("http_req", request_id = %req_id, %method, path = %uri);
+    let _enter = span.enter();
+    let mut resp = next.run(req).await;
+    if let Ok(hv) = HeaderValue::from_str(&req_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-request-id"), hv);
+    }
+    resp
+}
+
 async fn healthz() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "ok", "service": "rasava-api", "version": env!("CARGO_PKG_VERSION") }))
+    Json(serde_json::json!({
+        "status": "ok",
+        "service": "rasava-api",
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocol_version": protocol::PROTOCOL_VERSION,
+        "min_protocol_version": protocol::MIN_SUPPORTED_PROTOCOL_VERSION,
+        "capabilities": protocol::SERVER_CAPABILITIES,
+    }))
 }
 
 async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
@@ -125,6 +162,54 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets/{id}/reports/tenders", get(routes::reports::get_tender_breakdown))
         .route("/outlets/{id}/reports/shifts", get(routes::reports::get_shifts_report))
         .route("/outlets/{id}/reports/z-reports", get(routes::reports::get_z_reports))
+        // Track 3: Head Office Consolidated Analytics, GSTR-1, Void/Loss, Peak Hours & Accounting Exports
+        .route("/ho/reports/summary", get(routes::analytics::ho_reports_summary))
+        .route("/ho/reports/audit-feed", get(routes::analytics::ho_audit_feed))
+        .route("/outlets/{id}/reports/gstr1", get(routes::analytics::get_gstr1_report))
+        .route("/outlets/{id}/reports/leakage", get(routes::analytics::get_leakage_report))
+        .route("/outlets/{id}/reports/peak-hours", get(routes::analytics::get_peak_hours))
+        .route("/outlets/{id}/reports/accounting-export", get(routes::analytics::get_accounting_export))
+        // Track 2: Inventory, Recipes (BOM), Procurement & COGS
+        .route(
+            "/outlets/{id}/inventory/materials",
+            get(routes::inventory::list_raw_materials).post(routes::inventory::upsert_raw_material),
+        )
+        .route(
+            "/outlets/{id}/inventory/materials/{mat_id}/adjust",
+            post(routes::inventory::adjust_raw_material_stock),
+        )
+        .route("/outlets/{id}/inventory/movements", get(routes::inventory::list_stock_movements))
+        .route(
+            "/outlets/{id}/inventory/recipes",
+            get(routes::inventory::list_recipes).post(routes::inventory::upsert_recipe),
+        )
+        .route(
+            "/outlets/{id}/inventory/wastage",
+            get(routes::inventory::list_wastage).post(routes::inventory::create_wastage),
+        )
+        .route(
+            "/outlets/{id}/inventory/stock-counts",
+            get(routes::inventory::list_stock_counts).post(routes::inventory::create_stock_count),
+        )
+        .route(
+            "/inventory/transfers",
+            get(routes::inventory::list_transfers).post(routes::inventory::create_and_dispatch_transfer),
+        )
+        .route("/inventory/transfers/{id}/receive", post(routes::inventory::receive_transfer))
+        .route("/outlets/{id}/reports/cogs", get(routes::inventory::get_cogs_report))
+        .route("/outlets/{id}/reports/stock-valuation", get(routes::inventory::get_stock_valuation))
+        .route(
+            "/procurement/suppliers",
+            get(routes::procurement::list_suppliers).post(routes::procurement::upsert_supplier),
+        )
+        .route(
+            "/outlets/{id}/procurement/purchase-orders",
+            get(routes::procurement::list_purchase_orders).post(routes::procurement::create_purchase_order),
+        )
+        .route(
+            "/outlets/{id}/procurement/grns",
+            get(routes::procurement::list_grns).post(routes::procurement::create_grn),
+        )
         .route("/receipts/{id}", get(routes::outlets_billing::get_receipt))
         .route(
             "/outlets/{id}/master-station",
@@ -281,7 +366,9 @@ fn build_router(state: AppState) -> Router {
         .route("/admin/outlets/{id}/audit-logs", get(routes::admin::list_outlet_audit_logs))
         .route("/admin/license-transactions/{id}/void", post(routes::admin_licenses::void_license_transaction))
         .route("/admin/plans/{id}", patch(routes::admin::update_plan))
-        .route("/admin/audit-logs", get(routes::admin::list_audit_logs));
+        .route("/admin/audit-logs", get(routes::admin::list_audit_logs))
+        .route("/admin/sync/dead-letters", get(routes::admin::list_sync_dead_letters))
+        .route("/admin/sync/dead-letters/{id}", delete(routes::admin::dismiss_sync_dead_letter));
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -297,6 +384,7 @@ fn build_router(state: AppState) -> Router {
             HeaderValue::from_static("DENY"),
         ))
         .layer(cors)
+        .layer(middleware::from_fn(request_id_middleware))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -345,13 +433,13 @@ async fn main() -> Result<()> {
             let _ = sqlx::query("DELETE FROM idempotency_keys WHERE expires_at < now()")
                 .execute(&cleanup_db)
                 .await;
-            let _ = sqlx::query("DELETE FROM pairing_attempts WHERE attempted_at < now() - interval '30 days'")
+            let _ = sqlx::query("DELETE FROM pairing_attempts WHERE created_at < now() - interval '30 days'")
                 .execute(&cleanup_db)
                 .await;
             let _ = sqlx::query("DELETE FROM pairing_requests WHERE expires_at < now() - interval '1 day'")
                 .execute(&cleanup_db)
                 .await;
-            let _ = sqlx::query("DELETE FROM auth_attempts WHERE attempted_at < now() - interval '30 days'")
+            let _ = sqlx::query("DELETE FROM auth_attempts WHERE created_at < now() - interval '30 days'")
                 .execute(&cleanup_db)
                 .await;
             let _ = sqlx::query("DELETE FROM user_sessions WHERE (expires_at < now() - interval '30 days') OR (revoked_at < now() - interval '30 days')")

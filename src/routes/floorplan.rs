@@ -30,7 +30,7 @@ pub struct DiningTableDto {
     pub outlet_id: Uuid,
     pub section_id: Uuid,
     pub table_code: String,
-    pub capacity: i16,
+    pub seat_capacity: i16,
     pub display_order: i16,
     pub is_active: bool,
     pub version: i64,
@@ -102,7 +102,7 @@ pub async fn load_tables_bundle(
 
     let tables = sqlx::query_as::<_, DiningTableDto>(
         r#"
-        SELECT id, outlet_id, section_id, table_code, capacity, display_order, is_active, version
+        SELECT id, outlet_id, section_id, table_code, seat_capacity, display_order, is_active, version
         FROM dining_tables
         WHERE outlet_id = $1
         ORDER BY display_order ASC, table_code ASC
@@ -270,10 +270,10 @@ pub async fn create_table(
     let dto = sqlx::query_as::<_, DiningTableDto>(
         r#"
         INSERT INTO dining_tables
-          (id, tenant_id, outlet_id, section_id, table_code, capacity, display_order, is_active, version)
+          (id, tenant_id, outlet_id, section_id, table_code, seat_capacity, display_order, is_active, version)
         VALUES
           ($1, $2, $3, $4, $5, $6, $7, $8, 1)
-        RETURNING id, outlet_id, section_id, table_code, capacity, display_order, is_active, version
+        RETURNING id, outlet_id, section_id, table_code, seat_capacity, display_order, is_active, version
         "#,
     )
     .bind(new_id())
@@ -316,7 +316,7 @@ pub async fn bulk_create_tables(
         let code = format!("{prefix}{num}");
         let res = sqlx::query(
             r#"
-            INSERT INTO dining_tables (id, tenant_id, outlet_id, section_id, table_code, capacity, display_order, is_active, version)
+            INSERT INTO dining_tables (id, tenant_id, outlet_id, section_id, table_code, seat_capacity, display_order, is_active, version)
             VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 1)
             ON CONFLICT (outlet_id, table_code) DO NOTHING
             "#,
@@ -365,12 +365,12 @@ pub async fn update_table(
         UPDATE dining_tables SET
           section_id    = $2,
           table_code    = $3,
-          capacity      = COALESCE($4, capacity),
+          seat_capacity = COALESCE($4, seat_capacity),
           display_order = COALESCE($5, display_order),
           is_active     = COALESCE($6, is_active),
           version       = version + 1
         WHERE id = $1
-        RETURNING id, outlet_id, section_id, table_code, capacity, display_order, is_active, version
+        RETURNING id, outlet_id, section_id, table_code, seat_capacity, display_order, is_active, version
         "#,
     )
     .bind(table_id)

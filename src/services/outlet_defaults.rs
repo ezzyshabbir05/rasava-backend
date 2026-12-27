@@ -52,7 +52,7 @@ pub async fn ensure_outlet_defaults(
     for (name, regime, comps, inclusive, is_def) in default_taxes {
         sqlx::query(
             r#"
-            INSERT INTO tax_groups (id, tenant_id, name, tax_regime, components_json, is_inclusive, is_default)
+            INSERT INTO tax_groups (id, tenant_id, name, tax_regime, components, is_inclusive, is_default)
             VALUES ($1, $2, $3, $4, $5, $6, $7)
             ON CONFLICT (tenant_id, name) DO NOTHING
             "#,
@@ -108,9 +108,9 @@ pub async fn ensure_outlet_defaults(
     ] {
         sqlx::query(
             r#"
-            INSERT INTO outlet_order_channels (outlet_id, channel_code, tenant_id, is_enabled, display_order)
+            INSERT INTO outlet_order_channels (outlet_id, order_channel_code, tenant_id, is_enabled, display_order)
             VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (outlet_id, channel_code) DO NOTHING
+            ON CONFLICT (outlet_id, order_channel_code) DO NOTHING
             "#,
         )
         .bind(outlet_id)
@@ -122,7 +122,7 @@ pub async fn ensure_outlet_defaults(
         .await?;
     }
 
-    for (code, name, is_credit, req_ref, req_cust, order) in [
+    for (code, name, is_credit_account, req_ref, req_cust, order) in [
         ("CASH", "Cash", false, false, false, 1i16),
         ("UPI", "UPI", false, true, false, 2i16),
         ("CARD", "Card", false, true, false, 3i16),
@@ -131,7 +131,7 @@ pub async fn ensure_outlet_defaults(
     ] {
         sqlx::query(
             r#"
-            INSERT INTO payment_methods (id, tenant_id, code, name, is_credit, requires_reference, requires_customer, display_order)
+            INSERT INTO payment_methods (id, tenant_id, code, name, is_credit_account, requires_reference, requires_customer, display_order)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             ON CONFLICT (tenant_id, code) DO NOTHING
             "#,
@@ -140,7 +140,7 @@ pub async fn ensure_outlet_defaults(
         .bind(tenant_id)
         .bind(code)
         .bind(name)
-        .bind(is_credit)
+        .bind(is_credit_account)
         .bind(req_ref)
         .bind(req_cust)
         .bind(order)
@@ -149,9 +149,9 @@ pub async fn ensure_outlet_defaults(
 
         sqlx::query(
             r#"
-            INSERT INTO outlet_payment_methods (outlet_id, method_code, tenant_id, is_enabled, display_order)
+            INSERT INTO outlet_payment_methods (outlet_id, payment_method_code, tenant_id, is_enabled, display_order)
             VALUES ($1, $2, $3, TRUE, $4)
-            ON CONFLICT (outlet_id, method_code) DO NOTHING
+            ON CONFLICT (outlet_id, payment_method_code) DO NOTHING
             "#,
         )
         .bind(outlet_id)
@@ -231,7 +231,7 @@ pub async fn ensure_outlet_defaults(
     }
 
     for (name, desc, is_sys, is_super, perms, max_disc, max_void) in [
-        ("Owner", "Full outlet control", true, true, serde_json::json!(["*"]), 100.0f64, 100_000_000_i64),
+        ("Owner", "Full outlet control", true, true, serde_json::json!(["*"]), 10_000_i32, 100_000_000_i64),
         (
             "Manager",
             "Daily ops, discounts, cancellations & day-end",
@@ -242,7 +242,7 @@ pub async fn ensure_outlet_defaults(
                 "pos.discount", "kds.manage", "menu.manage", "reports.view",
                 "customers.manage", "reservations.manage"
             ]),
-            50.0f64,
+            5_000_i32,
             500_000i64,
         ),
         (
@@ -251,15 +251,15 @@ pub async fn ensure_outlet_defaults(
             true,
             false,
             serde_json::json!(["pos.order", "pos.settle", "pos.discount", "customers.manage", "reservations.manage"]),
-            10.0f64,
+            1_000_i32,
             0i64,
         ),
-        ("Captain", "Table orders & KOT punching", true, false, serde_json::json!(["pos.order", "kds.manage", "reservations.manage"]), 0.0f64, 0i64),
-        ("Chef", "Kitchen Display (KDS) only", true, false, serde_json::json!(["kds.manage"]), 0.0f64, 0i64),
+        ("Captain", "Table orders & KOT punching", true, false, serde_json::json!(["pos.order", "kds.manage", "reservations.manage"]), 0_i32, 0i64),
+        ("Chef", "Kitchen Display (KDS) only", true, false, serde_json::json!(["kds.manage"]), 0_i32, 0i64),
     ] {
         sqlx::query(
             r#"
-            INSERT INTO roles (id, tenant_id, name, description, is_system, is_super_role, permissions_json, max_discount_pct, max_void_minor)
+            INSERT INTO staff_roles (id, tenant_id, name, description, is_system, is_super_role, permissions, max_discount_bps, max_void_minor)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             ON CONFLICT (tenant_id, name) DO NOTHING
             "#,

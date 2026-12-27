@@ -123,8 +123,8 @@ pub async fn fetch_outlet_readiness(
     let active_staff_count: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(DISTINCT sp.id)::bigint
-        FROM staff_profiles sp
-        JOIN staff_outlet_assignments soa ON soa.staff_id = sp.id
+        FROM staff_members sp
+        JOIN staff_member_outlets soa ON soa.staff_member_id = sp.id
         WHERE soa.outlet_id = $1 AND sp.is_active = TRUE
         "#,
     )

@@ -35,6 +35,9 @@ pub async fn server_time() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "server_time_utc": now,
         "server_unix": now.timestamp(),
+        "protocol_version": crate::protocol::PROTOCOL_VERSION,
+        "min_protocol_version": crate::protocol::MIN_SUPPORTED_PROTOCOL_VERSION,
+        "capabilities": crate::protocol::SERVER_CAPABILITIES,
     }))
 }
 
@@ -78,7 +81,7 @@ pub struct OutletSnapshot {
     pub pincode: String,
     pub phone: String,
     pub timezone: String,
-    pub financial_year_start: i16,
+    pub fiscal_year_start_month: i16,
     pub day_cutoff_hour: i16,
 }
 
@@ -141,6 +144,9 @@ pub struct HeartbeatResponse {
     pub license: LicenseSummary,
     pub license_lease_jwt: String,
     pub server_time_utc: DateTime<Utc>,
+    pub protocol_version: u32,
+    pub min_protocol_version: u32,
+    pub capabilities: Vec<&'static str>,
     pub app_update: AppUpdateInfo,
     pub sync_cursors: HeartbeatSyncCursors,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -286,7 +292,7 @@ async fn load_outlet_snapshot(
           id, tenant_id, outlet_code, trade_name, legal_name,
           gstin::text, gst_state_code::text, fssai_number::text,
           address_line1, city, state_name, pincode::text, phone,
-          timezone, financial_year_start, day_cutoff_hour
+          timezone, fiscal_year_start_month, day_cutoff_hour
         FROM outlets
         WHERE id = $1
         "#,
@@ -310,7 +316,7 @@ async fn load_outlet_snapshot(
         pincode: row.11,
         phone: row.12,
         timezone: row.13,
-        financial_year_start: row.14,
+        fiscal_year_start_month: row.14,
         day_cutoff_hour: row.15,
     })
 }

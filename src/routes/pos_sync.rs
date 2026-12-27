@@ -16,6 +16,10 @@ const MAX_SYNC_BATCH: usize = 100;
 
 #[derive(Debug, Deserialize)]
 pub struct SyncPushRequest {
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
+    #[serde(default)]
+    pub app_version: Option<String>,
     pub events: Vec<SyncOutboxEvent>,
 }
 
@@ -61,6 +65,16 @@ fn ledger_balance_delta(entry_type: &str, amount_minor: i64) -> i64 {
         "DEBIT_SALE" => amount_minor,
         "CREDIT_PAYMENT" => -amount_minor,
         _ => 0,
+    }
+}
+
+fn db_sync_err(ctx: &str, err: sqlx::Error) -> String {
+    tracing::error!("sync event failed ({ctx}): {err}");
+    match &err {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("23505") => format!("{ctx}: duplicate record"),
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("23503") => format!("{ctx}: referenced record missing"),
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("23514") => format!("{ctx}: invalid value"),
+        _ => format!("{ctx}: database error"),
     }
 }
 
@@ -113,7 +127,7 @@ async fn apply_event(
             .bind(str_or(payload.get("notes"), ""))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         "CUSTOMER_LEDGER_ENTRY" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing ledger entry id")?;
@@ -122,7 +136,7 @@ async fn apply_event(
             let amount_minor = payload.get("amount_minor").and_then(|v| v.as_i64()).ok_or("Missing amount_minor")?;
             let inserted: Option<(Uuid,)> = sqlx::query_as(
                 r#"
-                INSERT INTO customer_ledger
+                INSERT INTO customer_ledger_entries
                   (id, tenant_id, outlet_id, customer_id, entry_type, amount_minor, reference_id, notes, created_by_name, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 ON CONFLICT (id) DO NOTHING
@@ -141,7 +155,7 @@ async fn apply_event(
             .bind(parse_ts(payload.get("created_at")))
             .fetch_optional(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
 
             // Apply balance delta ONLY when the ledger row is genuinely new (idempotent replay-safe).
             let delta = ledger_balance_delta(&entry_type, amount_minor);
@@ -154,7 +168,7 @@ async fn apply_event(
                 .bind(device.tenant_id)
                 .execute(&mut **tx)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| db_sync_err(event_type, e))?;
             }
         }
         "RESERVATION_UPSERT" => {
@@ -186,20 +200,20 @@ async fn apply_event(
             .bind(str_or(payload.get("notes"), ""))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         "WAITLIST_UPSERT" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing waitlist id")?;
             sqlx::query(
                 r#"
                 INSERT INTO waitlist_entries
-                  (id, tenant_id, outlet_id, guest_name, guest_phone, party_size, quoted_wait_min, table_id, status, notes)
+                  (id, tenant_id, outlet_id, guest_name, guest_phone, party_size, quoted_wait_minutes, table_id, status, notes)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 ON CONFLICT (id) DO UPDATE SET
                   guest_name      = EXCLUDED.guest_name,
                   guest_phone     = EXCLUDED.guest_phone,
                   party_size      = EXCLUDED.party_size,
-                  quoted_wait_min = EXCLUDED.quoted_wait_min,
+                  quoted_wait_minutes = EXCLUDED.quoted_wait_minutes,
                   table_id        = EXCLUDED.table_id,
                   status          = EXCLUDED.status,
                   notes           = EXCLUDED.notes
@@ -211,20 +225,20 @@ async fn apply_event(
             .bind(str_or(payload.get("guest_name"), "Guest"))
             .bind(str_or(payload.get("guest_phone"), ""))
             .bind(payload.get("party_size").and_then(|v| v.as_i64()).unwrap_or(2).clamp(1, 100) as i16)
-            .bind(payload.get("quoted_wait_min").and_then(|v| v.as_i64()).unwrap_or(15).clamp(0, 600) as i16)
+            .bind(payload.get("quoted_wait_minutes").and_then(|v| v.as_i64()).unwrap_or(15).clamp(0, 600) as i16)
             .bind(parse_uuid(payload.get("table_id")))
             .bind(str_or(payload.get("status"), "WAITING"))
             .bind(str_or(payload.get("notes"), ""))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         "ORDER_SNAPSHOT" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing order id")?;
             sqlx::query(
                 r#"
                 INSERT INTO orders
-                  (id, tenant_id, outlet_id, device_id, order_number, channel_code, table_id, table_code,
+                  (id, tenant_id, outlet_id, station_id, order_number, order_channel_code, table_id, table_code,
                    customer_id, guest_name, guest_phone, delivery_address, status, merged_into_order_id,
                    discount_minor, charges_minor, notes, created_by_name, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
@@ -247,7 +261,7 @@ async fn apply_event(
             .bind(device.outlet_id)
             .bind(device.station_id)
             .bind(str_or(payload.get("order_number"), ""))
-            .bind(str_or(payload.get("channel_code"), "DINE_IN"))
+            .bind(str_or(payload.get("order_channel_code"), "DINE_IN"))
             .bind(parse_uuid(payload.get("table_id")))
             .bind(payload.get("table_code").and_then(|v| v.as_str()))
             .bind(parse_uuid(payload.get("customer_id")))
@@ -263,7 +277,7 @@ async fn apply_event(
             .bind(parse_ts(payload.get("created_at")))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
 
             if let Some(items) = payload.get("items").and_then(|v| v.as_array()) {
                 for it in items {
@@ -273,44 +287,55 @@ async fn apply_event(
                     sqlx::query(
                         r#"
                         INSERT INTO order_items
-                          (id, tenant_id, outlet_id, order_id, item_id, item_name, category_name, dietary_type,
-                           kitchen_station, unit_price_minor, qty_thousandths, invoiced_qty_th, tax_group_id,
-                           tax_rate_bps, modifiers_json, note, is_complimentary, kot_status, void_reason, approved_by_name)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+                          (id, tenant_id, outlet_id, order_id, menu_item_id, menu_item_variation_id, variation_name,
+                           item_name, category_name, dietary_type, kitchen_station, unit_price_minor,
+                           packing_charge_minor, packing_charge_mode, quantity_thousandths,
+                           invoiced_quantity_thousandths, tax_group_id, tax_rate_bps, is_tax_inclusive,
+                           is_discountable, selected_modifiers, note, is_complimentary, kitchen_status,
+                           void_reason, approved_by_name)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
                         ON CONFLICT (id) DO UPDATE SET
-                          unit_price_minor = EXCLUDED.unit_price_minor,
-                          qty_thousandths  = EXCLUDED.qty_thousandths,
-                          invoiced_qty_th  = EXCLUDED.invoiced_qty_th,
-                          note             = EXCLUDED.note,
-                          is_complimentary = EXCLUDED.is_complimentary,
-                          kot_status       = EXCLUDED.kot_status,
-                          void_reason      = EXCLUDED.void_reason,
-                          approved_by_name = EXCLUDED.approved_by_name
+                          unit_price_minor              = EXCLUDED.unit_price_minor,
+                          packing_charge_minor          = EXCLUDED.packing_charge_minor,
+                          packing_charge_mode           = EXCLUDED.packing_charge_mode,
+                          quantity_thousandths          = EXCLUDED.quantity_thousandths,
+                          invoiced_quantity_thousandths = EXCLUDED.invoiced_quantity_thousandths,
+                          note                          = EXCLUDED.note,
+                          is_complimentary              = EXCLUDED.is_complimentary,
+                          kitchen_status                = EXCLUDED.kitchen_status,
+                          void_reason                   = EXCLUDED.void_reason,
+                          approved_by_name              = EXCLUDED.approved_by_name
                         "#,
                     )
                     .bind(iid)
                     .bind(device.tenant_id)
                     .bind(device.outlet_id)
                     .bind(id)
-                    .bind(parse_uuid(it.get("item_id")))
+                    .bind(parse_uuid(it.get("menu_item_id")))
+                    .bind(parse_uuid(it.get("menu_item_variation_id")))
+                    .bind(it.get("variation_name").and_then(|v| v.as_str()))
                     .bind(str_or(it.get("item_name"), ""))
                     .bind(str_or(it.get("category_name"), ""))
                     .bind(str_or(it.get("dietary_type"), "VEG"))
                     .bind(str_or(it.get("kitchen_station"), "KITCHEN"))
                     .bind(it.get("unit_price_minor").and_then(|v| v.as_i64()).unwrap_or(0).max(0))
-                    .bind(it.get("qty_thousandths").and_then(|v| v.as_i64()).unwrap_or(1000).max(0) as i32)
-                    .bind(it.get("invoiced_qty_th").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as i32)
+                    .bind(it.get("packing_charge_minor").and_then(|v| v.as_i64()).unwrap_or(0).max(0))
+                    .bind(str_or(it.get("packing_charge_mode"), "PER_ITEM"))
+                    .bind(it.get("quantity_thousandths").and_then(|v| v.as_i64()).unwrap_or(1000).max(0) as i32)
+                    .bind(it.get("invoiced_quantity_thousandths").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as i32)
                     .bind(parse_uuid(it.get("tax_group_id")))
                     .bind(it.get("tax_rate_bps").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
-                    .bind(it.get("modifiers_json").cloned().unwrap_or_else(|| serde_json::json!([])))
+                    .bind(it.get("is_tax_inclusive").and_then(|v| v.as_bool()))
+                    .bind(it.get("is_discountable").and_then(|v| v.as_bool()).unwrap_or(true))
+                    .bind(it.get("selected_modifiers").cloned().unwrap_or_else(|| serde_json::json!([])))
                     .bind(str_or(it.get("note"), ""))
                     .bind(it.get("is_complimentary").and_then(|v| v.as_bool()).unwrap_or(false))
-                    .bind(str_or(it.get("kot_status"), "PENDING"))
+                    .bind(str_or(it.get("kitchen_status"), "PENDING"))
                     .bind(it.get("void_reason").and_then(|v| v.as_str()))
                     .bind(it.get("approved_by_name").and_then(|v| v.as_str()))
                     .execute(&mut **tx)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| db_sync_err(event_type, e))?;
                 }
             }
         }
@@ -321,17 +346,17 @@ async fn apply_event(
             if kot_number.trim().is_empty() {
                 return Err("Missing kot_number".into());
             }
-            let items_json = payload.get("items_json").cloned();
-            let kds_status = payload.get("kds_status").and_then(|v| v.as_str()).unwrap_or("PENDING");
+            let items = payload.get("items").cloned();
+            let kitchen_status = payload.get("kitchen_status").and_then(|v| v.as_str()).unwrap_or("PENDING");
             sqlx::query(
                 r#"
-                INSERT INTO kots
-                  (id, tenant_id, outlet_id, order_id, kot_number, kot_type, kds_status, reprint_count, items_json, created_by_name, created_at)
+                INSERT INTO kitchen_order_tickets
+                  (id, tenant_id, outlet_id, order_id, kot_number, kot_type, kitchen_status, reprint_count, items, created_by_name, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, '[]'::jsonb), $10, $11)
                 ON CONFLICT (id) DO UPDATE SET
-                  kds_status    = EXCLUDED.kds_status,
-                  reprint_count = GREATEST(kots.reprint_count, EXCLUDED.reprint_count),
-                  items_json    = CASE WHEN $9 IS NOT NULL AND jsonb_array_length($9) > 0 THEN $9 ELSE kots.items_json END
+                  kitchen_status = EXCLUDED.kitchen_status,
+                  reprint_count  = GREATEST(kitchen_order_tickets.reprint_count, EXCLUDED.reprint_count),
+                  items          = CASE WHEN $9 IS NOT NULL AND jsonb_array_length($9) > 0 THEN $9 ELSE kitchen_order_tickets.items END
                 "#,
             )
             .bind(id)
@@ -340,14 +365,14 @@ async fn apply_event(
             .bind(order_id)
             .bind(&kot_number)
             .bind(str_or(payload.get("kot_type"), "NEW"))
-            .bind(kds_status)
+            .bind(kitchen_status)
             .bind(payload.get("reprint_count").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
-            .bind(items_json)
+            .bind(items)
             .bind(str_or(payload.get("created_by_name"), ""))
             .bind(parse_ts(payload.get("created_at")))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         "INVOICE_RECORD" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing invoice id")?;
@@ -364,17 +389,21 @@ async fn apply_event(
                 INSERT INTO invoices
                   (id, tenant_id, outlet_id, order_id, invoice_number, invoice_type, split_group_id, split_label,
                    subtotal_minor, discount_minor, charges_minor, tax_minor, round_off_minor, grand_total_minor,
-                   paid_minor, refunded_minor, tax_breakdown_json, lines_json, status, supply_type, buyer_tax_id,
-                   customer_id, reprint_count, created_by_name, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+                   paid_minor, refunded_minor, tax_breakdown, line_items, status, supply_type, buyer_tax_id,
+                   customer_id, original_invoice_id, refund_reason, reprint_count, original_printed_at,
+                   created_by_name, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
                 ON CONFLICT (id) DO UPDATE SET
-                  paid_minor     = GREATEST(invoices.paid_minor, EXCLUDED.paid_minor),
-                  refunded_minor = GREATEST(invoices.refunded_minor, EXCLUDED.refunded_minor),
-                  status         = CASE WHEN invoices.status = 'CANCELLED' THEN 'CANCELLED' ELSE EXCLUDED.status END,
-                  supply_type    = EXCLUDED.supply_type,
-                  buyer_tax_id   = COALESCE(EXCLUDED.buyer_tax_id, invoices.buyer_tax_id),
-                  customer_id    = COALESCE(EXCLUDED.customer_id, invoices.customer_id),
-                  reprint_count  = GREATEST(invoices.reprint_count, EXCLUDED.reprint_count)
+                  paid_minor          = GREATEST(invoices.paid_minor, EXCLUDED.paid_minor),
+                  refunded_minor      = GREATEST(invoices.refunded_minor, EXCLUDED.refunded_minor),
+                  status              = CASE WHEN invoices.status = 'CANCELLED' THEN 'CANCELLED' ELSE EXCLUDED.status END,
+                  supply_type         = EXCLUDED.supply_type,
+                  buyer_tax_id        = COALESCE(EXCLUDED.buyer_tax_id, invoices.buyer_tax_id),
+                  customer_id         = COALESCE(EXCLUDED.customer_id, invoices.customer_id),
+                  original_invoice_id = COALESCE(EXCLUDED.original_invoice_id, invoices.original_invoice_id),
+                  refund_reason       = COALESCE(EXCLUDED.refund_reason, invoices.refund_reason),
+                  reprint_count       = GREATEST(invoices.reprint_count, EXCLUDED.reprint_count),
+                  original_printed_at = COALESCE(invoices.original_printed_at, EXCLUDED.original_printed_at)
                 "#,
             )
             .bind(id)
@@ -393,18 +422,21 @@ async fn apply_event(
             .bind(payload.get("grand_total_minor").and_then(|v| v.as_i64()).unwrap_or(0))
             .bind(payload.get("paid_minor").and_then(|v| v.as_i64()).unwrap_or(0))
             .bind(payload.get("refunded_minor").and_then(|v| v.as_i64()).unwrap_or(0))
-            .bind(payload.get("tax_breakdown_json").cloned().unwrap_or_else(|| serde_json::json!([])))
-            .bind(payload.get("lines_json").cloned().unwrap_or_else(|| serde_json::json!([])))
+            .bind(payload.get("tax_breakdown").cloned().unwrap_or_else(|| serde_json::json!([])))
+            .bind(payload.get("line_items").cloned().unwrap_or_else(|| serde_json::json!([])))
             .bind(str_or(payload.get("status"), "UNPAID"))
             .bind(str_or(payload.get("supply_type"), "B2C"))
             .bind(payload.get("buyer_tax_id").and_then(|v| v.as_str()))
             .bind(parse_uuid(payload.get("customer_id")))
+            .bind(parse_uuid(payload.get("original_invoice_id")))
+            .bind(payload.get("refund_reason").and_then(|v| v.as_str()))
             .bind(payload.get("reprint_count").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
+            .bind(payload.get("original_printed_at").filter(|v| !v.is_null()).map(|v| parse_ts(Some(v))))
             .bind(str_or(payload.get("created_by_name"), ""))
             .bind(parse_ts(payload.get("created_at")))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         "PAYMENT_RECORD" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing payment id")?;
@@ -435,15 +467,15 @@ async fn apply_event(
             .bind(parse_ts(payload.get("created_at")))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         "AUDIT_LOG" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing audit id")?;
             sqlx::query(
                 r#"
                 INSERT INTO pos_audit_logs
-                  (id, tenant_id, outlet_id, device_id, action, entity_type, entity_id,
-                   actor_name, approved_by_name, reason, metadata_json, created_at)
+                  (id, tenant_id, outlet_id, station_id, action, entity_type, entity_id,
+                   actor_name, approved_by_name, reason, metadata, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                 ON CONFLICT (id) DO NOTHING
                 "#,
@@ -458,24 +490,24 @@ async fn apply_event(
             .bind(str_or(payload.get("actor_name"), ""))
             .bind(payload.get("approved_by_name").and_then(|v| v.as_str()))
             .bind(str_or(payload.get("reason"), ""))
-            .bind(payload.get("metadata_json").cloned().unwrap_or_else(|| serde_json::json!({})))
+            .bind(payload.get("metadata").cloned().unwrap_or_else(|| serde_json::json!({})))
             .bind(parse_ts(payload.get("created_at")))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         "SHIFT_RECORD" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing shift id")?;
             sqlx::query(
                 r#"
                 INSERT INTO cash_shifts
-                  (id, tenant_id, outlet_id, device_id, opened_by_name, closed_by_name,
-                   opening_cash_minor, cash_events_json, expected_cash_minor, counted_cash_minor,
+                  (id, tenant_id, outlet_id, station_id, opened_by_name, closed_by_name,
+                   opening_cash_minor, cash_events, expected_cash_minor, counted_cash_minor,
                    variance_minor, status, opened_at, closed_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                 ON CONFLICT (id) DO UPDATE SET
                   closed_by_name      = EXCLUDED.closed_by_name,
-                  cash_events_json    = EXCLUDED.cash_events_json,
+                  cash_events    = EXCLUDED.cash_events,
                   expected_cash_minor = EXCLUDED.expected_cash_minor,
                   counted_cash_minor  = EXCLUDED.counted_cash_minor,
                   variance_minor      = EXCLUDED.variance_minor,
@@ -490,7 +522,7 @@ async fn apply_event(
             .bind(str_or(payload.get("opened_by_name"), ""))
             .bind(payload.get("closed_by_name").and_then(|v| v.as_str()))
             .bind(payload.get("opening_cash_minor").and_then(|v| v.as_i64()).unwrap_or(0).max(0))
-            .bind(payload.get("cash_events_json").cloned().unwrap_or_else(|| serde_json::json!([])))
+            .bind(payload.get("cash_events").cloned().unwrap_or_else(|| serde_json::json!([])))
             .bind(payload.get("expected_cash_minor").and_then(|v| v.as_i64()))
             .bind(payload.get("counted_cash_minor").and_then(|v| v.as_i64()))
             .bind(payload.get("variance_minor").and_then(|v| v.as_i64()))
@@ -499,16 +531,19 @@ async fn apply_event(
             .bind(payload.get("closed_at").filter(|v| !v.is_null()).map(|v| parse_ts(Some(v))))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         "DAY_END_REPORT" => {
             let id = parse_uuid(payload.get("id")).ok_or("Missing day_end id")?;
+            let bdate_raw = str_or(payload.get("business_date"), "");
+            let business_date = chrono::NaiveDate::parse_from_str(bdate_raw.trim(), "%Y-%m-%d")
+                .map_err(|_| format!("Invalid business_date '{bdate_raw}' (expected YYYY-MM-DD)"))?;
             sqlx::query(
                 r#"
                 INSERT INTO day_end_reports
-                  (id, tenant_id, outlet_id, device_id, business_date, bill_count, bill_seq_min,
+                  (id, tenant_id, outlet_id, station_id, business_date, bill_count, bill_seq_min,
                    bill_seq_max, grand_total_sum_minor, tax_total_minor, discount_total_minor,
-                   tender_breakdown_json, denomination_json, expected_cash_minor, counted_cash_minor,
+                   tender_breakdown, cash_denominations, expected_cash_minor, counted_cash_minor,
                    variance_minor, closed_by_name, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
                 ON CONFLICT (id) DO NOTHING
@@ -518,15 +553,15 @@ async fn apply_event(
             .bind(device.tenant_id)
             .bind(device.outlet_id)
             .bind(device.station_id)
-            .bind(str_or(payload.get("business_date"), ""))
+            .bind(business_date)
             .bind(payload.get("bill_count").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
             .bind(payload.get("bill_seq_min").and_then(|v| v.as_str()))
             .bind(payload.get("bill_seq_max").and_then(|v| v.as_str()))
             .bind(payload.get("grand_total_sum_minor").and_then(|v| v.as_i64()).unwrap_or(0))
             .bind(payload.get("tax_total_minor").and_then(|v| v.as_i64()).unwrap_or(0))
             .bind(payload.get("discount_total_minor").and_then(|v| v.as_i64()).unwrap_or(0))
-            .bind(payload.get("tender_breakdown_json").cloned().unwrap_or_else(|| serde_json::json!({})))
-            .bind(payload.get("denomination_json").cloned().unwrap_or_else(|| serde_json::json!({})))
+            .bind(payload.get("tender_breakdown").cloned().unwrap_or_else(|| serde_json::json!({})))
+            .bind(payload.get("cash_denominations").cloned().unwrap_or_else(|| serde_json::json!({})))
             .bind(payload.get("expected_cash_minor").and_then(|v| v.as_i64()).unwrap_or(0))
             .bind(payload.get("counted_cash_minor").and_then(|v| v.as_i64()).unwrap_or(0))
             .bind(payload.get("variance_minor").and_then(|v| v.as_i64()).unwrap_or(0))
@@ -534,7 +569,75 @@ async fn apply_event(
             .bind(parse_ts(payload.get("created_at")))
             .execute(&mut **tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| db_sync_err(event_type, e))?;
+        }
+        "STOCK_MOVEMENT" => {
+            let id = parse_uuid(payload.get("id")).ok_or("Missing stock movement id")?;
+            let raw_material_id = parse_uuid(payload.get("raw_material_id")).ok_or("Missing raw_material_id")?;
+            let qty_delta = payload.get("quantity_delta_thousandths").and_then(|v| v.as_i64()).ok_or("Missing quantity_delta_thousandths")?;
+            let inserted: Option<(Uuid,)> = sqlx::query_as(
+                r#"
+                INSERT INTO stock_movements
+                  (id, tenant_id, outlet_id, raw_material_id, movement_type, quantity_delta_thousandths,
+                   cost_minor, reference_type, reference_id, notes, actor_name, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                ON CONFLICT (id) DO NOTHING
+                RETURNING id
+                "#,
+            )
+            .bind(id)
+            .bind(device.tenant_id)
+            .bind(device.outlet_id)
+            .bind(raw_material_id)
+            .bind(str_or(payload.get("movement_type"), "SALE_DEDUCTION"))
+            .bind(qty_delta)
+            .bind(payload.get("cost_minor").and_then(|v| v.as_i64()).unwrap_or(0))
+            .bind(str_or(payload.get("reference_type"), "INVOICE"))
+            .bind(parse_uuid(payload.get("reference_id")))
+            .bind(str_or(payload.get("notes"), ""))
+            .bind(str_or(payload.get("actor_name"), ""))
+            .bind(parse_ts(payload.get("created_at")))
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|e| db_sync_err(event_type, e))?;
+
+            if inserted.is_some() && qty_delta != 0 {
+                sqlx::query(
+                    "UPDATE raw_materials SET current_stock_thousandths = current_stock_thousandths + $2 WHERE id = $1 AND outlet_id = $3",
+                )
+                .bind(raw_material_id)
+                .bind(qty_delta)
+                .bind(device.outlet_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| db_sync_err(event_type, e))?;
+            }
+        }
+        "WASTAGE_LOG" => {
+            let id = parse_uuid(payload.get("id")).ok_or("Missing wastage id")?;
+            sqlx::query(
+                r#"
+                INSERT INTO wastage_logs
+                  (id, tenant_id, outlet_id, raw_material_id, menu_item_id, quantity_thousandths,
+                   reason, cost_minor, notes, actor_name, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                ON CONFLICT (id) DO NOTHING
+                "#,
+            )
+            .bind(id)
+            .bind(device.tenant_id)
+            .bind(device.outlet_id)
+            .bind(parse_uuid(payload.get("raw_material_id")))
+            .bind(parse_uuid(payload.get("menu_item_id")))
+            .bind(payload.get("quantity_thousandths").and_then(|v| v.as_i64()).unwrap_or(1000).max(1))
+            .bind(str_or(payload.get("reason"), "OTHER"))
+            .bind(payload.get("cost_minor").and_then(|v| v.as_i64()).unwrap_or(0).max(0))
+            .bind(str_or(payload.get("notes"), ""))
+            .bind(str_or(payload.get("actor_name"), ""))
+            .bind(parse_ts(payload.get("created_at")))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| db_sync_err(event_type, e))?;
         }
         other => return Err(format!("Unsupported sync event_type: {other}")),
     }
@@ -550,6 +653,30 @@ pub async fn sync_push(
     Json(req): Json<SyncPushRequest>,
 ) -> AppResult<Json<SyncPushResponse>> {
     let now = Utc::now();
+    let _client_proto = crate::protocol::check_protocol_compat(&headers)?;
+    if let Some(pv) = req.protocol_version
+        && pv < crate::protocol::MIN_SUPPORTED_PROTOCOL_VERSION
+    {
+        return Err(AppError {
+            status: axum::http::StatusCode::UPGRADE_REQUIRED,
+            code: "PROTOCOL_UPGRADE_REQUIRED",
+            message: "This terminal version is no longer supported. Please update the application.".to_string(),
+        });
+    }
+    if let Some(ref req_id) = headers.get(crate::protocol::REQUEST_ID_HEADER).and_then(|v| v.to_str().ok()) {
+        let client_app = req
+            .app_version
+            .as_deref()
+            .or_else(|| headers.get(crate::protocol::APP_VERSION_HEADER).and_then(|v| v.to_str().ok()))
+            .unwrap_or("unknown");
+        tracing::debug!(
+            request_id = %req_id,
+            station_id = %device.station_id,
+            client_app = %client_app,
+            events = req.events.len(),
+            "processing sync push batch"
+        );
+    }
     verify_station_pop(&headers, device.station_id, &device.pubkey_b64, now.timestamp())?;
     device.require_active()?;
     if req.events.len() > MAX_SYNC_BATCH {
@@ -564,7 +691,7 @@ pub async fn sync_push(
 
     for ev in &req.events {
         let already: Option<(String,)> = sqlx::query_as(
-            "SELECT status FROM pos_sync_receipts WHERE client_event_id = $1",
+            "SELECT status FROM sync_event_receipts WHERE client_event_id = $1",
         )
         .bind(ev.event_id)
         .fetch_optional(&mut *tx)
@@ -588,8 +715,8 @@ pub async fn sync_push(
                     .await?;
                 sqlx::query(
                     r#"
-                    INSERT INTO pos_sync_receipts
-                      (client_event_id, tenant_id, outlet_id, device_id, event_type, status)
+                    INSERT INTO sync_event_receipts
+                      (client_event_id, tenant_id, outlet_id, station_id, event_type, status)
                     VALUES ($1, $2, $3, $4, $5, 'ACK')
                     "#,
                 )
@@ -615,8 +742,8 @@ pub async fn sync_push(
                     .await?;
                 sqlx::query(
                     r#"
-                    INSERT INTO pos_sync_receipts
-                      (client_event_id, tenant_id, outlet_id, device_id, event_type, status, error_message)
+                    INSERT INTO sync_event_receipts
+                      (client_event_id, tenant_id, outlet_id, station_id, event_type, status, error_message)
                     VALUES ($1, $2, $3, $4, $5, 'DEAD_LETTER', $6)
                     "#,
                 )

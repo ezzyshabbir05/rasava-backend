@@ -48,18 +48,18 @@ pub async fn next_receipt_number(
     tx: &mut Transaction<'_, Postgres>,
     now_utc: DateTime<Utc>,
 ) -> AppResult<String> {
-    let fy_code = india_fy_code(now_utc);
+    let fiscal_year_code = india_fy_code(now_utc);
     let fy_short = india_fy_short(now_utc);
     let seq: (i64,) = sqlx::query_as(
         r#"
-        INSERT INTO receipt_sequences (fy_code, last_seq)
+        INSERT INTO receipt_sequences (fiscal_year_code, last_sequence)
         VALUES ($1, 1)
-        ON CONFLICT (fy_code)
-        DO UPDATE SET last_seq = receipt_sequences.last_seq + 1
-        RETURNING last_seq
+        ON CONFLICT (fiscal_year_code)
+        DO UPDATE SET last_sequence = receipt_sequences.last_sequence + 1
+        RETURNING last_sequence
         "#,
     )
-    .bind(&fy_code)
+    .bind(&fiscal_year_code)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -81,8 +81,8 @@ pub async fn record_audit(
 ) -> AppResult<()> {
     sqlx::query(
         r#"
-        INSERT INTO audit_logs
-          (id, tenant_id, outlet_id, actor_user_id, actor_role, action, entity_type, entity_id, metadata_json, ip_address)
+        INSERT INTO platform_audit_logs
+          (id, tenant_id, outlet_id, actor_user_id, actor_role, action, entity_type, entity_id, metadata, ip_address)
         VALUES
           ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         "#,
@@ -111,9 +111,9 @@ pub async fn lookup_idempotency(
 ) -> AppResult<Option<(i16, Value)>> {
     let row: Option<(String, String, i16, Value)> = sqlx::query_as(
         r#"
-        SELECT endpoint, request_hash, response_status, response_json
+        SELECT endpoint, request_hash, status_code, response_body
         FROM idempotency_keys
-        WHERE key = $1 AND expires_at > now()
+        WHERE idempotency_key = $1 AND expires_at > now()
         "#,
     )
     .bind(key)
@@ -141,15 +141,15 @@ pub async fn store_idempotency(
     endpoint: &str,
     request_hash: &str,
     status: i16,
-    response_json: &Value,
+    response_body: &Value,
 ) -> AppResult<()> {
     sqlx::query(
         r#"
         INSERT INTO idempotency_keys
-          (key, actor_user_id, endpoint, request_hash, response_status, response_json, expires_at)
+          (idempotency_key, actor_user_id, endpoint, request_hash, status_code, response_body, expires_at)
         VALUES
           ($1, $2, $3, $4, $5, $6, now() + interval '24 hours')
-        ON CONFLICT (key) DO NOTHING
+        ON CONFLICT (idempotency_key) DO NOTHING
         "#,
     )
     .bind(key)
@@ -157,7 +157,7 @@ pub async fn store_idempotency(
     .bind(endpoint)
     .bind(request_hash)
     .bind(status)
-    .bind(response_json)
+    .bind(response_body)
     .execute(&mut **tx)
     .await?;
     Ok(())

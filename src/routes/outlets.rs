@@ -60,7 +60,7 @@ pub struct OutletDto {
     pub phone: String,
     pub email: Option<String>,
     pub timezone: String,
-    pub financial_year_start: i16,
+    pub fiscal_year_start_month: i16,
     pub day_cutoff_hour: i16,
     pub is_active: bool,
     pub master_station_code: String,
@@ -92,7 +92,7 @@ struct OutletRawRow {
     phone: String,
     email: Option<String>,
     timezone: String,
-    financial_year_start: i16,
+    fiscal_year_start_month: i16,
     day_cutoff_hour: i16,
     is_active: bool,
     master_station_code: String,
@@ -155,11 +155,11 @@ pub struct CompleteOutletSetupRequest {
     // Billing rules
     pub gst_registration_type: Option<String>,
     pub tax_pricing_mode: Option<String>,
-    pub round_off_mode: Option<String>,
+    pub rounding_mode: Option<String>,
     pub invoice_number_template: Option<String>,
     pub kot_prefix: Option<String>,
-    pub require_manager_approval_for_cancel: Option<bool>,
-    pub require_manager_approval_for_reprint: Option<bool>,
+    pub require_approval_for_cancel: Option<bool>,
+    pub require_approval_for_reprint: Option<bool>,
     // Optional enabled order channel codes (e.g. ["TAKEAWAY", "DELIVERY"])
     pub enabled_channels: Option<Vec<String>>,
 }
@@ -186,7 +186,7 @@ async fn load_outlet_dtos(
           o.setup_completed_at, o.setup_step,
           o.gstin::text, o.gst_state_code::text, o.pan_number::text, o.fssai_number::text,
           o.address_line1, o.address_line2, o.city, o.state_name, o.pincode::text,
-          o.phone, o.email::text, o.timezone, o.financial_year_start, o.day_cutoff_hour,
+          o.phone, o.email::text, o.timezone, o.fiscal_year_start_month, o.day_cutoff_hour,
           o.is_active, o.created_at,
           COALESCE(ms.station_code, 'MS-' || o.outlet_code) AS master_station_code,
           COALESCE(ms.status::text, 'UNPAIRED') AS master_station_status
@@ -224,7 +224,7 @@ async fn load_outlet_dtos(
             phone: r.phone,
             email: r.email,
             timezone: r.timezone,
-            financial_year_start: r.financial_year_start,
+            fiscal_year_start_month: r.fiscal_year_start_month,
             day_cutoff_hour: r.day_cutoff_hour,
             is_active: r.is_active,
             master_station_code: r.master_station_code,
@@ -254,7 +254,7 @@ pub async fn ho_overview(
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     let outlets = load_outlet_dtos(&mut tx).await?;
     let total_staff: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM staff_profiles WHERE tenant_id = $1 AND is_active = TRUE",
+        "SELECT COUNT(*)::bigint FROM staff_members WHERE tenant_id = $1 AND is_active = TRUE",
     )
     .bind(user.tenant_id)
     .fetch_one(&mut *tx)
@@ -436,7 +436,7 @@ pub async fn create_outlet(
             phone,
             email: req.email.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             timezone: "Asia/Kolkata".to_string(),
-            financial_year_start: 4,
+            fiscal_year_start_month: 4,
             day_cutoff_hour: cutoff,
             is_active: true,
             master_station_code,
@@ -654,7 +654,7 @@ pub async fn complete_outlet_setup(
         Some(_) => return Err(AppError::bad_request("INVALID_TAX_MODE", "Invalid tax pricing mode.")),
         None => None,
     };
-    let round_off = match req.round_off_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
+    let round_off = match req.rounding_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
         Some(v) if matches!(v.as_str(), "NEAREST_WHOLE" | "NEAREST_HALF" | "NONE") => Some(v),
         Some(_) => return Err(AppError::bad_request("INVALID_ROUND_OFF", "Invalid round-off mode.")),
         None => None,
@@ -752,11 +752,11 @@ pub async fn complete_outlet_setup(
         UPDATE outlet_settings SET
           gst_registration_type                = COALESCE($2, gst_registration_type),
           tax_pricing_mode                     = COALESCE($3, tax_pricing_mode),
-          round_off_mode                       = COALESCE($4, round_off_mode),
+          rounding_mode                       = COALESCE($4, rounding_mode),
           invoice_number_template              = COALESCE($5, invoice_number_template),
           kot_prefix                           = COALESCE($6, kot_prefix),
-          require_manager_approval_for_cancel  = COALESCE($7, require_manager_approval_for_cancel),
-          require_manager_approval_for_reprint = COALESCE($8, require_manager_approval_for_reprint),
+          require_approval_for_cancel  = COALESCE($7, require_approval_for_cancel),
+          require_approval_for_reprint = COALESCE($8, require_approval_for_reprint),
           version                              = version + 1
         WHERE outlet_id = $1
         "#,
@@ -767,8 +767,8 @@ pub async fn complete_outlet_setup(
     .bind(round_off.as_deref())
     .bind(invoice_tpl.as_deref())
     .bind(kot_prefix)
-    .bind(req.require_manager_approval_for_cancel)
-    .bind(req.require_manager_approval_for_reprint)
+    .bind(req.require_approval_for_cancel)
+    .bind(req.require_approval_for_reprint)
     .execute(&mut *tx)
     .await?;
 
@@ -781,7 +781,7 @@ pub async fn complete_outlet_setup(
             ));
         }
         sqlx::query(
-            "UPDATE outlet_order_channels SET is_enabled = (upper(channel_code) = ANY($2)) WHERE outlet_id = $1",
+            "UPDATE outlet_order_channels SET is_enabled = (upper(order_channel_code) = ANY($2)) WHERE outlet_id = $1",
         )
         .bind(outlet_id)
         .bind(&upper)

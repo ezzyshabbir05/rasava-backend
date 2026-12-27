@@ -34,7 +34,7 @@ pub struct CreateRestaurantRequest {
     pub state_name: String,
     pub pincode: Option<String>,
     pub plan_code: String,
-    pub is_comp: Option<bool>,
+    pub is_complimentary: Option<bool>,
     pub notes: Option<String>,
 }
 
@@ -131,7 +131,7 @@ pub struct AuditLogDto {
     pub action: String,
     pub entity_type: String,
     pub entity_id: Option<Uuid>,
-    pub metadata_json: serde_json::Value,
+    pub metadata: serde_json::Value,
     pub ip_address: Option<String>,
     pub created_at: DateTime<Utc>,
 }
@@ -143,7 +143,7 @@ pub struct PairingAttemptDto {
     pub ip_address: String,
     pub code_prefix: Option<String>,
     pub outcome: String,
-    pub attempted_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -381,7 +381,7 @@ pub async fn get_outlet_detail(
           lt.id, lt.outlet_id, lp.code AS plan_code, lp.name AS plan_name, lt.action,
           lt.paid_months, lt.bonus_months, lt.extra_days,
           lt.base_amount_minor, lt.discount_minor, lt.gst_amount_minor, lt.total_amount_minor,
-          lt.is_comp, lt.payment_mode, lt.payment_reference, lt.receipt_number,
+          lt.is_complimentary, lt.payment_mode, lt.payment_reference, lt.receipt_number,
           lt.prev_valid_until, lt.new_valid_until, lt.notes,
           lt.is_voided, lt.void_reason, lt.created_at
         FROM license_transactions lt
@@ -466,8 +466,8 @@ pub async fn list_audit_logs(
     let mut tx = begin_admin_tx(&state.db).await?;
     let logs = sqlx::query_as::<_, AuditLogDto>(
         r#"
-        SELECT id, tenant_id, outlet_id, actor_user_id, actor_role, action, entity_type, entity_id, metadata_json, ip_address, created_at
-        FROM audit_logs
+        SELECT id, tenant_id, outlet_id, actor_user_id, actor_role, action, entity_type, entity_id, metadata, ip_address, created_at
+        FROM platform_audit_logs
         ORDER BY created_at DESC
         LIMIT 200
         "#,
@@ -485,10 +485,10 @@ pub async fn list_pairing_attempts(
 ) -> AppResult<Json<Vec<PairingAttemptDto>>> {
     let rows = sqlx::query_as::<_, PairingAttemptDto>(
         r#"
-        SELECT id, action, ip_address, code_prefix, outcome, attempted_at
+        SELECT id, action, ip_address, code_prefix, outcome, created_at
         FROM pairing_attempts
         WHERE outlet_id = $1
-        ORDER BY attempted_at DESC
+        ORDER BY created_at DESC
         LIMIT 50
         "#,
     )
@@ -506,8 +506,8 @@ pub async fn list_outlet_audit_logs(
     let mut tx = begin_admin_tx(&state.db).await?;
     let logs = sqlx::query_as::<_, AuditLogDto>(
         r#"
-        SELECT id, tenant_id, outlet_id, actor_user_id, actor_role, action, entity_type, entity_id, metadata_json, ip_address, created_at
-        FROM audit_logs
+        SELECT id, tenant_id, outlet_id, actor_user_id, actor_role, action, entity_type, entity_id, metadata, ip_address, created_at
+        FROM platform_audit_logs
         WHERE outlet_id = $1
         ORDER BY created_at DESC
         LIMIT 100
@@ -780,7 +780,7 @@ pub async fn create_restaurant(
     .await?;
 
     // Activate required license immediately (supports comp only for Super Admin).
-    let is_comp = req.is_comp.unwrap_or(false) && admin.0.role.is_super_admin();
+    let is_complimentary = req.is_complimentary.unwrap_or(false) && admin.0.role.is_super_admin();
     let _ = apply_plan_tx(
         &mut tx,
         &admin,
@@ -789,10 +789,10 @@ pub async fn create_restaurant(
         "ACTIVATE",
         &ActivateOrRenewRequest {
             plan_code,
-            payment_mode: if is_comp { Some("ADMIN_COMP".into()) } else { None },
+            payment_mode: if is_complimentary { Some("ADMIN_COMP".into()) } else { None },
             payment_reference: None,
             discount_minor: None,
-            is_comp: Some(is_comp),
+            is_complimentary: Some(is_complimentary),
             starts_at: Some(now),
             notes: req.notes,
         },
@@ -854,4 +854,73 @@ pub async fn create_restaurant(
             },
         }),
     ))
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct SyncDeadLetterDto {
+    pub client_event_id: Uuid,
+    pub tenant_id: Uuid,
+    pub outlet_id: Uuid,
+    pub station_id: Option<Uuid>,
+    pub event_type: String,
+    pub error_message: Option<String>,
+    pub received_at: DateTime<Utc>,
+}
+
+/// Lists quarantined (`DEAD_LETTER`) terminal sync events for support review.
+pub async fn list_sync_dead_letters(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+) -> AppResult<Json<Vec<SyncDeadLetterDto>>> {
+    let mut tx = begin_admin_tx(&state.db).await?;
+    let rows = sqlx::query_as::<_, SyncDeadLetterDto>(
+        r#"
+        SELECT client_event_id, tenant_id, outlet_id, station_id, event_type, error_message, received_at
+        FROM sync_event_receipts
+        WHERE status = 'DEAD_LETTER'
+        ORDER BY received_at DESC
+        LIMIT 200
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+/// Removes an acknowledged dead-letter receipt so a clean replay of that event ID is permitted.
+pub async fn dismiss_sync_dead_letter(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    admin: AdminUser,
+    Path(event_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let mut tx = begin_admin_tx(&state.db).await?;
+    let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+        "DELETE FROM sync_event_receipts WHERE client_event_id = $1 AND status = 'DEAD_LETTER' RETURNING tenant_id, outlet_id, event_type",
+    )
+    .bind(event_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((tenant_id, outlet_id, event_type)) = row else {
+        return Err(AppError::not_found(
+            "DEAD_LETTER_NOT_FOUND",
+            "No quarantined sync event found with this ID.",
+        ));
+    };
+    record_audit(
+        &mut tx,
+        Some(tenant_id),
+        Some(outlet_id),
+        Some(admin.0.user_id),
+        Some(admin.0.role.as_str()),
+        "ADMIN_DEAD_LETTER_DISMISS",
+        "sync_event",
+        Some(event_id),
+        serde_json::json!({ "event_type": event_type }),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
