@@ -875,10 +875,10 @@ pub async fn list_sync_dead_letters(
     let mut tx = begin_admin_tx(&state.db).await?;
     let rows = sqlx::query_as::<_, SyncDeadLetterDto>(
         r#"
-        SELECT client_event_id, tenant_id, outlet_id, station_id, event_type, error_message, received_at
+        SELECT client_event_id, tenant_id, outlet_id, station_id, event_type, error_message, created_at AS received_at
         FROM sync_event_receipts
         WHERE status = 'DEAD_LETTER'
-        ORDER BY received_at DESC
+        ORDER BY created_at DESC
         LIMIT 200
         "#,
     )

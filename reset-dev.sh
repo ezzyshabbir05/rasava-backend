@@ -133,7 +133,7 @@ if [[ -z "$ADMIN_TOKEN" ]]; then
   exit 1
 fi
 
-CREATE_PAYLOAD="$(printf '{"business_name":"%s","owner_name":"%s","phone":"%s","email":"%s","city":"%s","state_name":"%s","plan_code":"%s","is_comp":true,"notes":"Dev reset seed restaurant"}' \
+CREATE_PAYLOAD="$(printf '{"business_name":"%s","owner_name":"%s","phone":"%s","email":"%s","city":"%s","state_name":"%s","plan_code":"%s","is_complimentary":true,"notes":"Dev reset seed restaurant"}' \
   "$(json_escape "$SEED_BUSINESS_NAME")" \
   "$(json_escape "$SEED_OWNER_NAME")" \
   "$(json_escape "$SEED_OWNER_PHONE")" \

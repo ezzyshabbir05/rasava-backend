@@ -108,7 +108,7 @@ pub async fn login(
         FROM auth_attempts
         WHERE action = 'LOGIN'
           AND ip_address = $1
-          AND attempted_at > now() - interval '15 minutes'
+          AND created_at > now() - interval '15 minutes'
         "#,
     )
     .bind(ip_key)

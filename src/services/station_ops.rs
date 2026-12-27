@@ -297,7 +297,7 @@ pub async fn check_pairing_rate_limit(
         FROM pairing_attempts
         WHERE action = $1
           AND ip_address = $2
-          AND attempted_at > now() - make_interval(mins => $3::int)
+          AND created_at > now() - make_interval(mins => $3::int)
         "#,
     )
     .bind(action)
@@ -535,7 +535,7 @@ pub async fn approve_pairing_request_tx(
         SET status = 'APPROVED',
             approved_tenant_id = $2,
             approved_outlet_id = $3,
-            approved_by = $4,
+            approved_by_user_id = $4,
             approved_at = now(),
             is_same_hardware = $5
         WHERE id = $1

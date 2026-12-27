@@ -200,7 +200,7 @@ async fn load_sales_summary_tx(
     let channels = sqlx::query_as::<_, ChannelBreakdownRow>(
         r#"
         SELECT
-          o.order_channel_code,
+          o.order_channel_code AS channel_code,
           COUNT(DISTINCT i.id)::bigint AS order_count,
           COALESCE(SUM(i.grand_total_minor), 0)::bigint AS gross_sales_minor
         FROM invoices i
