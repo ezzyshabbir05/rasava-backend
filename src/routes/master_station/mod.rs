@@ -5,7 +5,7 @@ mod pairing;
 pub use dashboard::{
     admin_approve_pairing, admin_get_station, admin_lookup_pairing, admin_revoke_station,
     approve_pairing_code, get_outlet_station, lookup_pairing_code, reject_pairing_code,
-    rename_outlet_station, revoke_outlet_station,
+    revoke_outlet_station,
 };
 pub use heartbeat::{heartbeat, station_events, unlink_self};
 pub use pairing::{pairing_cancel, pairing_init, pairing_poll};
@@ -95,8 +95,6 @@ pub struct PairingPollResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub station_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub station_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_ed25519_kid: Option<String>,
@@ -138,7 +136,6 @@ pub struct HeartbeatSyncCursors {
 pub struct HeartbeatResponse {
     pub station_id: Uuid,
     pub station_code: String,
-    pub display_name: String,
     pub station_status: String,
     pub outlet: OutletSnapshot,
     pub license: LicenseSummary,
@@ -163,7 +160,6 @@ pub struct LookupRequest {
 pub struct ApproveRequest {
     pub code: String,
     pub outlet_id: Uuid,
-    pub display_name: Option<String>,
     #[serde(default)]
     pub replace_existing: bool,
 }
@@ -172,11 +168,6 @@ pub struct ApproveRequest {
 pub struct RejectRequest {
     pub code: String,
     pub reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RenameStationRequest {
-    pub display_name: String,
 }
 
 #[derive(Debug, Serialize)]

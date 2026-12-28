@@ -5,7 +5,6 @@ use uuid::Uuid;
 
 use super::{
     clean_opt, ApproveRequest, LookupRequest, MasterStationDetailResponse, RejectRequest,
-    RenameStationRequest,
 };
 use crate::auth::{extract_client_ip, AdminUser, TenantUser};
 use crate::db::{begin_admin_tx, begin_tenant_tx, record_audit};
@@ -13,8 +12,8 @@ use crate::domain::pairing_code::{code_prefix, hash_user_code, is_valid_user_cod
 use crate::error::{AppError, AppResult};
 use crate::services::station_ops::{
     approve_pairing_request_tx, check_pairing_rate_limit, fetch_station_dto, list_station_events,
-    lookup_pairing_request_tx, record_pairing_attempt, record_station_event, revoke_station_tx,
-    MasterStationDto, PairingApprovalResponse, PairingLookupResponse,
+    lookup_pairing_request_tx, record_pairing_attempt, revoke_station_tx,
+    PairingApprovalResponse, PairingLookupResponse,
 };
 use crate::state::AppState;
 
@@ -28,48 +27,6 @@ pub async fn get_outlet_station(
     let events = list_station_events(&mut tx, outlet_id, 100).await?;
     tx.commit().await?;
     Ok(Json(MasterStationDetailResponse { station, events }))
-}
-
-pub async fn rename_outlet_station(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<RenameStationRequest>,
-) -> AppResult<Json<MasterStationDto>> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let name = req.display_name.trim();
-    if name.chars().count() < 2 || name.chars().count() > 80 {
-        return Err(AppError::bad_request("INVALID_NAME", "Counter name must be 2–80 characters."));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let station_id: Uuid = sqlx::query_scalar(
-        "UPDATE outlet_master_stations SET display_name = $2 WHERE outlet_id = $1 RETURNING id",
-    )
-    .bind(outlet_id)
-    .bind(name)
-    .fetch_one(&mut *tx)
-    .await?;
-    record_station_event(
-        &mut tx,
-        user.tenant_id,
-        outlet_id,
-        station_id,
-        "RENAMED",
-        None,
-        None,
-        extract_client_ip(&headers).as_deref(),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        Some(name),
-    )
-    .await?;
-    let dto = fetch_station_dto(&mut tx, outlet_id).await?;
-    tx.commit().await?;
-    state.notify_outlet(outlet_id, "STATION_UPDATED");
-    Ok(Json(dto))
 }
 
 pub async fn revoke_outlet_station(
@@ -146,7 +103,6 @@ pub async fn approve_pairing_code(
         req.outlet_id,
         user.user_id,
         user.role.as_str(),
-        req.display_name.as_deref(),
         req.replace_existing,
         ip.as_deref(),
     )
@@ -246,7 +202,6 @@ pub async fn admin_approve_pairing(
         outlet_id,
         admin.0.user_id,
         admin.0.role.as_str(),
-        req.display_name.as_deref(),
         req.replace_existing,
         extract_client_ip(&headers).as_deref(),
     )

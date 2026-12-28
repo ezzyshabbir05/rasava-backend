@@ -1208,3 +1208,19 @@ pub async fn device_sync_pull(
     tx.commit().await?;
     Ok(Json(payload))
 }
+
+pub async fn list_kitchen_stations(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(outlet_id): Path<Uuid>,
+) -> AppResult<Json<Vec<KitchenStationDto>>> {
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    let stations = sqlx::query_as::<_, KitchenStationDto>(
+        "SELECT id, outlet_id, code, name, display_order, is_active, version FROM kitchen_stations WHERE outlet_id = $1 ORDER BY display_order ASC, name ASC",
+    )
+    .bind(outlet_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(stations))
+}

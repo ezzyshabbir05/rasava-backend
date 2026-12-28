@@ -1,5 +1,4 @@
-use chrono::{DateTime, Duration, Months, TimeZone, Utc};
-use chrono_tz::Asia::Kolkata;
+use chrono::{DateTime, Duration, Utc};
 
 use crate::domain::types::LicenseStatus;
 
@@ -8,37 +7,20 @@ pub struct LicenseWindow {
     pub starts_at: DateTime<Utc>,
     pub valid_until: DateTime<Utc>,
     pub grace_until: DateTime<Utc>,
-    pub total_months: u32,
+    pub duration_days: i64,
 }
 
-/// Adds calendar months in IST (`Asia/Kolkata`), clamping day-of-month properly
-/// (e.g., Jan 31 + 1 month = Feb 28 / Feb 29), then converts back to UTC.
-pub fn add_months_ist(base_utc: DateTime<Utc>, months: u32) -> DateTime<Utc> {
-    let ist = base_utc.with_timezone(&Kolkata);
-    let naive_ist = ist.naive_local();
-    let shifted = naive_ist
-        .checked_add_months(Months::new(months))
-        .expect("calendar month addition overflow");
-    // Resolve cleanly in IST (Asia/Kolkata has no DST).
-    Kolkata
-        .from_local_datetime(&shifted)
-        .single()
-        .expect("Asia/Kolkata has no DST ambiguity")
-        .with_timezone(&Utc)
-}
-
-/// Computes activation or early-renewal license window.
+/// Computes activation or early-renewal license window using a simple days-based duration.
 /// - If `current_valid_until` is in the future relative to `now_utc`, stacks seamlessly from it.
 /// - Otherwise starts fresh from `now_utc`.
 pub fn compute_license_window(
     now_utc: DateTime<Utc>,
     current_valid_until: Option<DateTime<Utc>>,
     current_status: Option<LicenseStatus>,
-    paid_months: u32,
-    bonus_months: u32,
+    duration_days: i64,
     grace_days: i64,
 ) -> LicenseWindow {
-    let total_months = paid_months + bonus_months;
+    let days = duration_days.max(0);
     let can_stack = matches!(
         current_status,
         Some(LicenseStatus::Active) | Some(LicenseStatus::GracePeriod)
@@ -47,14 +29,14 @@ pub fn compute_license_window(
         (true, Some(existing)) if existing > now_utc => existing,
         _ => now_utc,
     };
-    let valid_until = add_months_ist(starts_at, total_months);
+    let valid_until = starts_at + Duration::days(days);
     let grace_until = valid_until + Duration::days(grace_days.max(0));
 
     LicenseWindow {
         starts_at,
         valid_until,
         grace_until,
-        total_months,
+        duration_days: days,
     }
 }
 
@@ -112,10 +94,10 @@ pub fn remaining_days(valid_until: Option<DateTime<Utc>>, now_utc: DateTime<Utc>
     }
 }
 
-/// Monthly recurring revenue contribution in paise for MRR analytics.
-pub fn monthly_equivalent_paise(price_minor: i64, paid_months: i16, bonus_months: i16) -> i64 {
-    let total = (paid_months + bonus_months).max(1) as i64;
-    price_minor / total
+/// Normalized 30-day monthly recurring revenue contribution in paise for MRR analytics.
+pub fn monthly_equivalent_paise(price_minor: i64, duration_days: i32) -> i64 {
+    let days = (duration_days.max(1)) as i128;
+    ((price_minor as i128 * 30) / days) as i64
 }
 
 /// Helper to format a receipt number e.g. `RCP-2627-000042`.
@@ -126,71 +108,47 @@ pub fn format_receipt_number(fy_short: &str, seq: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
-
-    fn format_ist_date(at_utc: DateTime<Utc>) -> String {
-        let ist = at_utc.with_timezone(&Kolkata);
-        format!("{:04}-{:02}-{:02}", ist.year(), ist.month(), ist.day())
-    }
+    use chrono::TimeZone;
 
     #[test]
-    fn yearly_plan_grants_13_months() {
+    fn yearly_plan_adds_exact_days() {
         let now = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
-        let w = compute_license_window(now, None, None, 12, 1, 7);
-        assert_eq!(w.total_months, 13);
-        // 2026-12-25 + 13 months == 2028-01-25
-        assert_eq!(format_ist_date(w.valid_until), "2028-01-25");
-        assert_eq!(format_ist_date(w.grace_until), "2028-02-01");
+        let w = compute_license_window(now, None, None, 395, 7);
+        assert_eq!(w.duration_days, 395);
+        assert_eq!(w.valid_until, now + Duration::days(395));
+        assert_eq!(w.grace_until, now + Duration::days(402));
     }
 
     #[test]
     fn early_renewal_stacks_on_existing_expiry() {
         let now = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
         let existing = Utc.with_ymd_and_hms(2027, 1, 10, 10, 0, 0).unwrap();
-        let w = compute_license_window(
-            now,
-            Some(existing),
-            Some(LicenseStatus::Active),
-            12,
-            1,
-            7,
-        );
+        let w = compute_license_window(now, Some(existing), Some(LicenseStatus::Active), 30, 7);
         assert_eq!(w.starts_at, existing);
-        assert_eq!(format_ist_date(w.valid_until), "2028-02-10");
+        assert_eq!(w.valid_until, existing + Duration::days(30));
     }
 
     #[test]
     fn expired_or_suspended_renewal_starts_from_now() {
         let now = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
         let old = Utc.with_ymd_and_hms(2026, 11, 1, 10, 0, 0).unwrap();
-        let w = compute_license_window(now, Some(old), Some(LicenseStatus::Expired), 3, 0, 7);
+        let w = compute_license_window(now, Some(old), Some(LicenseStatus::Expired), 90, 7);
         assert_eq!(w.starts_at, now);
-        assert_eq!(format_ist_date(w.valid_until), "2027-03-25");
-    }
-
-    #[test]
-    fn month_end_clamping_works_for_leap_and_non_leap_years() {
-        let jan31_2027 = Utc.with_ymd_and_hms(2027, 1, 31, 6, 0, 0).unwrap();
-        assert_eq!(format_ist_date(add_months_ist(jan31_2027, 1)), "2027-02-28");
-
-        let jan31_2028 = Utc.with_ymd_and_hms(2028, 1, 31, 6, 0, 0).unwrap();
-        assert_eq!(format_ist_date(add_months_ist(jan31_2028, 1)), "2028-02-29");
+        assert_eq!(w.valid_until, now + Duration::days(90));
     }
 
     #[test]
     fn zero_gst_for_unregistered_supplier() {
-        assert_eq!(
-            compute_plan_amount(74_900, false, 0),
-            (74_900, 0, 74_900)
-        );
-        assert_eq!(
-            compute_plan_amount(209_900, false, 0),
-            (209_900, 0, 209_900)
-        );
-        assert_eq!(
-            compute_plan_amount(829_900, false, 0),
-            (829_900, 0, 829_900)
-        );
+        assert_eq!(compute_plan_amount(74_900, false, 0), (74_900, 0, 74_900));
+        assert_eq!(compute_plan_amount(209_900, false, 0), (209_900, 0, 209_900));
+        assert_eq!(compute_plan_amount(829_900, false, 0), (829_900, 0, 829_900));
+    }
+
+    #[test]
+    fn monthly_equivalent_normalizes_by_30_days() {
+        assert_eq!(monthly_equivalent_paise(74_900, 30), 74_900);
+        assert_eq!(monthly_equivalent_paise(209_900, 90), 69_966);
+        assert_eq!(monthly_equivalent_paise(829_900, 395), 63_030);
     }
 
     #[test]

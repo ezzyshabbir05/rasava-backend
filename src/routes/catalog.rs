@@ -11,7 +11,8 @@ use crate::db::{begin_admin_tx, begin_tenant_tx, record_audit};
 use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
 use crate::routes::catalog_addons::{
-    AddonGroupDto, AddonItemDto, SetAvailabilityRequest, VariationGroupDto, VariationGroupOptionDto,
+    sync_inline_addon_groups_tx, AddonGroupDto, AddonItemDto, SetAvailabilityRequest,
+    UpsertInlineAddonGroupInput,
 };
 use crate::routes::master_station::verify_station_pop;
 use crate::services::catalog_clone::{
@@ -29,7 +30,6 @@ use crate::state::AppState;
 pub struct MenuCategoryDto {
     pub id: Uuid,
     pub outlet_id: Uuid,
-    pub parent_id: Option<Uuid>,
     pub name: String,
     pub description: String,
     pub image_url: Option<String>,
@@ -41,7 +41,6 @@ pub struct MenuCategoryDto {
 
 #[derive(Debug, Deserialize)]
 pub struct UpsertCategoryRequest {
-    pub parent_id: Option<Uuid>,
     pub name: String,
     pub description: Option<String>,
     pub image_url: Option<String>,
@@ -78,6 +77,7 @@ pub struct MenuItemDto {
     pub availability_schedule: Option<serde_json::Value>,
     pub external_code: Option<String>,
     pub has_variations: bool,
+    pub has_variation_addons: bool,
     pub is_favorite: bool,
     pub is_discountable: bool,
     pub is_open_price: bool,
@@ -93,12 +93,11 @@ pub struct ItemVariationDto {
     pub id: Uuid,
     pub outlet_id: Uuid,
     pub menu_item_id: Uuid,
-    pub variation_template_id: Option<Uuid>,
     pub name: String,
     pub short_code: Option<String>,
     pub sku: Option<String>,
     pub price_minor: i64,
-    pub packing_charge_minor: i64,
+    pub packing_charge_minor: Option<i64>,
     pub tax_group_id: Option<Uuid>,
     pub kitchen_station: Option<String>,
     pub is_default: bool,
@@ -107,20 +106,6 @@ pub struct ItemVariationDto {
     pub is_active: bool,
     pub display_order: i16,
     pub version: i64,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct ItemAddonGroupLinkDto {
-    pub menu_item_id: Uuid,
-    pub addon_group_id: Uuid,
-    pub display_order: i16,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct VariationAddonGroupLinkDto {
-    pub menu_item_variation_id: Uuid,
-    pub addon_group_id: Uuid,
-    pub display_order: i16,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -158,7 +143,6 @@ pub struct ItemPriceOverrideDto {
 #[derive(Debug, Deserialize)]
 pub struct UpsertVariationInput {
     pub id: Option<Uuid>,
-    pub variation_template_id: Option<Uuid>,
     pub name: String,
     pub short_code: Option<String>,
     pub sku: Option<String>,
@@ -171,7 +155,7 @@ pub struct UpsertVariationInput {
     pub auto_turn_on_at: Option<DateTime<Utc>>,
     pub is_active: Option<bool>,
     pub display_order: Option<i16>,
-    pub addon_group_ids: Option<Vec<Uuid>>,
+    pub addon_groups: Option<Vec<UpsertInlineAddonGroupInput>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,6 +201,7 @@ pub struct UpsertMenuItemRequest {
     pub availability_schedule: Option<serde_json::Value>,
     pub external_code: Option<String>,
     pub has_variations: Option<bool>,
+    pub has_variation_addons: Option<bool>,
     pub is_favorite: Option<bool>,
     pub is_discountable: Option<bool>,
     pub is_open_price: Option<bool>,
@@ -224,9 +209,9 @@ pub struct UpsertMenuItemRequest {
     pub auto_turn_on_at: Option<DateTime<Utc>>,
     pub display_order: Option<i16>,
     pub is_active: Option<bool>,
-    // Normalized nested relations
+    // Normalized nested relations (strictly inline, zero shared libraries)
     pub variations: Option<Vec<UpsertVariationInput>>,
-    pub addon_group_ids: Option<Vec<Uuid>>,
+    pub addon_groups: Option<Vec<UpsertInlineAddonGroupInput>>,
     pub menu_item_combo_groups: Option<Vec<UpsertComboGroupInput>>,
     pub price_overrides: Option<Vec<PriceOverrideEntry>>,
 }
@@ -266,14 +251,10 @@ pub struct DeviceItemAvailabilityRequest {
 #[derive(Debug, Serialize)]
 pub struct CatalogBundle {
     pub categories: Vec<MenuCategoryDto>,
-    pub variation_templates: Vec<VariationGroupDto>,
-    pub variation_template_options: Vec<VariationGroupOptionDto>,
     pub addon_groups: Vec<AddonGroupDto>,
     pub addon_items: Vec<AddonItemDto>,
     pub items: Vec<MenuItemDto>,
     pub menu_item_variations: Vec<ItemVariationDto>,
-    pub menu_item_addon_groups: Vec<ItemAddonGroupLinkDto>,
-    pub menu_item_variation_addon_groups: Vec<VariationAddonGroupLinkDto>,
     pub menu_item_combo_groups: Vec<ComboGroupDto>,
     pub menu_item_combo_options: Vec<ComboGroupItemDto>,
     pub price_overrides: Vec<ItemPriceOverrideDto>,
@@ -303,33 +284,33 @@ async fn sync_item_relations_tx(
     tenant_id: Uuid,
     outlet_id: Uuid,
     item_id: Uuid,
+    item_type: &str,
     has_variations: bool,
+    has_variation_addons: bool,
     variations: Option<&[UpsertVariationInput]>,
-    addon_group_ids: Option<&[Uuid]>,
+    addon_groups: Option<&[UpsertInlineAddonGroupInput]>,
     menu_item_combo_groups: Option<&[UpsertComboGroupInput]>,
 ) -> AppResult<Vec<Option<Uuid>>> {
     let mut resolved_vids_by_idx: Vec<Option<Uuid>> = Vec::new();
-    // 1. Item-level add-on group links
-    if let Some(group_ids) = addon_group_ids {
-        sqlx::query("DELETE FROM menu_item_addon_groups WHERE menu_item_id = $1")
+    let per_var_addons = has_variations && has_variation_addons;
+
+    // 1. Dish-level inline add-on groups
+    if per_var_addons {
+        sqlx::query("DELETE FROM addon_groups WHERE menu_item_id = $1 AND menu_item_variation_id IS NULL")
             .bind(item_id)
             .execute(&mut **tx)
             .await?;
-        for (idx, gid) in group_ids.iter().enumerate() {
-            sqlx::query(
-                "INSERT INTO menu_item_addon_groups (menu_item_id, addon_group_id, tenant_id, outlet_id, display_order) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-            )
-            .bind(item_id)
-            .bind(*gid)
-            .bind(tenant_id)
-            .bind(outlet_id)
-            .bind((idx + 1) as i16)
-            .execute(&mut **tx)
-            .await?;
+    } else {
+        if let Some(groups) = addon_groups {
+            sync_inline_addon_groups_tx(tx, tenant_id, outlet_id, item_id, None, groups).await?;
         }
+        sqlx::query("DELETE FROM addon_groups WHERE menu_item_id = $1 AND menu_item_variation_id IS NOT NULL")
+            .bind(item_id)
+            .execute(&mut **tx)
+            .await?;
     }
 
-    // 2. Variations + variation-specific add-on groups
+    // 2. Variations
     if let Some(vars) = variations {
         if !has_variations {
             sqlx::query("DELETE FROM menu_item_variations WHERE menu_item_id = $1")
@@ -338,6 +319,7 @@ async fn sync_item_relations_tx(
                 .await?;
         } else {
             let mut keep_var_ids = Vec::<Uuid>::new();
+            let mut active_var_count = 0usize;
             let mut default_assigned = false;
             for (idx, v) in vars.iter().enumerate() {
                 let vname = v.name.trim();
@@ -348,7 +330,16 @@ async fn sync_item_relations_tx(
                 if v.price_minor < 0 {
                     return Err(AppError::bad_request("INVALID_PRICE", "Variation price cannot be negative."));
                 }
-                let is_def = v.is_default.unwrap_or(false) && !default_assigned;
+                if let Some(p) = v.packing_charge_minor
+                    && p < 0
+                {
+                    return Err(AppError::bad_request("INVALID_PACKING_CHARGE", "Variation packing charge cannot be negative."));
+                }
+                let is_active = v.is_active.unwrap_or(true);
+                if is_active {
+                    active_var_count += 1;
+                }
+                let is_def = is_active && v.is_default.unwrap_or(false) && !default_assigned;
                 if is_def {
                     default_assigned = true;
                 }
@@ -358,31 +349,31 @@ async fn sync_item_relations_tx(
                 let short_code = v.short_code.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 let sku = v.sku.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 let station = v.kitchen_station.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let packing_charge_minor = v.packing_charge_minor;
 
                 let vid = if let Some(eid) = v.id {
                     let res = sqlx::query(
                         r#"
                         UPDATE menu_item_variations SET
-                          variation_template_id = $2, name = $3, short_code = $4, sku = $5,
-                          price_minor = $6, packing_charge_minor = $7, tax_group_id = $8,
-                          kitchen_station = $9, is_default = $10, is_available = $11,
-                          auto_turn_on_at = $12, is_active = $13, display_order = $14, version = version + 1
-                        WHERE id = $1 AND menu_item_id = $15
+                          name = $2, short_code = $3, sku = $4,
+                          price_minor = $5, packing_charge_minor = $6, tax_group_id = $7,
+                          kitchen_station = $8, is_default = $9, is_available = $10,
+                          auto_turn_on_at = $11, is_active = $12, display_order = $13, version = version + 1
+                        WHERE id = $1 AND menu_item_id = $14
                         "#,
                     )
                     .bind(eid)
-                    .bind(v.variation_template_id)
                     .bind(vname)
                     .bind(short_code)
                     .bind(sku)
                     .bind(v.price_minor)
-                    .bind(v.packing_charge_minor.unwrap_or(0).max(0))
+                    .bind(packing_charge_minor)
                     .bind(v.tax_group_id)
                     .bind(station)
                     .bind(is_def)
                     .bind(is_avail)
                     .bind(turn_on)
-                    .bind(v.is_active.unwrap_or(true))
+                    .bind(is_active)
                     .bind(ord)
                     .bind(item_id)
                     .execute(&mut **tx)
@@ -403,28 +394,27 @@ async fn sync_item_relations_tx(
                         sqlx::query(
                             r#"
                             INSERT INTO menu_item_variations
-                              (id, tenant_id, outlet_id, menu_item_id, variation_template_id, name, short_code, sku,
-                               price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default,
-                               is_available, auto_turn_on_at, is_active, display_order, version)
-                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1)
+                              (id, tenant_id, outlet_id, menu_item_id, name, short_code, sku,
+                               price_minor, packing_charge_minor, tax_group_id, kitchen_station,
+                               is_default, is_available, auto_turn_on_at, is_active, display_order, version)
+                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1)
                             "#,
                         )
                         .bind(nid)
                         .bind(tenant_id)
                         .bind(outlet_id)
                         .bind(item_id)
-                        .bind(v.variation_template_id)
                         .bind(vname)
                         .bind(short_code)
                         .bind(sku)
                         .bind(v.price_minor)
-                        .bind(v.packing_charge_minor.unwrap_or(0).max(0))
+                        .bind(packing_charge_minor)
                         .bind(v.tax_group_id)
                         .bind(station)
                         .bind(is_def)
                         .bind(is_avail)
                         .bind(turn_on)
-                        .bind(v.is_active.unwrap_or(true))
+                        .bind(is_active)
                         .bind(ord)
                         .execute(&mut **tx)
                         .await?;
@@ -434,94 +424,166 @@ async fn sync_item_relations_tx(
                 keep_var_ids.push(resolved_vid);
                 resolved_vids_by_idx.push(Some(resolved_vid));
 
-                if let Some(ref ag_ids) = v.addon_group_ids {
-                    sqlx::query("DELETE FROM menu_item_variation_addon_groups WHERE menu_item_variation_id = $1")
-                        .bind(resolved_vid)
-                        .execute(&mut **tx)
-                        .await?;
-                    for (gidx, gid) in ag_ids.iter().enumerate() {
-                        sqlx::query(
-                            "INSERT INTO menu_item_variation_addon_groups (menu_item_variation_id, addon_group_id, tenant_id, outlet_id, display_order) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-                        )
-                        .bind(resolved_vid)
-                        .bind(*gid)
-                        .bind(tenant_id)
-                        .bind(outlet_id)
-                        .bind((gidx + 1) as i16)
-                        .execute(&mut **tx)
-                        .await?;
-                    }
+                if per_var_addons && let Some(ref ags) = v.addon_groups {
+                    sync_inline_addon_groups_tx(
+                        tx,
+                        tenant_id,
+                        outlet_id,
+                        item_id,
+                        Some(resolved_vid),
+                        ags,
+                    )
+                    .await?;
                 }
             }
 
-            if keep_var_ids.is_empty() {
-                sqlx::query("DELETE FROM menu_item_variations WHERE menu_item_id = $1")
-                    .bind(item_id)
-                    .execute(&mut **tx)
-                    .await?;
-            } else {
-                sqlx::query("DELETE FROM menu_item_variations WHERE menu_item_id = $1 AND NOT (id = ANY($2))")
-                    .bind(item_id)
-                    .bind(&keep_var_ids)
-                    .execute(&mut **tx)
-                    .await?;
-                if !default_assigned {
+            if active_var_count == 0 {
+                return Err(AppError::bad_request(
+                    "NO_ACTIVE_VARIATIONS",
+                    "Add at least one active variation when variations are enabled.",
+                ));
+            }
+
+            sqlx::query("DELETE FROM menu_item_variations WHERE menu_item_id = $1 AND NOT (id = ANY($2))")
+                .bind(item_id)
+                .bind(&keep_var_ids)
+                .execute(&mut **tx)
+                .await?;
+            if !default_assigned {
+                let first_active: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM menu_item_variations WHERE menu_item_id = $1 AND is_active = TRUE ORDER BY display_order ASC LIMIT 1",
+                )
+                .bind(item_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if let Some(fid) = first_active {
                     sqlx::query("UPDATE menu_item_variations SET is_default = TRUE WHERE id = $1")
-                        .bind(keep_var_ids[0])
+                        .bind(fid)
                         .execute(&mut **tx)
                         .await?;
                 }
             }
         }
+    } else if has_variations {
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM menu_item_variations WHERE menu_item_id = $1 AND is_active = TRUE",
+        )
+        .bind(item_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if active_count == 0 {
+            return Err(AppError::bad_request(
+                "NO_ACTIVE_VARIATIONS",
+                "Add at least one active variation when variations are enabled.",
+            ));
+        }
     }
 
-    // 3. Combo groups & choices
+    // 3. Combo groups & choices (with strict referential validation)
     if let Some(cgs) = menu_item_combo_groups {
         sqlx::query("DELETE FROM menu_item_combo_groups WHERE combo_menu_item_id = $1")
             .bind(item_id)
             .execute(&mut **tx)
             .await?;
-        for (idx, cg) in cgs.iter().enumerate() {
-            let cname = cg.name.trim();
-            if cname.is_empty() {
-                continue;
-            }
-            let min_s = cg.min_select.unwrap_or(1).max(0);
-            let max_s = match cg.max_select {
-                Some(0) => 0,
-                Some(v) => v.max(min_s),
-                None => min_s.max(1),
-            };
-            let cg_id = new_id();
-            sqlx::query(
-                "INSERT INTO menu_item_combo_groups (id, tenant_id, outlet_id, combo_menu_item_id, name, min_select, max_select, display_order) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-            )
-            .bind(cg_id)
-            .bind(tenant_id)
-            .bind(outlet_id)
-            .bind(item_id)
-            .bind(cname)
-            .bind(min_s)
-            .bind(max_s)
-            .bind(cg.display_order.unwrap_or((idx + 1) as i16))
-            .execute(&mut **tx)
-            .await?;
-
-            for (iidx, ci) in cg.items.iter().enumerate() {
+        if item_type == "COMBO" {
+            for (idx, cg) in cgs.iter().enumerate() {
+                let cname = cg.name.trim();
+                if cname.is_empty() {
+                    continue;
+                }
+                let min_s = cg.min_select.unwrap_or(1).max(0);
+                let max_s = match cg.max_select {
+                    Some(0) => 0,
+                    Some(v) => v.max(min_s),
+                    None => min_s.max(1),
+                };
+                if min_s > 0 && cg.items.is_empty() {
+                    return Err(AppError::bad_request(
+                        "EMPTY_COMBO_GROUP",
+                        format!("Required combo group '{cname}' must include at least one component dish."),
+                    ));
+                }
+                if min_s > 0 && cg.items.len() < (min_s as usize) {
+                    return Err(AppError::bad_request(
+                        "COMBO_MIN_EXCEEDS_OPTIONS",
+                        format!("Combo group '{cname}' requires {min_s} selection(s), but only {} option(s) are configured.", cg.items.len()),
+                    ));
+                }
+                let cg_id = new_id();
                 sqlx::query(
-                    "INSERT INTO menu_item_combo_options (id, tenant_id, outlet_id, combo_group_id, menu_item_id, menu_item_variation_id, price_delta_minor, is_default, display_order) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    "INSERT INTO menu_item_combo_groups (id, tenant_id, outlet_id, combo_menu_item_id, name, min_select, max_select, display_order) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                 )
-                .bind(new_id())
+                .bind(cg_id)
                 .bind(tenant_id)
                 .bind(outlet_id)
-                .bind(cg_id)
-                .bind(ci.menu_item_id)
-                .bind(ci.menu_item_variation_id)
-                .bind(ci.price_delta_minor.unwrap_or(0).max(0))
-                .bind(ci.is_default.unwrap_or(false))
-                .bind(ci.display_order.unwrap_or((iidx + 1) as i16))
+                .bind(item_id)
+                .bind(cname)
+                .bind(min_s)
+                .bind(max_s)
+                .bind(cg.display_order.unwrap_or((idx + 1) as i16))
                 .execute(&mut **tx)
                 .await?;
+
+                for (iidx, ci) in cg.items.iter().enumerate() {
+                    if ci.menu_item_id == item_id {
+                        return Err(AppError::bad_request(
+                            "COMBO_SELF_REFERENCE",
+                            format!("Combo group '{cname}' cannot reference the combo dish itself."),
+                        ));
+                    }
+                    let comp_active: Option<bool> = sqlx::query_scalar(
+                        "SELECT is_active FROM menu_items WHERE id = $1 AND outlet_id = $2",
+                    )
+                    .bind(ci.menu_item_id)
+                    .bind(outlet_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                    match comp_active {
+                        Some(true) => {}
+                        Some(false) => {
+                            return Err(AppError::bad_request(
+                                "COMBO_COMPONENT_INACTIVE",
+                                format!("Combo group '{cname}' references an inactive dish."),
+                            ));
+                        }
+                        None => {
+                            return Err(AppError::bad_request(
+                                "INVALID_COMBO_COMPONENT",
+                                format!("Combo group '{cname}' references a dish outside this outlet."),
+                            ));
+                        }
+                    }
+                    if let Some(vid) = ci.menu_item_variation_id {
+                        let valid_var: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM menu_item_variations WHERE id = $1 AND menu_item_id = $2 AND outlet_id = $3 AND is_active = TRUE)",
+                        )
+                        .bind(vid)
+                        .bind(ci.menu_item_id)
+                        .bind(outlet_id)
+                        .fetch_one(&mut **tx)
+                        .await?;
+                        if !valid_var {
+                            return Err(AppError::bad_request(
+                                "INVALID_COMBO_VARIATION",
+                                format!("Combo group '{cname}' references a variation that does not belong to the chosen dish."),
+                            ));
+                        }
+                    }
+                    sqlx::query(
+                        "INSERT INTO menu_item_combo_options (id, tenant_id, outlet_id, combo_group_id, menu_item_id, menu_item_variation_id, price_delta_minor, is_default, display_order) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    )
+                    .bind(new_id())
+                    .bind(tenant_id)
+                    .bind(outlet_id)
+                    .bind(cg_id)
+                    .bind(ci.menu_item_id)
+                    .bind(ci.menu_item_variation_id)
+                    .bind(ci.price_delta_minor.unwrap_or(0).max(0))
+                    .bind(ci.is_default.unwrap_or(false))
+                    .bind(ci.display_order.unwrap_or((iidx + 1) as i16))
+                    .execute(&mut **tx)
+                    .await?;
+                }
             }
         }
     }
@@ -599,7 +661,7 @@ pub async fn load_catalog_bundle(
 
     let categories = sqlx::query_as::<_, MenuCategoryDto>(
         r#"
-        SELECT id, outlet_id, parent_id, name, description, image_url, availability_schedule, display_order, is_active, version
+        SELECT id, outlet_id, name, description, image_url, availability_schedule, display_order, is_active, version
         FROM menu_categories
         WHERE tenant_id = $1 AND outlet_id = $2
         ORDER BY display_order ASC, name ASC
@@ -610,31 +672,10 @@ pub async fn load_catalog_bundle(
     .fetch_all(&mut **tx)
     .await?;
 
-    let variation_templates = sqlx::query_as::<_, VariationGroupDto>(
-        "SELECT id, outlet_id, name, display_order, is_active, version FROM variation_templates WHERE tenant_id = $1 AND outlet_id = $2 ORDER BY display_order ASC, name ASC",
-    )
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let variation_template_options = sqlx::query_as::<_, VariationGroupOptionDto>(
-        r#"
-        SELECT o.id, o.variation_template_id, o.name, o.display_order
-        FROM variation_template_options o
-        JOIN variation_templates g ON g.id = o.variation_template_id
-        WHERE g.tenant_id = $1 AND g.outlet_id = $2
-        ORDER BY o.display_order ASC, o.name ASC
-        "#,
-    )
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
     let addon_groups = sqlx::query_as::<_, AddonGroupDto>(
         r#"
-        SELECT id, outlet_id, name, min_select, max_select, allow_multiple_per_option, max_quantity_per_option, display_order, is_active, version
+        SELECT id, outlet_id, menu_item_id, menu_item_variation_id, name, min_select, max_select,
+               allow_multiple_per_option, max_quantity_per_option, display_order, is_active, version
         FROM addon_groups
         WHERE tenant_id = $1 AND outlet_id = $2
         ORDER BY display_order ASC, name ASC
@@ -666,7 +707,7 @@ pub async fn load_catalog_bundle(
           mi.order_types, mi.prep_time_minutes, mi.allow_decimals, mi.unit_label, mi.base_price_minor,
           mi.packing_charge_minor, mi.packing_charge_mode, mi.tax_group_id, mi.is_tax_inclusive,
           mi.hsn_sac_code, mi.kitchen_station, mi.availability_schedule, mi.external_code, mi.has_variations,
-          mi.is_favorite, mi.is_discountable, mi.is_open_price, mi.is_available, mi.auto_turn_on_at,
+          mi.has_variation_addons, mi.is_favorite, mi.is_discountable, mi.is_open_price, mi.is_available, mi.auto_turn_on_at,
           mi.display_order, mi.is_active, mi.version
         FROM menu_items mi
         JOIN menu_categories mc ON mc.id = mi.category_id
@@ -682,40 +723,12 @@ pub async fn load_catalog_bundle(
     let menu_item_variations = sqlx::query_as::<_, ItemVariationDto>(
         r#"
         SELECT
-          id, outlet_id, menu_item_id, variation_template_id, name, short_code, sku, price_minor,
+          id, outlet_id, menu_item_id, name, short_code, sku, price_minor,
           packing_charge_minor, tax_group_id, kitchen_station, is_default, is_available,
           auto_turn_on_at, is_active, display_order, version
         FROM menu_item_variations
         WHERE tenant_id = $1 AND outlet_id = $2
         ORDER BY display_order ASC, name ASC
-        "#,
-    )
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let menu_item_addon_groups = sqlx::query_as::<_, ItemAddonGroupLinkDto>(
-        r#"
-        SELECT l.menu_item_id, l.addon_group_id, l.display_order
-        FROM menu_item_addon_groups l
-        JOIN menu_items mi ON mi.id = l.menu_item_id
-        WHERE mi.tenant_id = $1 AND mi.outlet_id = $2
-        ORDER BY l.display_order ASC
-        "#,
-    )
-    .bind(tenant_id)
-    .bind(outlet_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let menu_item_variation_addon_groups = sqlx::query_as::<_, VariationAddonGroupLinkDto>(
-        r#"
-        SELECT l.menu_item_variation_id, l.addon_group_id, l.display_order
-        FROM menu_item_variation_addon_groups l
-        JOIN menu_item_variations v ON v.id = l.menu_item_variation_id
-        WHERE v.tenant_id = $1 AND v.outlet_id = $2
-        ORDER BY l.display_order ASC
         "#,
     )
     .bind(tenant_id)
@@ -761,14 +774,10 @@ pub async fn load_catalog_bundle(
 
     Ok(CatalogBundle {
         categories,
-        variation_templates,
-        variation_template_options,
         addon_groups,
         addon_items,
         items,
         menu_item_variations,
-        menu_item_addon_groups,
-        menu_item_variation_addon_groups,
         menu_item_combo_groups,
         menu_item_combo_options,
         price_overrides,
@@ -850,15 +859,14 @@ pub async fn create_category(
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     let dto = sqlx::query_as::<_, MenuCategoryDto>(
         r#"
-        INSERT INTO menu_categories (id, tenant_id, outlet_id, parent_id, name, description, image_url, availability_schedule, display_order, is_active, version)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1)
-        RETURNING id, outlet_id, parent_id, name, description, image_url, availability_schedule, display_order, is_active, version
+        INSERT INTO menu_categories (id, tenant_id, outlet_id, name, description, image_url, availability_schedule, display_order, is_active, version)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)
+        RETURNING id, outlet_id, name, description, image_url, availability_schedule, display_order, is_active, version
         "#,
     )
     .bind(id)
     .bind(user.tenant_id)
     .bind(outlet_id)
-    .bind(req.parent_id)
     .bind(name)
     .bind(req.description.as_deref().unwrap_or("").trim())
     .bind(img)
@@ -908,20 +916,18 @@ pub async fn update_category(
     let dto = sqlx::query_as::<_, MenuCategoryDto>(
         r#"
         UPDATE menu_categories SET
-          parent_id     = $2,
-          name          = $3,
-          description   = COALESCE($4, description),
-          image_url     = $5,
-          availability_schedule = $6,
-          display_order = COALESCE($7, display_order),
-          is_active     = COALESCE($8, is_active),
+          name          = $2,
+          description   = COALESCE($3, description),
+          image_url     = $4,
+          availability_schedule = $5,
+          display_order = COALESCE($6, display_order),
+          is_active     = COALESCE($7, is_active),
           version       = version + 1
         WHERE id = $1
-        RETURNING id, outlet_id, parent_id, name, description, image_url, availability_schedule, display_order, is_active, version
+        RETURNING id, outlet_id, name, description, image_url, availability_schedule, display_order, is_active, version
         "#,
     )
     .bind(cat_id)
-    .bind(req.parent_id)
     .bind(name)
     .bind(req.description.as_deref().map(str::trim))
     .bind(img)
@@ -998,7 +1004,7 @@ async fn fetch_item_dto(tx: &mut Transaction<'_, Postgres>, item_id: Uuid) -> Ap
           mi.order_types, mi.prep_time_minutes, mi.allow_decimals, mi.unit_label, mi.base_price_minor,
           mi.packing_charge_minor, mi.packing_charge_mode, mi.tax_group_id, mi.is_tax_inclusive,
           mi.hsn_sac_code, mi.kitchen_station, mi.availability_schedule, mi.external_code, mi.has_variations,
-          mi.is_favorite, mi.is_discountable, mi.is_open_price, mi.is_available, mi.auto_turn_on_at,
+          mi.has_variation_addons, mi.is_favorite, mi.is_discountable, mi.is_open_price, mi.is_available, mi.auto_turn_on_at,
           mi.display_order, mi.is_active, mi.version
         FROM menu_items mi
         JOIN menu_categories mc ON mc.id = mi.category_id
@@ -1049,8 +1055,14 @@ pub async fn create_item(
         "PER_ITEM" => "PER_ITEM",
         _ => return Err(AppError::bad_request("INVALID_MODE", "packing_charge_mode must be PER_ITEM or FLAT.")),
     };
-    let has_variations = req.has_variations.unwrap_or(false)
-        && req.variations.as_deref().is_some_and(|v| !v.is_empty());
+    let has_variations = req.has_variations.unwrap_or(false);
+    let has_variation_addons = has_variations && req.has_variation_addons.unwrap_or(false);
+    if has_variations && req.variations.as_deref().is_none_or(|v| v.iter().all(|x| x.name.trim().is_empty() || !x.is_active.unwrap_or(true))) {
+        return Err(AppError::bad_request(
+            "NO_ACTIVE_VARIATIONS",
+            "Add at least one active variation when variations are enabled.",
+        ));
+    }
     let is_avail = req.is_available.unwrap_or(true);
     let turn_on = if is_avail { None } else { req.auto_turn_on_at };
     let id = new_id();
@@ -1063,15 +1075,15 @@ pub async fn create_item(
            item_type, item_kind, dietary_type, tags, order_types, prep_time_minutes,
            allow_decimals, unit_label, base_price_minor, packing_charge_minor, packing_charge_mode,
            tax_group_id, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
-           external_code, has_variations, is_favorite, is_discountable, is_open_price,
+           external_code, has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
            is_available, auto_turn_on_at, display_order, is_active, version)
         VALUES
           ($1, $2, $3, $4, $5, $6, $7, $8,
            $9, $10, $11, $12, $13, $14,
            $15, $16, $17, $18, $19,
            $20, $21, $22, $23, $24,
-           $25, $26, $27, $28, $29,
-           $30, $31, $32, $33, 1)
+           $25, $26, $27, $28, $29, $30,
+           $31, $32, $33, $34, 1)
         "#,
     )
     .bind(id)
@@ -1100,6 +1112,7 @@ pub async fn create_item(
     .bind(&req.availability_schedule)
     .bind(req.external_code.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(has_variations)
+    .bind(has_variation_addons)
     .bind(req.is_favorite.unwrap_or(false))
     .bind(req.is_discountable.unwrap_or(true))
     .bind(req.is_open_price.unwrap_or(false))
@@ -1115,9 +1128,11 @@ pub async fn create_item(
         user.tenant_id,
         outlet_id,
         id,
+        item_type,
         has_variations,
+        has_variation_addons,
         req.variations.as_deref(),
-        req.addon_group_ids.as_deref(),
+        req.addon_groups.as_deref(),
         req.menu_item_combo_groups.as_deref(),
     )
     .await?;
@@ -1193,6 +1208,7 @@ pub async fn update_item(
         _ => return Err(AppError::bad_request("INVALID_MODE", "packing_charge_mode must be PER_ITEM or FLAT.")),
     };
     let has_variations = req.has_variations.unwrap_or(false);
+    let has_variation_addons = has_variations && req.has_variation_addons.unwrap_or(false);
     let is_avail = req.is_available.unwrap_or(true);
     let turn_on = if is_avail { None } else { req.auto_turn_on_at };
 
@@ -1223,13 +1239,14 @@ pub async fn update_item(
           availability_schedule          = $22,
           external_code          = $23,
           has_variations         = $24,
-          is_favorite            = COALESCE($25, is_favorite),
-          is_discountable        = COALESCE($26, is_discountable),
-          is_open_price          = COALESCE($27, is_open_price),
-          is_available           = $28,
-          auto_turn_on_at        = $29,
-          display_order          = COALESCE($30, display_order),
-          is_active              = COALESCE($31, is_active),
+          has_variation_addons   = $25,
+          is_favorite            = COALESCE($26, is_favorite),
+          is_discountable        = COALESCE($27, is_discountable),
+          is_open_price          = COALESCE($28, is_open_price),
+          is_available           = $29,
+          auto_turn_on_at        = $30,
+          display_order          = COALESCE($31, display_order),
+          is_active              = COALESCE($32, is_active),
           version                = version + 1
         WHERE id = $1
         RETURNING outlet_id
@@ -1259,6 +1276,7 @@ pub async fn update_item(
     .bind(&req.availability_schedule)
     .bind(req.external_code.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(has_variations)
+    .bind(has_variation_addons)
     .bind(req.is_favorite)
     .bind(req.is_discountable)
     .bind(req.is_open_price)
@@ -1278,9 +1296,11 @@ pub async fn update_item(
         user.tenant_id,
         outlet_id,
         item_id,
+        item_type,
         has_variations,
+        has_variation_addons,
         req.variations.as_deref(),
-        req.addon_group_ids.as_deref(),
+        req.addon_groups.as_deref(),
         req.menu_item_combo_groups.as_deref(),
     )
     .await?;

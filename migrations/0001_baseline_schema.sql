@@ -46,13 +46,6 @@ CREATE TYPE license_status AS ENUM (
   'CANCELLED'
 );
 
-CREATE TYPE billing_cycle AS ENUM (
-  'MONTHLY',
-  'QUARTERLY',
-  'YEARLY',
-  'CUSTOM'
-);
-
 CREATE TYPE station_status AS ENUM (
   'UNPAIRED',
   'ACTIVE',
@@ -239,15 +232,11 @@ CREATE TABLE license_plans (
   code              TEXT NOT NULL UNIQUE,
   name              TEXT NOT NULL,
   description       TEXT NOT NULL DEFAULT '',
-  billing_cycle     billing_cycle NOT NULL,
   price_minor       BIGINT NOT NULL CHECK (price_minor >= 0),
-  currency_code     TEXT NOT NULL DEFAULT 'INR' CHECK (currency_code ~ '^[A-Z]{3}$'),
   is_tax_applicable BOOLEAN NOT NULL DEFAULT FALSE,
   gst_rate_bps      INTEGER NOT NULL DEFAULT 0 CHECK (gst_rate_bps BETWEEN 0 AND 5000),
-  paid_months       SMALLINT NOT NULL CHECK (paid_months > 0),
-  bonus_months      SMALLINT NOT NULL DEFAULT 0 CHECK (bonus_months >= 0),
+  duration_days     INTEGER NOT NULL CHECK (duration_days > 0),
   grace_days        SMALLINT NOT NULL DEFAULT 7 CHECK (grace_days >= 0),
-  features          JSONB NOT NULL DEFAULT '{}'::jsonb,
   is_active         BOOLEAN NOT NULL DEFAULT TRUE,
   sort_order        SMALLINT NOT NULL DEFAULT 0,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -267,7 +256,6 @@ CREATE TABLE outlet_licenses (
   grace_until        TIMESTAMPTZ,
   license_version    BIGINT NOT NULL DEFAULT 1 CHECK (license_version >= 1),
   suspended_reason   TEXT,
-  admin_notes        TEXT,
   updated_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -305,9 +293,7 @@ CREATE TABLE license_transactions (
   payment_batch_id        UUID REFERENCES payment_batches(id) ON DELETE SET NULL,
   plan_id                 UUID REFERENCES license_plans(id) ON DELETE RESTRICT,
   action                  TEXT NOT NULL CHECK (action IN ('ACTIVATE', 'RENEW', 'EXTEND_DAYS', 'SUSPEND', 'REACTIVATE', 'VOID')),
-  paid_months             SMALLINT NOT NULL DEFAULT 0 CHECK (paid_months >= 0),
-  bonus_months            SMALLINT NOT NULL DEFAULT 0 CHECK (bonus_months >= 0),
-  extra_days              INTEGER NOT NULL DEFAULT 0 CHECK (extra_days >= 0),
+  duration_days           INTEGER NOT NULL DEFAULT 0 CHECK (duration_days >= 0),
   base_amount_minor       BIGINT NOT NULL DEFAULT 0 CHECK (base_amount_minor >= 0),
   discount_minor          BIGINT NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
   gst_amount_minor        BIGINT NOT NULL DEFAULT 0 CHECK (gst_amount_minor >= 0),
@@ -342,11 +328,9 @@ CREATE TABLE outlet_master_stations (
   tenant_id             UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   outlet_id             UUID NOT NULL UNIQUE,
   station_code          TEXT NOT NULL,
-  display_name          TEXT NOT NULL DEFAULT 'Main Billing Counter',
   status                station_status NOT NULL DEFAULT 'UNPAIRED',
   device_pubkey_b64     TEXT,
   hardware_id_hash      TEXT,
-  last_hardware_id_hash TEXT,
   hostname              TEXT,
   os_info               TEXT,
   app_version           TEXT,
@@ -391,7 +375,6 @@ CREATE TABLE pairing_requests (
   approved_outlet_id  UUID,
   approved_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
   approved_at         TIMESTAMPTZ,
-  is_same_hardware    BOOLEAN,
   rejected_reason     TEXT,
   expires_at          TIMESTAMPTZ NOT NULL,
   consumed_at         TIMESTAMPTZ,
@@ -407,7 +390,7 @@ CREATE TABLE master_station_events (
   tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   outlet_id        UUID NOT NULL,
   station_id       UUID NOT NULL,
-  event_type       TEXT NOT NULL CHECK (event_type IN ('LINKED', 'REPLACED', 'UNLINKED', 'REVOKED', 'RENAMED')),
+  event_type       TEXT NOT NULL CHECK (event_type IN ('LINKED', 'REPLACED', 'UNLINKED', 'REVOKED')),
   hostname         TEXT,
   hardware_id_hash TEXT,
   ip_address       TEXT,
@@ -1675,19 +1658,17 @@ END $$;
 -- =====================================================================
 
 INSERT INTO license_plans
-  (id, code, name, description, billing_cycle, price_minor, is_tax_applicable, gst_rate_bps, paid_months, bonus_months, grace_days, sort_order)
+  (id, code, name, description, price_minor, is_tax_applicable, gst_rate_bps, duration_days, grace_days, sort_order)
 VALUES
   (
     '01940000-0000-7000-8000-000000000001',
     'MONTHLY',
     'Monthly Plan',
     '1 month full outlet access with unlimited devices. Flat pricing, no GST.',
-    'MONTHLY',
     74900,
     FALSE,
     0,
-    1,
-    0,
+    30,
     7,
     1
   ),
@@ -1696,12 +1677,10 @@ VALUES
     'QUARTERLY',
     'Quarterly Plan',
     '3 months full outlet access with unlimited devices. Save ₹148 vs monthly.',
-    'QUARTERLY',
     209900,
     FALSE,
     0,
-    3,
-    0,
+    90,
     7,
     2
   ),
@@ -1710,12 +1689,10 @@ VALUES
     'YEARLY',
     'Yearly Plan (1 Month Free)',
     '12 paid months + 1 month free = 13 months total with unlimited devices. Best value.',
-    'YEARLY',
     829900,
     FALSE,
     0,
-    12,
-    1,
+    395,
     7,
     3
   )

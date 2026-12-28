@@ -115,8 +115,7 @@ pub struct UpdatePlanRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub price_minor: Option<i64>,
-    pub paid_months: Option<i16>,
-    pub bonus_months: Option<i16>,
+    pub duration_days: Option<i32>,
     pub grace_days: Option<i16>,
     pub is_active: Option<bool>,
 }
@@ -189,10 +188,10 @@ pub async fn overview(
     .fetch_one(&mut *tx)
     .await?;
 
-    type OverviewLicenseRow = (String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<i64>, Option<i16>, Option<i16>);
+    type OverviewLicenseRow = (String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<i64>, Option<i32>);
     let rows: Vec<OverviewLicenseRow> = sqlx::query_as(
             r#"
-            SELECT ol.status::text, ol.valid_until, ol.grace_until, lp.price_minor, lp.paid_months, lp.bonus_months
+            SELECT ol.status::text, ol.valid_until, ol.grace_until, lp.price_minor, lp.duration_days
             FROM outlet_licenses ol
             LEFT JOIN license_plans lp ON lp.id = ol.plan_id
             "#,
@@ -211,14 +210,14 @@ pub async fn overview(
     let mut expiring_soon = 0i64;
     let mut mrr_minor = 0i64;
 
-    for (status_text, valid_until, grace_until, price_minor, paid_months, bonus_months) in &rows {
+    for (status_text, valid_until, grace_until, price_minor, duration_days) in &rows {
         let eff = derive_effective_status(parse_license_status(status_text), *valid_until, *grace_until, now);
         match eff {
             LicenseStatus::PendingActivation => pending += 1,
             LicenseStatus::Active => {
                 active += 1;
-                if let (Some(p), Some(pm), Some(bm)) = (*price_minor, *paid_months, *bonus_months) {
-                    mrr_minor += monthly_equivalent_paise(p, pm, bm);
+                if let (Some(p), Some(days)) = (*price_minor, *duration_days) {
+                    mrr_minor += monthly_equivalent_paise(p, days);
                 }
                 if let Some(v) = valid_until
                     && *v <= seven_days
@@ -379,7 +378,7 @@ pub async fn get_outlet_detail(
         r#"
         SELECT
           lt.id, lt.outlet_id, lp.code AS plan_code, lp.name AS plan_name, lt.action,
-          lt.paid_months, lt.bonus_months, lt.extra_days,
+          lt.duration_days,
           lt.base_amount_minor, lt.discount_minor, lt.gst_amount_minor, lt.total_amount_minor,
           lt.is_complimentary, lt.payment_mode, lt.payment_reference, lt.receipt_number,
           lt.prev_valid_until, lt.new_valid_until, lt.notes,
@@ -416,17 +415,21 @@ pub async fn update_plan(
     if !admin.0.role.is_super_admin() {
         return Err(AppError::forbidden("SUPER_ADMIN_REQUIRED", "Only Super Admin can modify plans"));
     }
+    if let Some(days) = req.duration_days
+        && days <= 0
+    {
+        return Err(AppError::bad_request("INVALID_DURATION", "Plan duration must be at least 1 day"));
+    }
     let mut tx = begin_admin_tx(&state.db).await?;
     sqlx::query(
         r#"
         UPDATE license_plans SET
-          name         = COALESCE($2, name),
-          description  = COALESCE($3, description),
-          price_minor  = COALESCE($4, price_minor),
-          paid_months  = COALESCE($5, paid_months),
-          bonus_months = COALESCE($6, bonus_months),
-          grace_days   = COALESCE($7, grace_days),
-          is_active    = COALESCE($8, is_active)
+          name          = COALESCE($2, name),
+          description   = COALESCE($3, description),
+          price_minor   = COALESCE($4, price_minor),
+          duration_days = COALESCE($5, duration_days),
+          grace_days    = COALESCE($6, grace_days),
+          is_active     = COALESCE($7, is_active)
         WHERE id = $1
         "#,
     )
@@ -434,8 +437,7 @@ pub async fn update_plan(
     .bind(req.name.as_deref().map(str::trim))
     .bind(req.description.as_deref().map(str::trim))
     .bind(req.price_minor)
-    .bind(req.paid_months)
-    .bind(req.bonus_months)
+    .bind(req.duration_days)
     .bind(req.grace_days)
     .bind(req.is_active)
     .execute(&mut *tx)
@@ -450,7 +452,7 @@ pub async fn update_plan(
         "PLAN_UPDATE",
         "license_plan",
         Some(plan_id),
-        serde_json::json!({ "price_minor": req.price_minor, "bonus_months": req.bonus_months }),
+        serde_json::json!({ "price_minor": req.price_minor, "duration_days": req.duration_days }),
         extract_client_ip(&headers).as_deref(),
     )
     .await?;

@@ -13,7 +13,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use crate::domain::lease::generate_ed25519_keypair_b64;
 use crate::domain::new_id;
@@ -213,8 +213,7 @@ fn build_router(state: AppState) -> Router {
         .route("/receipts/{id}", get(routes::outlets_billing::get_receipt))
         .route(
             "/outlets/{id}/master-station",
-            get(routes::master_station::get_outlet_station)
-                .patch(routes::master_station::rename_outlet_station),
+            get(routes::master_station::get_outlet_station),
         )
         .route(
             "/outlets/{id}/master-station/revoke",
@@ -258,22 +257,8 @@ fn build_router(state: AppState) -> Router {
             patch(routes::catalog::update_category).delete(routes::catalog::delete_category),
         )
         .route(
-            "/outlets/{id}/variation-groups",
-            post(routes::catalog_addons::create_variation_group),
-        )
-        .route(
-            "/variation-groups/{id}",
-            patch(routes::catalog_addons::update_variation_group)
-                .delete(routes::catalog_addons::delete_variation_group),
-        )
-        .route(
-            "/outlets/{id}/addon-groups",
-            post(routes::catalog_addons::create_addon_group),
-        )
-        .route(
-            "/addon-groups/{id}",
-            patch(routes::catalog_addons::update_addon_group)
-                .delete(routes::catalog_addons::delete_addon_group),
+            "/outlets/{id}/kitchen-stations",
+            get(routes::outlet_config::list_kitchen_stations),
         )
         .route(
             "/outlets/{id}/addon-items/{addon_id}/availability",
@@ -314,11 +299,23 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets/{id}/floorplan", get(routes::floorplan::get_floorplan))
         .route("/outlets/{id}/sections", post(routes::floorplan::create_section))
         .route(
+            "/outlets/{id}/sections/reorder",
+            put(routes::floorplan::reorder_sections),
+        )
+        .route(
             "/sections/{id}",
             patch(routes::floorplan::update_section).delete(routes::floorplan::delete_section),
         )
         .route("/outlets/{id}/tables", post(routes::floorplan::create_table))
         .route("/outlets/{id}/tables/bulk", post(routes::floorplan::bulk_create_tables))
+        .route(
+            "/outlets/{id}/tables/bulk-action",
+            post(routes::floorplan::bulk_table_action),
+        )
+        .route(
+            "/outlets/{id}/tables/reorder",
+            put(routes::floorplan::reorder_tables),
+        )
         .route(
             "/tables/{id}",
             patch(routes::floorplan::update_table).delete(routes::floorplan::delete_table),

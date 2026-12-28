@@ -10,8 +10,9 @@ set -euo pipefail
 #   • Owner account ready to sign in (owner@rasava.in / Rasava@1234)
 #   • Outlet 1: Rasava Demo Kitchen (Indiranagar) — 3 areas, 16 tables
 #   • Outlet 2: Rasava Demo Kitchen - Cafe (Koramangala) — 6 tables
-#   • Complete Petpooja 2-tier menu (9 categories, 23 items, variations,
-#     add-on groups, combos, price overrides, scheduled & paused items)
+#   • Complete Petpooja 1-level menu (9 flat categories, 23 items,
+#     inline variations, inline dish & per-variation add-ons, combos,
+#     price overrides, scheduled & paused items)
 #   • Active POS staff (manager1, biller1, captain1, chef1)
 #   • Active Master Stations with connection event history
 #   • 35 days of realistic orders, KOTs, GST invoices (B2C + B2B),
@@ -20,27 +21,60 @@ set -euo pipefail
 #     (14 closed + 1 open per outlet), day-end Z-reports & audit logs
 #
 # Usage:
-#   ./reset-dev.sh          # asks to type RESET
-#   ./reset-dev.sh --yes    # non-interactive reset
+#   ./reset-dev.sh                  # asks to type RESET, rebuilds + seeds demo
+#   ./reset-dev.sh --yes            # non-interactive full reset + demo seed
+#   ./reset-dev.sh --yes --db-only  # wipe DB + migrate only (no demo data)
+#   ./reset-dev.sh --yes --no-build # skip Docker image rebuild (faster)
 # =====================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
+
+ASSUME_YES=0
+DB_ONLY=0
+NO_BUILD=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --yes|-y) ASSUME_YES=1 ;;
+    --db-only) DB_ONLY=1 ;;
+    --no-build) NO_BUILD=1 ;;
+    --help|-h)
+      sed -n '4,30p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown option '$arg'. Run ./reset-dev.sh --help for usage." >&2
+      exit 1
+      ;;
+  esac
+done
 
 if [[ ! -f ".env" ]]; then
   echo "ERROR: ${SCRIPT_DIR}/.env not found. Aborting." >&2
   exit 1
 fi
 
-if [[ "${1:-}" != "--yes" && "${1:-}" != "-y" ]]; then
+if ! command -v docker >/dev/null 2>&1; then
+  echo "ERROR: docker is required on the host." >&2
+  exit 1
+fi
+
+if [[ "$ASSUME_YES" -ne 1 ]]; then
   echo "WARNING: This will PERMANENTLY DELETE all data in PostgreSQL volume 'pg19_data'"
-  echo "         and rebuild/restart rasava-pg19 + rasava-api with fresh demo data."
+  if [[ "$DB_ONLY" -eq 1 ]]; then
+    echo "         and restart rasava-pg19 + rasava-api with an empty migrated database."
+  else
+    echo "         and restart rasava-pg19 + rasava-api with fresh demo data."
+  fi
   read -r -p "Type 'RESET' to continue: " CONFIRM
   if [[ "$CONFIRM" != "RESET" ]]; then
     echo "Aborted."
     exit 1
   fi
 fi
+
+START_TS="$(date +%s)"
 
 read_env_var() {
   local key="$1"
@@ -59,22 +93,34 @@ read_env_var() {
   fi
 }
 
+PROXY_NET="$(read_env_var SHARED_PROXY_NETWORK edge_net)"
+if ! docker network inspect "$PROXY_NET" >/dev/null 2>&1; then
+  echo "ERROR: External Docker network '${PROXY_NET}' not found." >&2
+  echo "       Create it first (docker network create ${PROXY_NET}) or check SHARED_PROXY_NETWORK in .env." >&2
+  exit 1
+fi
+
 echo "[1/6] Stopping stack and deleting PostgreSQL volume..."
 docker compose down -v --remove-orphans
 
-echo "[2/6] Rebuilding and starting rasava-pg19 + rasava-api..."
-docker compose up -d --build
+if [[ "$NO_BUILD" -eq 1 ]]; then
+  echo "[2/6] Starting rasava-pg19 + rasava-api (no rebuild)..."
+  docker compose up -d
+else
+  echo "[2/6] Rebuilding and starting rasava-pg19 + rasava-api..."
+  docker compose up -d --build
+fi
 
 echo "[3/6] Waiting for rasava-api healthcheck..."
-for i in $(seq 1 30); do
+for i in $(seq 1 40); do
   STATUS="$(docker inspect --format '{{.State.Health.Status}}' rasava-api 2>/dev/null || echo 'starting')"
   if [[ "$STATUS" == "healthy" ]]; then
     echo "      rasava-api is healthy."
     break
   fi
-  if [[ "$i" -eq 30 ]]; then
+  if [[ "$i" -eq 40 ]]; then
     echo "ERROR: rasava-api did not become healthy in time (last status: ${STATUS})." >&2
-    docker logs --tail 40 rasava-api >&2 || true
+    docker logs --tail 60 rasava-api >&2 || true
     exit 1
   fi
   sleep 2
@@ -83,6 +129,16 @@ done
 echo "[4/6] Verifying API readiness..."
 docker exec rasava-api curl -fsS http://127.0.0.1:8080/readyz
 echo ""
+
+if [[ "$DB_ONLY" -eq 1 ]]; then
+  ELAPSED=$(( $(date +%s) - START_TS ))
+  echo ""
+  echo "====================================================================="
+  echo "Database wiped & migrated cleanly in ${ELAPSED}s (no demo data seeded)."
+  echo "====================================================================="
+  docker compose ps
+  exit 0
+fi
 
 ADMIN_EMAIL="$(read_env_var BOOTSTRAP_ADMIN_EMAIL)"
 ADMIN_PASSWORD="$(read_env_var BOOTSTRAP_ADMIN_PASSWORD)"
@@ -279,12 +335,8 @@ api("POST", f"/api/v1/outlets/{outlet1_id}/tables/bulk", {"section_id": sec_main
 api("POST", f"/api/v1/outlets/{outlet1_id}/tables/bulk", {"section_id": sec_ac["id"], "prefix": "A", "start_num": 1, "end_num": 4, "capacity": 4}, token=owner_token)
 api("POST", f"/api/v1/outlets/{outlet1_id}/tables/bulk", {"section_id": sec_rooftop["id"], "prefix": "R", "start_num": 1, "end_num": 4, "capacity": 6}, token=owner_token)
 
-# Variation templates & add-on groups
-vt_portion = api("POST", f"/api/v1/outlets/{outlet1_id}/variation-groups", {"name": "Portion Size", "display_order": 1, "options": ["Half", "Full"]}, token=owner_token)
-vt_pizza = api("POST", f"/api/v1/outlets/{outlet1_id}/variation-groups", {"name": "Pizza Size", "display_order": 2, "options": ['Regular (7")', 'Medium (10")', 'Large (12")']}, token=owner_token)
-vt_bev = api("POST", f"/api/v1/outlets/{outlet1_id}/variation-groups", {"name": "Beverage Size", "display_order": 3, "options": ["Regular", "Large"]}, token=owner_token)
-
-ag_spice = api("POST", f"/api/v1/outlets/{outlet1_id}/addon-groups", {
+# Inline add-on group definitions (strictly dish/variation-owned — no shared library)
+SPICE_GROUP = {
     "name": "Spice Level", "min_select": 1, "max_select": 1, "display_order": 1,
     "items": [
         {"name": "Mild", "dietary_type": "VEG", "price_minor": 0},
@@ -292,44 +344,44 @@ ag_spice = api("POST", f"/api/v1/outlets/{outlet1_id}/addon-groups", {
         {"name": "Spicy", "dietary_type": "VEG", "price_minor": 0},
         {"name": "Extra Spicy", "dietary_type": "VEG", "price_minor": 0},
     ],
-}, token=owner_token)
-ag_toppings = api("POST", f"/api/v1/outlets/{outlet1_id}/addon-groups", {
-    "name": "Extra Toppings", "min_select": 0, "max_select": 3, "allow_multiple_per_option": True, "max_quantity_per_option": 3, "display_order": 2,
+}
+TOPPINGS_GROUP = {
+    "name": "Extra Toppings", "min_select": 0, "max_select": 3, "allow_multiple_per_option": True, "max_quantity_per_option": 3, "display_order": 1,
     "items": [
         {"name": "Extra Cheese", "dietary_type": "VEG", "price_minor": 4000},
         {"name": "Black Olives", "dietary_type": "VEG", "price_minor": 3000},
         {"name": "Jalapeños", "dietary_type": "VEG", "price_minor": 2500},
         {"name": "Paneer Cubes", "dietary_type": "VEG", "price_minor": 5000},
     ],
-}, token=owner_token)
-ag_sides = api("POST", f"/api/v1/outlets/{outlet1_id}/addon-groups", {
-    "name": "Breads & Accompaniments", "min_select": 0, "max_select": 4, "allow_multiple_per_option": True, "max_quantity_per_option": 4, "display_order": 3,
+}
+SIDES_GROUP = {
+    "name": "Breads & Accompaniments", "min_select": 0, "max_select": 4, "allow_multiple_per_option": True, "max_quantity_per_option": 4, "display_order": 2,
     "items": [
         {"name": "Butter Naan", "dietary_type": "VEG", "price_minor": 5500},
         {"name": "Garlic Naan", "dietary_type": "VEG", "price_minor": 7000},
         {"name": "Boondi Raita", "dietary_type": "VEG", "price_minor": 4500},
         {"name": "Roasted Papad", "dietary_type": "VEG", "price_minor": 2500},
     ],
-}, token=owner_token)
-ag_scoops = api("POST", f"/api/v1/outlets/{outlet1_id}/addon-groups", {
-    "name": "Ice Cream Scoop", "min_select": 0, "max_select": 2, "display_order": 4,
+}
+SCOOPS_GROUP = {
+    "name": "Ice Cream Scoop", "min_select": 0, "max_select": 2, "display_order": 1,
     "items": [
         {"name": "Vanilla Scoop", "dietary_type": "VEG", "price_minor": 4500},
         {"name": "Chocolate Scoop", "dietary_type": "VEG", "price_minor": 5500},
         {"name": "Pistachio Kulfi", "dietary_type": "VEG", "price_minor": 6500},
     ],
-}, token=owner_token)
+}
 
-# Categories (9 total, incl. subcategory + scheduled category)
+# Flat 1-level categories (9 total, incl. scheduled category)
 cat_starters = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Starters", "description": "Hot appetizers & crispy bites", "display_order": 1}, token=owner_token)
-cat_tandoor = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"parent_id": cat_starters["id"], "name": "Tandoor Starters", "description": "Clay-oven kebabs & tikkas", "display_order": 1}, token=owner_token)
-cat_mains = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Main Course", "description": "Signature curries & dals", "display_order": 2}, token=owner_token)
-cat_breads = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Breads & Rice", "description": "Tandoori breads & biryanis", "display_order": 3}, token=owner_token)
-cat_pizzas = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Pizzas", "description": "Wood-fired thin-crust pizzas", "display_order": 4}, token=owner_token)
-cat_combos = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Combos & Thalis", "description": "Curated value meals", "display_order": 5}, token=owner_token)
-cat_bev = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Beverages", "description": "Coffee, chai & coolers", "availability_schedule": {"windows": [{"days": [1, 2, 3, 4, 5, 6, 7], "start": "07:00", "end": "23:30"}]}, "display_order": 6}, token=owner_token)
-cat_desserts = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Desserts", "description": "Warm sweets & sundaes", "display_order": 7}, token=owner_token)
-cat_packaged = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Packaged Drinks", "description": "Sealed bottled drinks", "display_order": 8}, token=owner_token)
+cat_tandoor = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Tandoor Starters", "description": "Clay-oven kebabs & tikkas", "display_order": 2}, token=owner_token)
+cat_mains = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Main Course", "description": "Signature curries & dals", "display_order": 3}, token=owner_token)
+cat_breads = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Breads & Rice", "description": "Tandoori breads & biryanis", "display_order": 4}, token=owner_token)
+cat_pizzas = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Pizzas", "description": "Wood-fired thin-crust pizzas", "display_order": 5}, token=owner_token)
+cat_combos = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Combos & Thalis", "description": "Curated value meals", "display_order": 6}, token=owner_token)
+cat_bev = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Beverages", "description": "Coffee, chai & coolers", "availability_schedule": {"windows": [{"days": [1, 2, 3, 4, 5, 6, 7], "start": "07:00", "end": "23:30"}]}, "display_order": 7}, token=owner_token)
+cat_desserts = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Desserts", "description": "Warm sweets & sundaes", "display_order": 8}, token=owner_token)
+cat_packaged = api("POST", f"/api/v1/outlets/{outlet1_id}/categories", {"name": "Packaged Drinks", "description": "Sealed bottled drinks", "display_order": 9}, token=owner_token)
 
 
 def add_item(payload: dict):
@@ -337,13 +389,13 @@ def add_item(payload: dict):
 
 
 add_item({"category_id": cat_starters["id"], "name": "Crispy Corn Pepper", "short_code": "101", "description": "Golden fried sweet corn tossed with cracked pepper", "dietary_type": "VEG", "tags": ["BESTSELLER", "JAIN"], "prep_time_minutes": 10, "base_price_minor": 19900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "hsn_sac_code": "996331", "kitchen_station": "MAIN", "is_favorite": True, "display_order": 1})
-add_item({"category_id": cat_starters["id"], "name": "Egg Chilli Dry", "short_code": "102", "description": "Wok-tossed boiled eggs with bell peppers", "dietary_type": "EGG", "tags": ["SPICY"], "prep_time_minutes": 12, "base_price_minor": 21900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "addon_group_ids": [ag_spice["id"]], "display_order": 2})
+add_item({"category_id": cat_starters["id"], "name": "Egg Chilli Dry", "short_code": "102", "description": "Wok-tossed boiled eggs with bell peppers", "dietary_type": "EGG", "tags": ["SPICY"], "prep_time_minutes": 12, "base_price_minor": 21900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "addon_groups": [SPICE_GROUP], "display_order": 2})
 
 paneer_tikka = add_item({
-    "category_id": cat_tandoor["id"], "name": "Paneer Tikka", "short_code": "111", "description": "Char-grilled cottage cheese marinated in hung curd", "dietary_type": "VEG", "tags": ["BESTSELLER", "GLUTEN_FREE"], "prep_time_minutes": 15, "base_price_minor": 27900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "has_variations": True, "is_favorite": True, "addon_group_ids": [ag_spice["id"]],
+    "category_id": cat_tandoor["id"], "name": "Paneer Tikka", "short_code": "111", "description": "Char-grilled cottage cheese marinated in hung curd", "dietary_type": "VEG", "tags": ["BESTSELLER", "GLUTEN_FREE"], "prep_time_minutes": 15, "base_price_minor": 27900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "has_variations": True, "is_favorite": True, "addon_groups": [SPICE_GROUP],
     "variations": [
-        {"variation_template_id": vt_portion["id"], "name": "Half", "short_code": "111H", "price_minor": 18900, "display_order": 1},
-        {"variation_template_id": vt_portion["id"], "name": "Full", "short_code": "111F", "price_minor": 27900, "is_default": True, "display_order": 2},
+        {"name": "Half", "short_code": "111H", "price_minor": 18900, "display_order": 1},
+        {"name": "Full", "short_code": "111F", "price_minor": 27900, "is_default": True, "display_order": 2},
     ],
     "price_overrides": [
         {"variation_index": 1, "section_id": sec_ac["id"], "price_minor": 30900},
@@ -354,25 +406,25 @@ paneer_tikka = add_item({
 add_item({
     "category_id": cat_tandoor["id"], "name": "Chicken Malai Tikka", "short_code": "112", "description": "Tender chicken coated in cream, cashew & cardamom", "dietary_type": "NON_VEG", "tags": ["MILD", "CHEF_SPECIAL"], "prep_time_minutes": 18, "base_price_minor": 32900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "has_variations": True,
     "variations": [
-        {"variation_template_id": vt_portion["id"], "name": "Half", "price_minor": 21900, "display_order": 1},
-        {"variation_template_id": vt_portion["id"], "name": "Full", "price_minor": 32900, "is_default": True, "display_order": 2},
+        {"name": "Half", "price_minor": 21900, "display_order": 1},
+        {"name": "Full", "price_minor": 32900, "is_default": True, "display_order": 2},
     ],
     "display_order": 2,
 })
 
 dal_makhani = add_item({
-    "category_id": cat_mains["id"], "name": "Dal Makhani", "short_code": "201", "description": "24-hour slow-simmered black lentils with white butter", "dietary_type": "VEG", "tags": ["BESTSELLER", "MILD", "DAIRY"], "prep_time_minutes": 12, "base_price_minor": 24900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "is_favorite": True, "addon_group_ids": [ag_sides["id"]],
+    "category_id": cat_mains["id"], "name": "Dal Makhani", "short_code": "201", "description": "24-hour slow-simmered black lentils with white butter", "dietary_type": "VEG", "tags": ["BESTSELLER", "MILD", "DAIRY"], "prep_time_minutes": 12, "base_price_minor": 24900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "is_favorite": True, "addon_groups": [SIDES_GROUP],
     "variations": [
-        {"variation_template_id": vt_portion["id"], "name": "Half", "price_minor": 16900, "display_order": 1},
-        {"variation_template_id": vt_portion["id"], "name": "Full", "price_minor": 24900, "is_default": True, "display_order": 2},
+        {"name": "Half", "price_minor": 16900, "display_order": 1},
+        {"name": "Full", "price_minor": 24900, "is_default": True, "display_order": 2},
     ],
     "display_order": 1,
 })
 butter_chicken = add_item({
-    "category_id": cat_mains["id"], "name": "Butter Chicken", "short_code": "202", "description": "Tandoor-roasted chicken in velvety tomato-butter gravy", "dietary_type": "NON_VEG", "tags": ["BESTSELLER", "CHEF_SPECIAL", "DAIRY"], "prep_time_minutes": 16, "base_price_minor": 34900, "packing_charge_minor": 2500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "is_favorite": True, "addon_group_ids": [ag_spice["id"], ag_sides["id"]],
+    "category_id": cat_mains["id"], "name": "Butter Chicken", "short_code": "202", "description": "Tandoor-roasted chicken in velvety tomato-butter gravy", "dietary_type": "NON_VEG", "tags": ["BESTSELLER", "CHEF_SPECIAL", "DAIRY"], "prep_time_minutes": 16, "base_price_minor": 34900, "packing_charge_minor": 2500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "is_favorite": True, "addon_groups": [SPICE_GROUP, SIDES_GROUP],
     "variations": [
-        {"variation_template_id": vt_portion["id"], "name": "Half", "price_minor": 22900, "display_order": 1},
-        {"variation_template_id": vt_portion["id"], "name": "Full", "price_minor": 34900, "is_default": True, "display_order": 2},
+        {"name": "Half", "price_minor": 22900, "display_order": 1},
+        {"name": "Full", "price_minor": 34900, "is_default": True, "display_order": 2},
     ],
     "price_overrides": [
         {"variation_index": 1, "section_id": sec_rooftop["id"], "price_minor": 37900},
@@ -380,27 +432,27 @@ butter_chicken = add_item({
     ],
     "display_order": 2,
 })
-add_item({"category_id": cat_mains["id"], "name": "Kadhai Paneer", "short_code": "203", "description": "Paneer & bell peppers in pounded coriander-chilli masala", "dietary_type": "VEG", "tags": ["SPICY"], "prep_time_minutes": 14, "base_price_minor": 26900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "addon_group_ids": [ag_spice["id"], ag_sides["id"]], "display_order": 3})
+add_item({"category_id": cat_mains["id"], "name": "Kadhai Paneer", "short_code": "203", "description": "Paneer & bell peppers in pounded coriander-chilli masala", "dietary_type": "VEG", "tags": ["SPICY"], "prep_time_minutes": 14, "base_price_minor": 26900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "addon_groups": [SPICE_GROUP, SIDES_GROUP], "display_order": 3})
 add_item({"category_id": cat_mains["id"], "name": "Chef's Special Catch", "short_code": "299", "description": "Market-priced seasonal special", "dietary_type": "NON_VEG", "tags": ["CHEF_SPECIAL"], "base_price_minor": 0, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "order_types": ["DINE_IN"], "is_open_price": True, "is_discountable": False, "display_order": 4})
 
 butter_naan = add_item({"category_id": cat_breads["id"], "name": "Butter Naan", "short_code": "301", "description": "Clay-oven flatbread brushed with butter", "dietary_type": "VEG", "tags": ["DAIRY"], "prep_time_minutes": 5, "base_price_minor": 5500, "packing_charge_minor": 500, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "is_favorite": True, "display_order": 1})
 add_item({"category_id": cat_breads["id"], "name": "Garlic Naan", "short_code": "302", "description": "Tandoori naan topped with roasted garlic & coriander", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 6, "base_price_minor": 7000, "packing_charge_minor": 500, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "display_order": 2})
 add_item({
-    "category_id": cat_breads["id"], "name": "Hyderabadi Dum Biryani", "short_code": "303", "description": "Basmati rice layered with saffron, herbs & spiced masala", "dietary_type": "NON_VEG", "tags": ["BESTSELLER", "SPICY"], "prep_time_minutes": 18, "base_price_minor": 31900, "packing_charge_minor": 2500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "addon_group_ids": [ag_spice["id"]],
+    "category_id": cat_breads["id"], "name": "Hyderabadi Dum Biryani", "short_code": "303", "description": "Basmati rice layered with saffron, herbs & spiced masala", "dietary_type": "NON_VEG", "tags": ["BESTSELLER", "SPICY"], "prep_time_minutes": 18, "base_price_minor": 31900, "packing_charge_minor": 2500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "addon_groups": [SPICE_GROUP],
     "variations": [
-        {"variation_template_id": vt_portion["id"], "name": "Half", "price_minor": 21900, "display_order": 1},
-        {"variation_template_id": vt_portion["id"], "name": "Full", "price_minor": 31900, "is_default": True, "display_order": 2},
+        {"name": "Half", "price_minor": 21900, "display_order": 1},
+        {"name": "Full", "price_minor": 31900, "is_default": True, "display_order": 2},
     ],
     "display_order": 3,
 })
 jeera_rice = add_item({"category_id": cat_breads["id"], "name": "Jeera Rice", "short_code": "304", "description": "Steamed basmati rice tempered with cumin & ghee", "dietary_type": "VEG", "tags": ["MILD", "GLUTEN_FREE"], "prep_time_minutes": 8, "base_price_minor": 14900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "display_order": 4})
 
 add_item({
-    "category_id": cat_pizzas["id"], "name": "Farmhouse Pizza", "short_code": "401", "description": "Wood-fired base with peppers, mushrooms & mozzarella", "dietary_type": "VEG", "tags": ["BESTSELLER", "DAIRY"], "prep_time_minutes": 15, "base_price_minor": 34900, "packing_charge_minor": 3000, "packing_charge_mode": "FLAT", "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True,
+    "category_id": cat_pizzas["id"], "name": "Farmhouse Pizza", "short_code": "401", "description": "Wood-fired base with peppers, mushrooms & mozzarella", "dietary_type": "VEG", "tags": ["BESTSELLER", "DAIRY"], "prep_time_minutes": 15, "base_price_minor": 34900, "packing_charge_minor": 3000, "packing_charge_mode": "FLAT", "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "has_variation_addons": True,
     "variations": [
-        {"variation_template_id": vt_pizza["id"], "name": 'Regular (7")', "price_minor": 24900, "addon_group_ids": [ag_toppings["id"]], "display_order": 1},
-        {"variation_template_id": vt_pizza["id"], "name": 'Medium (10")', "price_minor": 34900, "is_default": True, "addon_group_ids": [ag_toppings["id"]], "display_order": 2},
-        {"variation_template_id": vt_pizza["id"], "name": 'Large (12")', "price_minor": 47900, "addon_group_ids": [ag_toppings["id"]], "display_order": 3},
+        {"name": 'Regular (7")', "price_minor": 24900, "addon_groups": [TOPPINGS_GROUP], "display_order": 1},
+        {"name": 'Medium (10")', "price_minor": 34900, "is_default": True, "addon_groups": [TOPPINGS_GROUP], "display_order": 2},
+        {"name": 'Large (12")', "price_minor": 47900, "addon_groups": [TOPPINGS_GROUP], "display_order": 3},
     ],
     "display_order": 1,
 })
@@ -409,15 +461,15 @@ masala_chai = add_item({"category_id": cat_bev["id"], "name": "Masala Chai", "sh
 cold_coffee = add_item({
     "category_id": cat_bev["id"], "name": "Classic Cold Coffee", "short_code": "502", "description": "Chilled espresso blended with milk & vanilla ice cream", "dietary_type": "VEG", "tags": ["DAIRY"], "prep_time_minutes": 5, "base_price_minor": 12900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "kitchen_station": "BAR", "has_variations": True,
     "variations": [
-        {"variation_template_id": vt_bev["id"], "name": "Regular", "price_minor": 12900, "is_default": True, "display_order": 1},
-        {"variation_template_id": vt_bev["id"], "name": "Large", "price_minor": 16900, "display_order": 2},
+        {"name": "Regular", "price_minor": 12900, "is_default": True, "display_order": 1},
+        {"name": "Large", "price_minor": 16900, "display_order": 2},
     ],
     "display_order": 2,
 })
 add_item({"category_id": cat_bev["id"], "name": "Fresh Lime Soda", "short_code": "503", "description": "Sparkling citrus refresher", "dietary_type": "VEG", "tags": ["VEGAN", "GLUTEN_FREE"], "prep_time_minutes": 3, "base_price_minor": 8900, "tax_group_id": tax_gst5, "kitchen_station": "BAR", "display_order": 3})
 add_item({"category_id": cat_bev["id"], "name": "Seasonal Mango Lassi", "short_code": "504", "description": "Thick Alphonso mango yogurt smoothie", "dietary_type": "VEG", "tags": ["NEW", "DAIRY"], "prep_time_minutes": 4, "base_price_minor": 13900, "tax_group_id": tax_gst5, "kitchen_station": "BAR", "is_available": False, "display_order": 4})
 
-add_item({"category_id": cat_desserts["id"], "name": "Warm Gulab Jamun (2 pcs)", "short_code": "601", "description": "Dumplings steeped in rose-cardamom syrup", "dietary_type": "VEG", "tags": ["BESTSELLER", "DAIRY"], "prep_time_minutes": 4, "base_price_minor": 9900, "packing_charge_minor": 1000, "tax_group_id": tax_gst5, "kitchen_station": "DESSERT", "addon_group_ids": [ag_scoops["id"]], "display_order": 1})
+add_item({"category_id": cat_desserts["id"], "name": "Warm Gulab Jamun (2 pcs)", "short_code": "601", "description": "Dumplings steeped in rose-cardamom syrup", "dietary_type": "VEG", "tags": ["BESTSELLER", "DAIRY"], "prep_time_minutes": 4, "base_price_minor": 9900, "packing_charge_minor": 1000, "tax_group_id": tax_gst5, "kitchen_station": "DESSERT", "addon_groups": [SCOOPS_GROUP], "display_order": 1})
 add_item({"category_id": cat_desserts["id"], "name": "Gulab Jamun by Weight", "short_code": "602", "description": "Fresh box packed by weight", "dietary_type": "VEG", "tags": ["DAIRY"], "allow_decimals": True, "unit_label": "kg", "base_price_minor": 48000, "packing_charge_minor": 2000, "packing_charge_mode": "FLAT", "tax_group_id": tax_gst5, "kitchen_station": "DESSERT", "order_types": ["TAKEAWAY", "DELIVERY"], "display_order": 2})
 
 add_item({"category_id": cat_packaged["id"], "name": "Mineral Water 1L", "short_code": "701", "description": "Chilled sealed drinking water", "item_kind": "PACKAGED", "dietary_type": "VEG", "tags": ["VEGAN"], "base_price_minor": 3000, "tax_group_id": tax_gst18, "is_tax_inclusive": True, "hsn_sac_code": "22011010", "kitchen_station": "BAR", "is_discountable": False, "display_order": 1})
@@ -662,7 +714,7 @@ HOUR_SLOTS = [
 HOUR_POP = [h for h, w in HOUR_SLOTS for _ in range(w)]
 
 
-def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, station_name: str, menu_bundle: dict, fp_bundle: dict, cafe_mode: bool):
+def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, menu_bundle: dict, fp_bundle: dict, cafe_mode: bool):
     pool = build_item_pool(menu_bundle, cafe_mode)
     weights = [p["weight"] for p in pool]
     tables = fp_bundle.get("tables", [])
@@ -674,8 +726,7 @@ def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, station
     sql_lines.append(
         f"""
         UPDATE outlet_master_stations
-        SET display_name = {sql_str(station_name)},
-            status = 'ACTIVE',
+        SET status = 'ACTIVE',
             hostname = {sql_str(hostname)},
             os_info = 'Windows 11 Pro 24H2',
             app_version = '0.1.0',
@@ -689,13 +740,6 @@ def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, station
         f"""
         INSERT INTO master_station_events (id, tenant_id, outlet_id, station_id, event_type, hostname, ip_address, actor_role, reason, created_at)
         SELECT {sql_str(str(uuid.uuid4()))}, {sql_str(tenant_id)}, {sql_str(outlet_id)}, id, 'LINKED', {sql_str(hostname)}, {sql_str('192.168.1.24' if not cafe_mode else '192.168.1.41')}, 'TENANT_OWNER', 'Initial counter setup', {sql_ts(paired_dt)}
-        FROM outlet_master_stations WHERE outlet_id = {sql_str(outlet_id)};
-        """
-    )
-    sql_lines.append(
-        f"""
-        INSERT INTO master_station_events (id, tenant_id, outlet_id, station_id, event_type, hostname, ip_address, actor_role, reason, created_at)
-        SELECT {sql_str(str(uuid.uuid4()))}, {sql_str(tenant_id)}, {sql_str(outlet_id)}, id, 'RENAMED', {sql_str(hostname)}, {sql_str('192.168.1.24' if not cafe_mode else '192.168.1.41')}, 'TENANT_OWNER', {sql_str('Named ' + station_name)}, {sql_ts(paired_dt + datetime.timedelta(minutes=12))}
         FROM outlet_master_stations WHERE outlet_id = {sql_str(outlet_id)};
         """
     )
@@ -981,8 +1025,8 @@ def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, station
             stats["z_reports"] += 1
 
 
-seed_outlet_history(outlet1_id, outlet1_code, "POS-IND-01", "Main Billing Counter", menu1, fp1, cafe_mode=False)
-seed_outlet_history(outlet2_id, outlet2_code, "POS-KOR-01", "Cafe Counter", menu2, fp2, cafe_mode=True)
+seed_outlet_history(outlet1_id, outlet1_code, "POS-IND-01", menu1, fp1, cafe_mode=False)
+seed_outlet_history(outlet2_id, outlet2_code, "POS-KOR-01", menu2, fp2, cafe_mode=True)
 
 # Record a few partial Khata repayments & update customer balances
 for cid, bal in stats["credit_balance_by_cust"].items():
@@ -1008,7 +1052,7 @@ print("---------------------------------------------------------------------")
 print(f"  Owner Portal : {OWNER_EMAIL} / {OWNER_PASSWORD}  (ready, no wizard)")
 print(f"  Outlet 1     : {BUSINESS_NAME} ({outlet1_code}) — 3 areas, 16 tables")
 print(f"  Outlet 2     : {CAFE_NAME} ({outlet2_code}) — 1 area, 6 tables")
-print(f"  Menu         : 9 categories, 23 items, variations, add-ons, combos")
+print(f"  Menu         : 9 flat categories, 23 items, inline variations & add-ons, combos")
 print(f"  POS Owner    : {owner_staff_user} / {owner_staff_pass}")
 print("  POS Staff    : manager1/manager123, biller1/biller123, captain1/captain123, chef1/chef123")
 print(f"  Demo GSTIN   : {demo_gstin}")
@@ -1024,4 +1068,7 @@ print("  Customers    : 10 (incl. 3 B2B + Khata ledger), 6 reservations, 4 waitl
 print("=====================================================================")
 PYEOF
 
+ELAPSED=$(( $(date +%s) - START_TS ))
+echo ""
+echo "Completed in ${ELAPSED}s."
 docker compose ps

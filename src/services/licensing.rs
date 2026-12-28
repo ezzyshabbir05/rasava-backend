@@ -28,14 +28,12 @@ pub struct LicenseJoinRow {
     pub plan_code: Option<String>,
     pub plan_name: Option<String>,
     pub price_minor: Option<i64>,
-    pub paid_months: Option<i16>,
-    pub bonus_months: Option<i16>,
+    pub duration_days: Option<i32>,
     pub starts_at: Option<DateTime<Utc>>,
     pub valid_until: Option<DateTime<Utc>>,
     pub grace_until: Option<DateTime<Utc>>,
     pub license_version: i64,
     pub suspended_reason: Option<String>,
-    pub admin_notes: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -48,15 +46,13 @@ pub struct LicenseSummary {
     pub plan_code: Option<String>,
     pub plan_name: Option<String>,
     pub price_minor: Option<i64>,
-    pub paid_months: Option<i16>,
-    pub bonus_months: Option<i16>,
+    pub duration_days: Option<i32>,
     pub starts_at: Option<DateTime<Utc>>,
     pub valid_until: Option<DateTime<Utc>>,
     pub grace_until: Option<DateTime<Utc>>,
     pub days_remaining: i64,
     pub license_version: i64,
     pub suspended_reason: Option<String>,
-    pub admin_notes: Option<String>,
 }
 
 impl LicenseJoinRow {
@@ -73,15 +69,13 @@ impl LicenseJoinRow {
             plan_code: self.plan_code,
             plan_name: self.plan_name,
             price_minor: self.price_minor,
-            paid_months: self.paid_months,
-            bonus_months: self.bonus_months,
+            duration_days: self.duration_days,
             starts_at: self.starts_at,
             valid_until: self.valid_until,
             grace_until: self.grace_until,
             days_remaining,
             license_version: self.license_version,
             suspended_reason: self.suspended_reason,
-            admin_notes: self.admin_notes,
         }
     }
 }
@@ -99,14 +93,12 @@ pub async fn fetch_outlet_license(
           lp.code AS plan_code,
           lp.name AS plan_name,
           lp.price_minor,
-          lp.paid_months,
-          lp.bonus_months,
+          lp.duration_days,
           ol.starts_at,
           ol.valid_until,
           ol.grace_until,
           ol.license_version,
-          ol.suspended_reason,
-          ol.admin_notes
+          ol.suspended_reason
         FROM outlet_licenses ol
         LEFT JOIN license_plans lp ON lp.id = ol.plan_id
         WHERE ol.outlet_id = $1

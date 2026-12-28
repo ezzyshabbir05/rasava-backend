@@ -1,5 +1,6 @@
+use std::collections::HashSet;
+
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -15,39 +16,15 @@ use crate::services::outlet_defaults::ensure_outlet_defaults;
 use crate::state::AppState;
 
 // =====================================================================
-// DTOs
+// DTOs (Inline Dish / Variation-Owned Add-on Groups)
 // =====================================================================
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct VariationGroupDto {
-    pub id: Uuid,
-    pub outlet_id: Uuid,
-    pub name: String,
-    pub display_order: i16,
-    pub is_active: bool,
-    pub version: i64,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct VariationGroupOptionDto {
-    pub id: Uuid,
-    pub variation_template_id: Uuid,
-    pub name: String,
-    pub display_order: i16,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpsertVariationGroupRequest {
-    pub name: String,
-    pub display_order: Option<i16>,
-    pub is_active: Option<bool>,
-    pub options: Vec<String>,
-}
 
 #[derive(Debug, Serialize, FromRow)]
 pub struct AddonGroupDto {
     pub id: Uuid,
     pub outlet_id: Uuid,
+    pub menu_item_id: Uuid,
+    pub menu_item_variation_id: Option<Uuid>,
     pub name: String,
     pub min_select: i16,
     pub max_select: i16,
@@ -88,7 +65,8 @@ pub struct UpsertAddonItemInput {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct UpsertAddonGroupRequest {
+pub struct UpsertInlineAddonGroupInput {
+    pub id: Option<Uuid>,
     pub name: String,
     pub min_select: Option<i16>,
     pub max_select: Option<i16>,
@@ -96,13 +74,112 @@ pub struct UpsertAddonGroupRequest {
     pub max_quantity_per_option: Option<i16>,
     pub display_order: Option<i16>,
     pub is_active: Option<bool>,
-    pub items: Option<Vec<UpsertAddonItemInput>>,
+    #[serde(default)]
+    pub items: Vec<UpsertAddonItemInput>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct SetAvailabilityRequest {
     pub is_available: bool,
     pub auto_turn_on_at: Option<DateTime<Utc>>,
+}
+
+/// Validates a single inline add-on group and returns normalized `(name, min_select, max_select, allow_multi, max_qty)`.
+pub fn validate_addon_group_invariants(
+    group: &UpsertInlineAddonGroupInput,
+) -> AppResult<(String, i16, i16, bool, i16)> {
+    let name = group.name.trim().to_string();
+    if name.len() < 2 || name.len() > 80 {
+        return Err(AppError::bad_request(
+            "INVALID_NAME",
+            "Add-on group name must be 2–80 characters.",
+        ));
+    }
+    let is_group_active = group.is_active.unwrap_or(true);
+    let min_select = group.min_select.unwrap_or(0).max(0);
+    let max_select = match group.max_select {
+        Some(0) => 0,
+        Some(v) => v.max(min_select),
+        None => min_select.max(1),
+    };
+    let allow_multi = group.allow_multiple_per_option.unwrap_or(false);
+    let max_qty = if allow_multi {
+        group.max_quantity_per_option.unwrap_or(2).clamp(1, 20)
+    } else {
+        1
+    };
+
+    let mut seen_names = HashSet::<String>::new();
+    let mut active_count = 0_i16;
+    let mut active_available_count = 0_i16;
+    let mut default_count = 0_i16;
+
+    for it in &group.items {
+        let iname = it.name.trim();
+        if iname.is_empty() {
+            continue;
+        }
+        if it.price_minor < 0 {
+            return Err(AppError::bad_request(
+                "INVALID_PRICE",
+                format!("Add-on option '{iname}' cannot have a negative price."),
+            ));
+        }
+        let is_item_active = it.is_active.unwrap_or(true);
+        if is_item_active {
+            let key = iname.to_ascii_lowercase();
+            if !seen_names.insert(key) {
+                return Err(AppError::bad_request(
+                    "DUPLICATE_ADDON_OPTION",
+                    format!("Add-on group '{name}' has duplicate option '{iname}'."),
+                ));
+            }
+            active_count += 1;
+            if it.is_available.unwrap_or(true) {
+                active_available_count += 1;
+            }
+            if it.is_default.unwrap_or(false) {
+                default_count += 1;
+            }
+        }
+    }
+
+    if is_group_active {
+        if max_select > 0 && default_count > max_select {
+            return Err(AppError::bad_request(
+                "TOO_MANY_DEFAULTS",
+                format!(
+                    "Add-on group '{name}' has {default_count} default option(s), which exceeds max select ({max_select})."
+                ),
+            ));
+        }
+        if min_select > 0 && active_count == 0 {
+            return Err(AppError::bad_request(
+                "EMPTY_REQUIRED_ADDON_GROUP",
+                format!(
+                    "Required add-on group '{name}' must have at least {min_select} active option(s)."
+                ),
+            ));
+        }
+        if min_select > 0 && !allow_multi && min_select > active_count {
+            return Err(AppError::bad_request(
+                "MIN_EXCEEDS_OPTIONS",
+                format!(
+                    "Add-on group '{name}' requires at least {min_select} selection(s), but only {active_count} active option(s) exist."
+                ),
+            ));
+        }
+        if min_select > 0 && !allow_multi && active_available_count < min_select {
+            return Err(AppError::bad_request(
+                "MIN_EXCEEDS_AVAILABLE",
+                format!(
+                    "Add-on group '{name}' requires {min_select} option(s), but only {active_available_count} option(s) are currently in stock."
+                ),
+            ));
+        }
+    }
+
+    Ok((name, min_select, max_select, allow_multi, max_qty))
 }
 
 async fn bump_outlet_catalog(
@@ -120,154 +197,6 @@ async fn bump_outlet_catalog(
     Ok(ver)
 }
 
-// =====================================================================
-// Variation Group Templates (per outlet)
-// =====================================================================
-
-pub async fn create_variation_group(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<UpsertVariationGroupRequest>,
-) -> AppResult<(StatusCode, Json<VariationGroupDto>)> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let name = req.name.trim();
-    if name.len() < 2 || name.len() > 60 {
-        return Err(AppError::bad_request("INVALID_NAME", "Variation group name must be 2–60 characters."));
-    }
-    let id = new_id();
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let dto = sqlx::query_as::<_, VariationGroupDto>(
-        r#"
-        INSERT INTO variation_templates (id, tenant_id, outlet_id, name, display_order, is_active, version)
-        VALUES ($1, $2, $3, $4, $5, $6, 1)
-        RETURNING id, outlet_id, name, display_order, is_active, version
-        "#,
-    )
-    .bind(id)
-    .bind(user.tenant_id)
-    .bind(outlet_id)
-    .bind(name)
-    .bind(req.display_order.unwrap_or(1).max(0))
-    .bind(req.is_active.unwrap_or(true))
-    .fetch_one(&mut *tx)
-    .await?;
-
-    for (idx, opt) in req.options.iter().enumerate() {
-        let opt_name = opt.trim();
-        if opt_name.is_empty() {
-            continue;
-        }
-        sqlx::query(
-            "INSERT INTO variation_template_options (id, tenant_id, outlet_id, variation_template_id, name, display_order) VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(new_id())
-        .bind(user.tenant_id)
-        .bind(outlet_id)
-        .bind(id)
-        .bind(opt_name)
-        .bind((idx + 1) as i16)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    let _ = bump_outlet_catalog(&mut tx, user.tenant_id, outlet_id).await?;
-    tx.commit().await?;
-    state.notify_outlet(outlet_id, "CATALOG_UPDATED");
-    Ok((StatusCode::CREATED, Json(dto)))
-}
-
-pub async fn update_variation_group(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(group_id): Path<Uuid>,
-    Json(req): Json<UpsertVariationGroupRequest>,
-) -> AppResult<Json<VariationGroupDto>> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let name = req.name.trim();
-    if name.len() < 2 || name.len() > 60 {
-        return Err(AppError::bad_request("INVALID_NAME", "Variation group name must be 2–60 characters."));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let dto = sqlx::query_as::<_, VariationGroupDto>(
-        r#"
-        UPDATE variation_templates SET
-          name = $2,
-          display_order = COALESCE($3, display_order),
-          is_active = COALESCE($4, is_active),
-          version = version + 1
-        WHERE id = $1
-        RETURNING id, outlet_id, name, display_order, is_active, version
-        "#,
-    )
-    .bind(group_id)
-    .bind(name)
-    .bind(req.display_order)
-    .bind(req.is_active)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::not_found("GROUP_NOT_FOUND", "Variation group not found"))?;
-
-    sqlx::query("DELETE FROM variation_template_options WHERE variation_template_id = $1")
-        .bind(group_id)
-        .execute(&mut *tx)
-        .await?;
-    for (idx, opt) in req.options.iter().enumerate() {
-        let opt_name = opt.trim();
-        if opt_name.is_empty() {
-            continue;
-        }
-        sqlx::query(
-            "INSERT INTO variation_template_options (id, tenant_id, outlet_id, variation_template_id, name, display_order) VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(new_id())
-        .bind(user.tenant_id)
-        .bind(dto.outlet_id)
-        .bind(group_id)
-        .bind(opt_name)
-        .bind((idx + 1) as i16)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    let _ = bump_outlet_catalog(&mut tx, user.tenant_id, dto.outlet_id).await?;
-    tx.commit().await?;
-    state.notify_outlet(dto.outlet_id, "CATALOG_UPDATED");
-    Ok(Json(dto))
-}
-
-pub async fn delete_variation_group(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(group_id): Path<Uuid>,
-) -> AppResult<StatusCode> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let outlet_id: Option<Uuid> = sqlx::query_scalar(
-        "DELETE FROM variation_templates WHERE id = $1 RETURNING outlet_id",
-    )
-    .bind(group_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(outlet_id) = outlet_id else {
-        return Err(AppError::not_found("GROUP_NOT_FOUND", "Variation group not found"));
-    };
-    let _ = bump_outlet_catalog(&mut tx, user.tenant_id, outlet_id).await?;
-    tx.commit().await?;
-    state.notify_outlet(outlet_id, "CATALOG_UPDATED");
-    Ok(StatusCode::NO_CONTENT)
-}
-
-// =====================================================================
-// Reusable Add-on Groups & Add-on Items (per outlet)
-// =====================================================================
-
 async fn replace_addon_items_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -281,9 +210,6 @@ async fn replace_addon_items_tx(
         if name.is_empty() {
             continue;
         }
-        if it.price_minor < 0 {
-            return Err(AppError::bad_request("INVALID_PRICE", "Add-on price cannot be negative."));
-        }
         let dietary = normalize_dietary_type(it.dietary_type.as_deref())?;
         let is_avail = it.is_available.unwrap_or(true);
         let turn_on = if is_avail { None } else { it.auto_turn_on_at };
@@ -296,7 +222,7 @@ async fn replace_addon_items_tx(
                   name = $2, dietary_type = $3, price_minor = $4, is_default = $5,
                   is_available = $6, auto_turn_on_at = $7, is_active = $8,
                   display_order = $9, version = version + 1
-                WHERE id = $1 AND addon_group_id = $10
+                WHERE id = $1 AND addon_group_id = $10 AND outlet_id = $11
                 "#,
             )
             .bind(existing_id)
@@ -309,6 +235,7 @@ async fn replace_addon_items_tx(
             .bind(it.is_active.unwrap_or(true))
             .bind(order)
             .bind(group_id)
+            .bind(outlet_id)
             .execute(&mut **tx)
             .await?;
             if updated.rows_affected() > 0 {
@@ -357,152 +284,123 @@ async fn replace_addon_items_tx(
     Ok(())
 }
 
-pub async fn create_addon_group(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<UpsertAddonGroupRequest>,
-) -> AppResult<(StatusCode, Json<AddonGroupDto>)> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
+/// Replaces inline add-on groups owned strictly by either a dish (`variation_id = None`)
+/// or a specific variant (`variation_id = Some(vid)`), preserving stable IDs on update.
+pub async fn sync_inline_addon_groups_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    outlet_id: Uuid,
+    menu_item_id: Uuid,
+    variation_id: Option<Uuid>,
+    groups: &[UpsertInlineAddonGroupInput],
+) -> AppResult<()> {
+    let mut keep_group_ids = Vec::<Uuid>::new();
+
+    for (idx, g) in groups.iter().enumerate() {
+        let (name, min_select, max_select, allow_multi, max_qty) = validate_addon_group_invariants(g)?;
+        let order = g.display_order.unwrap_or((idx + 1) as i16);
+        let is_active = g.is_active.unwrap_or(true);
+
+        let resolved_gid = if let Some(eid) = g.id {
+            let res = sqlx::query(
+                r#"
+                UPDATE addon_groups SET
+                  name = $2,
+                  min_select = $3,
+                  max_select = $4,
+                  allow_multiple_per_option = $5,
+                  max_quantity_per_option = $6,
+                  display_order = $7,
+                  is_active = $8,
+                  version = version + 1
+                WHERE id = $1
+                  AND outlet_id = $9
+                  AND menu_item_id = $10
+                  AND menu_item_variation_id IS NOT DISTINCT FROM $11
+                "#,
+            )
+            .bind(eid)
+            .bind(&name)
+            .bind(min_select)
+            .bind(max_select)
+            .bind(allow_multi)
+            .bind(max_qty)
+            .bind(order)
+            .bind(is_active)
+            .bind(outlet_id)
+            .bind(menu_item_id)
+            .bind(variation_id)
+            .execute(&mut **tx)
+            .await?;
+            if res.rows_affected() > 0 {
+                Some(eid)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let gid = match resolved_gid {
+            Some(id) => id,
+            None => {
+                let nid = new_id();
+                sqlx::query(
+                    r#"
+                    INSERT INTO addon_groups
+                      (id, tenant_id, outlet_id, menu_item_id, menu_item_variation_id,
+                       name, min_select, max_select, allow_multiple_per_option,
+                       max_quantity_per_option, display_order, is_active, version)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1)
+                    "#,
+                )
+                .bind(nid)
+                .bind(tenant_id)
+                .bind(outlet_id)
+                .bind(menu_item_id)
+                .bind(variation_id)
+                .bind(&name)
+                .bind(min_select)
+                .bind(max_select)
+                .bind(allow_multi)
+                .bind(max_qty)
+                .bind(order)
+                .bind(is_active)
+                .execute(&mut **tx)
+                .await?;
+                nid
+            }
+        };
+
+        replace_addon_items_tx(tx, tenant_id, outlet_id, gid, &g.items).await?;
+        keep_group_ids.push(gid);
     }
-    let name = req.name.trim();
-    if name.len() < 2 || name.len() > 80 {
-        return Err(AppError::bad_request("INVALID_NAME", "Add-on group name must be 2–80 characters."));
-    }
-    let min_select = req.min_select.unwrap_or(0).max(0);
-    let max_select = match req.max_select {
-        Some(0) => 0,
-        Some(v) => v.max(min_select),
-        None => min_select.max(1),
-    };
-    let allow_multi = req.allow_multiple_per_option.unwrap_or(false);
-    let max_qty = if allow_multi {
-        req.max_quantity_per_option.unwrap_or(2).clamp(1, 20)
+
+    if keep_group_ids.is_empty() {
+        sqlx::query(
+            "DELETE FROM addon_groups WHERE menu_item_id = $1 AND menu_item_variation_id IS NOT DISTINCT FROM $2",
+        )
+        .bind(menu_item_id)
+        .bind(variation_id)
+        .execute(&mut **tx)
+        .await?;
     } else {
-        1
-    };
-
-    let id = new_id();
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let dto = sqlx::query_as::<_, AddonGroupDto>(
-        r#"
-        INSERT INTO addon_groups
-          (id, tenant_id, outlet_id, name, min_select, max_select, allow_multiple_per_option, max_quantity_per_option, display_order, is_active, version)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1)
-        RETURNING id, outlet_id, name, min_select, max_select, allow_multiple_per_option, max_quantity_per_option, display_order, is_active, version
-        "#,
-    )
-    .bind(id)
-    .bind(user.tenant_id)
-    .bind(outlet_id)
-    .bind(name)
-    .bind(min_select)
-    .bind(max_select)
-    .bind(allow_multi)
-    .bind(max_qty)
-    .bind(req.display_order.unwrap_or(1).max(0))
-    .bind(req.is_active.unwrap_or(true))
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if let Some(ref items) = req.items {
-        replace_addon_items_tx(&mut tx, user.tenant_id, outlet_id, id, items).await?;
+        sqlx::query(
+            "DELETE FROM addon_groups WHERE menu_item_id = $1 AND menu_item_variation_id IS NOT DISTINCT FROM $2 AND NOT (id = ANY($3))",
+        )
+        .bind(menu_item_id)
+        .bind(variation_id)
+        .bind(&keep_group_ids)
+        .execute(&mut **tx)
+        .await?;
     }
 
-    let _ = bump_outlet_catalog(&mut tx, user.tenant_id, outlet_id).await?;
-    tx.commit().await?;
-    state.notify_outlet(outlet_id, "CATALOG_UPDATED");
-    Ok((StatusCode::CREATED, Json(dto)))
+    Ok(())
 }
 
-pub async fn update_addon_group(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(group_id): Path<Uuid>,
-    Json(req): Json<UpsertAddonGroupRequest>,
-) -> AppResult<Json<AddonGroupDto>> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let name = req.name.trim();
-    if name.len() < 2 || name.len() > 80 {
-        return Err(AppError::bad_request("INVALID_NAME", "Add-on group name must be 2–80 characters."));
-    }
-    let min_select = req.min_select.unwrap_or(0).max(0);
-    let max_select = match req.max_select {
-        Some(0) => 0,
-        Some(v) => v.max(min_select),
-        None => min_select.max(1),
-    };
-    let allow_multi = req.allow_multiple_per_option.unwrap_or(false);
-    let max_qty = if allow_multi {
-        req.max_quantity_per_option.unwrap_or(2).clamp(1, 20)
-    } else {
-        1
-    };
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let dto = sqlx::query_as::<_, AddonGroupDto>(
-        r#"
-        UPDATE addon_groups SET
-          name = $2,
-          min_select = $3,
-          max_select = $4,
-          allow_multiple_per_option = $5,
-          max_quantity_per_option = $6,
-          display_order = COALESCE($7, display_order),
-          is_active = COALESCE($8, is_active),
-          version = version + 1
-        WHERE id = $1
-        RETURNING id, outlet_id, name, min_select, max_select, allow_multiple_per_option, max_quantity_per_option, display_order, is_active, version
-        "#,
-    )
-    .bind(group_id)
-    .bind(name)
-    .bind(min_select)
-    .bind(max_select)
-    .bind(allow_multi)
-    .bind(max_qty)
-    .bind(req.display_order)
-    .bind(req.is_active)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::not_found("GROUP_NOT_FOUND", "Add-on group not found"))?;
-
-    if let Some(ref items) = req.items {
-        replace_addon_items_tx(&mut tx, user.tenant_id, dto.outlet_id, group_id, items).await?;
-    }
-
-    let _ = bump_outlet_catalog(&mut tx, user.tenant_id, dto.outlet_id).await?;
-    tx.commit().await?;
-    state.notify_outlet(dto.outlet_id, "CATALOG_UPDATED");
-    Ok(Json(dto))
-}
-
-pub async fn delete_addon_group(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(group_id): Path<Uuid>,
-) -> AppResult<StatusCode> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let outlet_id: Option<Uuid> = sqlx::query_scalar(
-        "DELETE FROM addon_groups WHERE id = $1 RETURNING outlet_id",
-    )
-    .bind(group_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(outlet_id) = outlet_id else {
-        return Err(AppError::not_found("GROUP_NOT_FOUND", "Add-on group not found"));
-    };
-    let _ = bump_outlet_catalog(&mut tx, user.tenant_id, outlet_id).await?;
-    tx.commit().await?;
-    state.notify_outlet(outlet_id, "CATALOG_UPDATED");
-    Ok(StatusCode::NO_CONTENT)
-}
+// =====================================================================
+// Availability (86) Endpoints for Add-on Options & Variations
+// =====================================================================
 
 pub async fn set_addon_item_availability(
     State(state): State<AppState>,
@@ -560,4 +458,90 @@ pub async fn set_variation_availability(
     tx.commit().await?;
     state.notify_outlet(outlet_id, "CATALOG_UPDATED");
     Ok(Json(serde_json::json!({ "ok": true, "catalog_version": ver })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_opt(name: &str, active: bool, available: bool, is_default: bool) -> UpsertAddonItemInput {
+        UpsertAddonItemInput {
+            id: None,
+            name: name.to_string(),
+            dietary_type: Some("VEG".to_string()),
+            price_minor: 2000,
+            is_default: Some(is_default),
+            is_available: Some(available),
+            auto_turn_on_at: None,
+            is_active: Some(active),
+            display_order: None,
+        }
+    }
+
+    #[test]
+    fn rejects_defaults_exceeding_max_select() {
+        let g = UpsertInlineAddonGroupInput {
+            id: None,
+            name: "Crust".to_string(),
+            min_select: Some(1),
+            max_select: Some(1),
+            allow_multiple_per_option: Some(false),
+            max_quantity_per_option: Some(1),
+            display_order: None,
+            is_active: Some(true),
+            items: vec![
+                mk_opt("Thin", true, true, true),
+                mk_opt("Pan", true, true, true),
+            ],
+        };
+        assert!(validate_addon_group_invariants(&g).is_err());
+    }
+
+    #[test]
+    fn rejects_empty_required_and_min_exceeding_available() {
+        let empty_req = UpsertInlineAddonGroupInput {
+            id: None,
+            name: "Base".to_string(),
+            min_select: Some(1),
+            max_select: Some(1),
+            allow_multiple_per_option: Some(false),
+            max_quantity_per_option: Some(1),
+            display_order: None,
+            is_active: Some(true),
+            items: vec![],
+        };
+        assert!(validate_addon_group_invariants(&empty_req).is_err());
+
+        let oos_req = UpsertInlineAddonGroupInput {
+            id: None,
+            name: "Sauce".to_string(),
+            min_select: Some(1),
+            max_select: Some(1),
+            allow_multiple_per_option: Some(false),
+            max_quantity_per_option: Some(1),
+            display_order: None,
+            is_active: Some(true),
+            items: vec![mk_opt("Marinara", true, false, false)],
+        };
+        assert!(validate_addon_group_invariants(&oos_req).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_active_option_names() {
+        let dup = UpsertInlineAddonGroupInput {
+            id: None,
+            name: "Toppings".to_string(),
+            min_select: Some(0),
+            max_select: Some(2),
+            allow_multiple_per_option: Some(false),
+            max_quantity_per_option: Some(1),
+            display_order: None,
+            is_active: Some(true),
+            items: vec![
+                mk_opt("Olives", true, true, false),
+                mk_opt("olives", true, true, false),
+            ],
+        };
+        assert!(validate_addon_group_invariants(&dup).is_err());
+    }
 }

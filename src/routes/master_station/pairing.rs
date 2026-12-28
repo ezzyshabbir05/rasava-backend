@@ -180,7 +180,6 @@ pub async fn pairing_poll(
         Option<Uuid>,
         Option<Uuid>,
         Option<Uuid>,
-        Option<bool>,
         Option<String>,
         DateTime<Utc>,
     );
@@ -188,7 +187,7 @@ pub async fn pairing_poll(
         r#"
         SELECT
           id, status::text, device_pubkey_b64, hardware_id_hash, hostname, os_info, app_version,
-          approved_tenant_id, approved_outlet_id, approved_by_user_id, is_same_hardware, rejected_reason, expires_at
+          approved_tenant_id, approved_outlet_id, approved_by_user_id, rejected_reason, expires_at
         FROM pairing_requests
         WHERE poll_secret_hash = $1
         FOR UPDATE
@@ -209,7 +208,6 @@ pub async fn pairing_poll(
         approved_tenant_id,
         approved_outlet_id,
         approved_by_user_id,
-        is_same_hw,
         rejected_reason,
         expires_at,
     )) = row
@@ -227,7 +225,6 @@ pub async fn pairing_poll(
             reason: rejected_reason.or_else(|| Some("Pairing was rejected from Rasava Cloud.".into())),
             station_id: None,
             station_code: None,
-            display_name: None,
             station_token: None,
             server_ed25519_kid: None,
             server_ed25519_pubkey_b64: None,
@@ -250,7 +247,6 @@ pub async fn pairing_poll(
             reason: Some("Pairing code expired. Generate a new code.".into()),
             station_id: None,
             station_code: None,
-            display_name: None,
             station_token: None,
             server_ed25519_kid: None,
             server_ed25519_pubkey_b64: None,
@@ -267,7 +263,6 @@ pub async fn pairing_poll(
             reason: None,
             station_id: None,
             station_code: None,
-            display_name: None,
             station_token: None,
             server_ed25519_kid: None,
             server_ed25519_pubkey_b64: None,
@@ -288,9 +283,9 @@ pub async fn pairing_poll(
         .fetch_one(&mut *tx)
         .await?;
 
-    let station: (Uuid, String, String, String, Option<String>, Option<String>) = sqlx::query_as(
+    let station: (Uuid, String, String) = sqlx::query_as(
         r#"
-        SELECT id, station_code, display_name, status::text, hardware_id_hash, last_hardware_id_hash
+        SELECT id, station_code, status::text
         FROM outlet_master_stations
         WHERE outlet_id = $1
         FOR UPDATE
@@ -299,7 +294,7 @@ pub async fn pairing_poll(
     .bind(outlet_id)
     .fetch_one(&mut *tx)
     .await?;
-    let (station_id, station_code, display_name, prev_status, curr_hw, last_hw) = station;
+    let (station_id, station_code, prev_status) = station;
 
     // Guard against reusing an Ed25519 public key currently active on another outlet
     let conflict_key: Option<(Uuid,)> = sqlx::query_as(
@@ -316,15 +311,10 @@ pub async fn pairing_poll(
         ));
     }
 
-    let known_hw = curr_hw.or(last_hw);
-    let same_hw = is_same_hw.unwrap_or_else(|| {
-        known_hw.is_some() && hw_hash.is_some() && known_hw.as_deref() == hw_hash.as_deref()
-    });
-    let had_prior = known_hw.is_some() || prev_status != "UNPAIRED";
-    let (event_type, reason) = if prev_status == "ACTIVE" || (had_prior && !same_hw) {
+    let (event_type, reason) = if prev_status == "ACTIVE" {
         ("REPLACED", "Replaced previous PC")
-    } else if same_hw {
-        ("LINKED", "Same PC re-linked")
+    } else if prev_status == "REVOKED" {
+        ("LINKED", "PC re-linked")
     } else {
         ("LINKED", "Initial link")
     };
@@ -335,7 +325,6 @@ pub async fn pairing_poll(
         SET status = 'ACTIVE',
             device_pubkey_b64 = $2,
             hardware_id_hash = $3,
-            last_hardware_id_hash = COALESCE($3, last_hardware_id_hash),
             hostname = $4,
             os_info = $5,
             app_version = $6,
@@ -413,7 +402,6 @@ pub async fn pairing_poll(
         Some(station_id),
         serde_json::json!({
             "station_code": station_code,
-            "is_same_hardware": same_hw,
             "hostname": hostname,
         }),
         ip.as_deref(),
@@ -442,7 +430,6 @@ pub async fn pairing_poll(
         reason: None,
         station_id: Some(station_id),
         station_code: Some(station_code),
-        display_name: Some(display_name),
         station_token: Some(station_token),
         server_ed25519_kid: Some(state.config.license_signing_kid.clone()),
         server_ed25519_pubkey_b64: Some(state.config.license_public_key_b64.clone()),

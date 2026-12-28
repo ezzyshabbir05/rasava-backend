@@ -28,9 +28,7 @@ pub struct MasterStationDto {
     pub id: Uuid,
     pub outlet_id: Uuid,
     pub station_code: String,
-    pub display_name: String,
     pub status: String,
-    pub has_previous_hardware: bool,
     pub hostname: Option<String>,
     pub os_info: Option<String>,
     pub app_version: Option<String>,
@@ -62,7 +60,6 @@ pub struct PairingLookupResponse {
     pub ip_address: Option<String>,
     pub expires_at: DateTime<Utc>,
     /// Populated when `outlet_id` was provided to `/lookup`.
-    pub is_same_hardware: Option<bool>,
     pub current_station_status: Option<String>,
     pub current_station_code: Option<String>,
     pub current_hostname: Option<String>,
@@ -73,7 +70,6 @@ pub struct PairingApprovalResponse {
     pub request_id: Uuid,
     pub outlet_id: Uuid,
     pub station_code: String,
-    pub is_same_hardware: bool,
     pub replaces_active: bool,
     pub expires_at: DateTime<Utc>,
 }
@@ -87,8 +83,8 @@ pub async fn ensure_master_station_tx(
     let station_code = format!("MS-{}", outlet_code.trim().to_ascii_uppercase());
     let row: (Uuid, String) = sqlx::query_as(
         r#"
-        INSERT INTO outlet_master_stations (id, tenant_id, outlet_id, station_code, display_name, status)
-        VALUES ($1, $2, $3, $4, 'Main Billing Counter', 'UNPAIRED')
+        INSERT INTO outlet_master_stations (id, tenant_id, outlet_id, station_code, status)
+        VALUES ($1, $2, $3, $4, 'UNPAIRED')
         ON CONFLICT (outlet_id) DO UPDATE SET outlet_id = EXCLUDED.outlet_id
         RETURNING id, station_code
         "#,
@@ -186,8 +182,7 @@ pub async fn fetch_station_dto(
     let row = sqlx::query_as::<_, MasterStationDto>(
         r#"
         SELECT
-          id, outlet_id, station_code, display_name, status::text AS status,
-          (COALESCE(last_hardware_id_hash, hardware_id_hash) IS NOT NULL) AS has_previous_hardware,
+          id, outlet_id, station_code, status::text AS status,
           hostname, os_info, app_version, last_ip, last_seen_at, paired_at, revoked_at, revoked_reason
         FROM outlet_master_stations
         WHERE outlet_id = $1
@@ -337,14 +332,13 @@ pub async fn lookup_pairing_request_tx(
         Option<String>,
         Option<String>,
         Option<String>,
-        Option<String>,
         String,
         DateTime<Utc>,
     );
     let row: Option<ReqRow> = sqlx::query_as(
         r#"
         SELECT
-          id, user_code_masked, hardware_id_hash, hostname, os_info, app_version, ip_address,
+          id, user_code_masked, hostname, os_info, app_version, ip_address,
           status::text, expires_at
         FROM pairing_requests
         WHERE user_code_hash = $1
@@ -354,7 +348,7 @@ pub async fn lookup_pairing_request_tx(
     .fetch_optional(&mut **tx)
     .await?;
 
-    let Some((req_id, masked, req_hw, hostname, os_info, app_version, ip_address, status_text, expires_at)) = row else {
+    let Some((req_id, masked, hostname, os_info, app_version, ip_address, status_text, expires_at)) = row else {
         return Err(AppError::not_found("PAIRING_CODE_INVALID", "Pairing code not found or expired."));
     };
     if status_text != "PENDING" {
@@ -375,13 +369,12 @@ pub async fn lookup_pairing_request_tx(
         ));
     }
 
-    let (mut is_same_hardware, mut current_status, mut current_code, mut current_hostname) =
-        (None, None, None, None);
+    let (mut current_status, mut current_code, mut current_hostname) =
+        (None, None, None);
     if let Some(oid) = outlet_id {
-        type StationHwRow = (String, String, Option<String>, Option<String>, Option<String>);
-        let st: Option<StationHwRow> = sqlx::query_as(
+        let st: Option<(String, String, Option<String>)> = sqlx::query_as(
             r#"
-            SELECT status::text, station_code, hostname, hardware_id_hash, last_hardware_id_hash
+            SELECT status::text, station_code, hostname
             FROM outlet_master_stations
             WHERE outlet_id = $1
             "#,
@@ -389,13 +382,7 @@ pub async fn lookup_pairing_request_tx(
         .bind(oid)
         .fetch_optional(&mut **tx)
         .await?;
-        if let Some((status, code, st_host, curr_hw, last_hw)) = st {
-            let known_hw = curr_hw.or(last_hw);
-            is_same_hardware = Some(
-                known_hw.is_some()
-                    && req_hw.is_some()
-                    && known_hw.as_deref() == req_hw.as_deref(),
-            );
+        if let Some((status, code, st_host)) = st {
             current_status = Some(status);
             current_code = Some(code);
             current_hostname = st_host;
@@ -411,7 +398,6 @@ pub async fn lookup_pairing_request_tx(
             app_version,
             ip_address,
             expires_at,
-            is_same_hardware,
             current_station_status: current_status,
             current_station_code: current_code,
             current_hostname,
@@ -428,7 +414,6 @@ pub async fn approve_pairing_request_tx(
     outlet_id: Uuid,
     actor_user_id: Uuid,
     actor_role: &str,
-    display_name: Option<&str>,
     replace_existing: bool,
     ip_address: Option<&str>,
 ) -> AppResult<PairingApprovalResponse> {
@@ -464,15 +449,15 @@ pub async fn approve_pairing_request_tx(
 
     let hash = hash_user_code(raw_code);
     let now = Utc::now();
-    type LockReqRow = (Uuid, String, Option<String>, DateTime<Utc>, String);
+    type LockReqRow = (Uuid, String, DateTime<Utc>, String);
     let req_row: Option<LockReqRow> = sqlx::query_as(
-        "SELECT id, status::text, hardware_id_hash, expires_at, user_code_masked FROM pairing_requests WHERE user_code_hash = $1 FOR UPDATE",
+        "SELECT id, status::text, expires_at, user_code_masked FROM pairing_requests WHERE user_code_hash = $1 FOR UPDATE",
     )
     .bind(&hash)
     .fetch_optional(&mut **tx)
     .await?;
 
-    let Some((req_id, status_text, req_hw, expires_at, masked)) = req_row else {
+    let Some((req_id, status_text, expires_at, masked)) = req_row else {
         return Err(AppError::not_found("PAIRING_CODE_INVALID", "Pairing code not found or expired."));
     };
     if status_text != "PENDING" {
@@ -486,9 +471,9 @@ pub async fn approve_pairing_request_tx(
         return Err(AppError::unauthorized("PAIRING_CODE_EXPIRED", "This pairing code has expired."));
     }
 
-    let station: (Uuid, String, String, Option<String>, Option<String>) = sqlx::query_as(
+    let station: (Uuid, String, String) = sqlx::query_as(
         r#"
-        SELECT id, station_code, status::text, hardware_id_hash, last_hardware_id_hash
+        SELECT id, station_code, status::text
         FROM outlet_master_stations
         WHERE outlet_id = $1
         FOR UPDATE
@@ -497,7 +482,7 @@ pub async fn approve_pairing_request_tx(
     .bind(outlet_id)
     .fetch_one(&mut **tx)
     .await?;
-    let (station_id, station_code, st_status, curr_hw, last_hw) = station;
+    let (_station_id, station_code, st_status) = station;
 
     let replaces_active = st_status == "ACTIVE";
     if replaces_active && !replace_existing {
@@ -505,19 +490,6 @@ pub async fn approve_pairing_request_tx(
             "MASTER_ALREADY_ACTIVE",
             format!("Master Station {station_code} is already active. Confirm replacement to link this PC."),
         ));
-    }
-
-    let known_hw = curr_hw.or(last_hw);
-    let is_same_hardware = known_hw.is_some()
-        && req_hw.is_some()
-        && known_hw.as_deref() == req_hw.as_deref();
-
-    if let Some(name) = display_name.map(str::trim).filter(|s| s.chars().count() >= 2 && s.chars().count() <= 80) {
-        sqlx::query("UPDATE outlet_master_stations SET display_name = $2 WHERE id = $1")
-            .bind(station_id)
-            .bind(name)
-            .execute(&mut **tx)
-            .await?;
     }
 
     // Supersede any older unconsumed APPROVED request targeting this same outlet
@@ -536,8 +508,7 @@ pub async fn approve_pairing_request_tx(
             approved_tenant_id = $2,
             approved_outlet_id = $3,
             approved_by_user_id = $4,
-            approved_at = now(),
-            is_same_hardware = $5
+            approved_at = now()
         WHERE id = $1
         "#,
     )
@@ -545,7 +516,6 @@ pub async fn approve_pairing_request_tx(
     .bind(tenant_id)
     .bind(outlet_id)
     .bind(actor_user_id)
-    .bind(is_same_hardware)
     .execute(&mut **tx)
     .await?;
 
@@ -565,7 +535,6 @@ pub async fn approve_pairing_request_tx(
         serde_json::json!({
             "station_code": station_code,
             "code_masked": masked,
-            "is_same_hardware": is_same_hardware,
             "replaces_active": replaces_active,
         }),
         ip_address,
@@ -576,7 +545,6 @@ pub async fn approve_pairing_request_tx(
         request_id: req_id,
         outlet_id,
         station_code,
-        is_same_hardware,
         replaces_active,
         expires_at,
     })
@@ -611,7 +579,6 @@ pub async fn revoke_station_tx(
         r#"
         UPDATE outlet_master_stations
         SET status = 'REVOKED',
-            last_hardware_id_hash = COALESCE(hardware_id_hash, last_hardware_id_hash),
             hardware_id_hash = NULL,
             device_pubkey_b64 = NULL,
             revoked_at = now(),

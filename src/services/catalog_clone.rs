@@ -171,10 +171,9 @@ pub async fn auto_restore_86_tx(
     Ok(r1 + r2 + r3)
 }
 
-/// Pure one-shot deep copy of one outlet's entire normalized Petpooja-style menu into another
-/// outlet (categories + hierarchy + schedules, variation templates, add-on groups/items,
-/// items, variations, variation-wise add-on mappings, combos, and channel-only prices).
-/// Zero ongoing linkage between outlets after cloning.
+/// Pure one-shot deep copy of one outlet's entire flat menu into another outlet
+/// (categories + schedules, items, variations, inline dish/variation add-on groups,
+/// combos, and channel-only prices). Zero ongoing linkage between outlets after cloning.
 pub async fn clone_outlet_menu_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -185,11 +184,10 @@ pub async fn clone_outlet_menu_tx(
         return Err(AppError::bad_request("INVALID_CLONE_SOURCE", "Source and target outlets must be different."));
     }
 
-    // 1. Categories (insert first without parent_id, then wire parent_id)
+    // 1. Flat 1-level categories
     #[derive(FromRow)]
     struct CatRow {
         id: Uuid,
-        parent_id: Option<Uuid>,
         name: String,
         description: String,
         image_url: Option<String>,
@@ -198,7 +196,7 @@ pub async fn clone_outlet_menu_tx(
         is_active: bool,
     }
     let cats = sqlx::query_as::<_, CatRow>(
-        "SELECT id, parent_id, name, description, image_url, availability_schedule, display_order, is_active FROM menu_categories WHERE tenant_id = $1 AND outlet_id = $2 ORDER BY display_order ASC, name ASC",
+        "SELECT id, name, description, image_url, availability_schedule, display_order, is_active FROM menu_categories WHERE tenant_id = $1 AND outlet_id = $2 ORDER BY display_order ASC, name ASC",
     )
     .bind(tenant_id)
     .bind(source_outlet_id)
@@ -210,8 +208,8 @@ pub async fn clone_outlet_menu_tx(
         let nid = new_id();
         sqlx::query(
             r#"
-            INSERT INTO menu_categories (id, tenant_id, outlet_id, parent_id, name, description, image_url, availability_schedule, display_order, is_active, version)
-            VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, 1)
+            INSERT INTO menu_categories (id, tenant_id, outlet_id, name, description, image_url, availability_schedule, display_order, is_active, version)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)
             "#,
         )
         .bind(nid)
@@ -227,154 +225,8 @@ pub async fn clone_outlet_menu_tx(
         .await?;
         cat_map.insert(c.id, nid);
     }
-    for c in &cats {
-        if let (Some(old_parent), Some(&new_id_val)) = (c.parent_id, cat_map.get(&c.id))
-            && let Some(&new_parent) = cat_map.get(&old_parent)
-        {
-            sqlx::query("UPDATE menu_categories SET parent_id = $2 WHERE id = $1")
-                .bind(new_id_val)
-                .bind(new_parent)
-                .execute(&mut **tx)
-                .await?;
-        }
-    }
 
-    // 2. Variation group templates
-    #[derive(FromRow)]
-    struct VarGrpRow {
-        id: Uuid,
-        name: String,
-        display_order: i16,
-        is_active: bool,
-    }
-    let var_groups = sqlx::query_as::<_, VarGrpRow>(
-        "SELECT id, name, display_order, is_active FROM variation_templates WHERE tenant_id = $1 AND outlet_id = $2 ORDER BY display_order ASC",
-    )
-    .bind(tenant_id)
-    .bind(source_outlet_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let mut var_group_map = HashMap::<Uuid, Uuid>::new();
-    for vg in var_groups {
-        let nid = new_id();
-        sqlx::query(
-            "INSERT INTO variation_templates (id, tenant_id, outlet_id, name, display_order, is_active, version) VALUES ($1, $2, $3, $4, $5, $6, 1)",
-        )
-        .bind(nid)
-        .bind(tenant_id)
-        .bind(target_outlet_id)
-        .bind(&vg.name)
-        .bind(vg.display_order)
-        .bind(vg.is_active)
-        .execute(&mut **tx)
-        .await?;
-        let opts: Vec<(String, i16)> = sqlx::query_as(
-            "SELECT name, display_order FROM variation_template_options WHERE variation_template_id = $1 ORDER BY display_order ASC",
-        )
-        .bind(vg.id)
-        .fetch_all(&mut **tx)
-        .await?;
-        for (opt_name, opt_order) in opts {
-            sqlx::query(
-                "INSERT INTO variation_template_options (id, tenant_id, outlet_id, variation_template_id, name, display_order) VALUES ($1, $2, $3, $4, $5, $6)",
-            )
-            .bind(new_id())
-            .bind(tenant_id)
-            .bind(target_outlet_id)
-            .bind(nid)
-            .bind(&opt_name)
-            .bind(opt_order)
-            .execute(&mut **tx)
-            .await?;
-        }
-        var_group_map.insert(vg.id, nid);
-    }
-
-    // 3. Add-on groups & add-on items
-    #[derive(FromRow)]
-    struct AddonGrpRow {
-        id: Uuid,
-        name: String,
-        min_select: i16,
-        max_select: i16,
-        allow_multiple_per_option: bool,
-        max_quantity_per_option: i16,
-        display_order: i16,
-        is_active: bool,
-    }
-    let addon_groups = sqlx::query_as::<_, AddonGrpRow>(
-        "SELECT id, name, min_select, max_select, allow_multiple_per_option, max_quantity_per_option, display_order, is_active FROM addon_groups WHERE tenant_id = $1 AND outlet_id = $2 ORDER BY display_order ASC",
-    )
-    .bind(tenant_id)
-    .bind(source_outlet_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let mut addon_group_map = HashMap::<Uuid, Uuid>::new();
-    for ag in addon_groups {
-        let nid = new_id();
-        sqlx::query(
-            r#"
-            INSERT INTO addon_groups
-              (id, tenant_id, outlet_id, name, min_select, max_select, allow_multiple_per_option, max_quantity_per_option, display_order, is_active, version)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1)
-            "#,
-        )
-        .bind(nid)
-        .bind(tenant_id)
-        .bind(target_outlet_id)
-        .bind(&ag.name)
-        .bind(ag.min_select)
-        .bind(ag.max_select)
-        .bind(ag.allow_multiple_per_option)
-        .bind(ag.max_quantity_per_option)
-        .bind(ag.display_order)
-        .bind(ag.is_active)
-        .execute(&mut **tx)
-        .await?;
-
-        #[derive(FromRow)]
-        struct AddonItemRow {
-            name: String,
-            dietary_type: String,
-            price_minor: i64,
-            is_default: bool,
-            is_available: bool,
-            is_active: bool,
-            display_order: i16,
-        }
-        let ais = sqlx::query_as::<_, AddonItemRow>(
-            "SELECT name, dietary_type, price_minor, is_default, is_available, is_active, display_order FROM addon_items WHERE addon_group_id = $1 ORDER BY display_order ASC",
-        )
-        .bind(ag.id)
-        .fetch_all(&mut **tx)
-        .await?;
-        for ai in ais {
-            sqlx::query(
-                r#"
-                INSERT INTO addon_items (id, tenant_id, outlet_id, addon_group_id, name, dietary_type, price_minor, is_default, is_available, is_active, display_order, version)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1)
-                "#,
-            )
-            .bind(new_id())
-            .bind(tenant_id)
-            .bind(target_outlet_id)
-            .bind(nid)
-            .bind(&ai.name)
-            .bind(&ai.dietary_type)
-            .bind(ai.price_minor)
-            .bind(ai.is_default)
-            .bind(ai.is_available)
-            .bind(ai.is_active)
-            .bind(ai.display_order)
-            .execute(&mut **tx)
-            .await?;
-        }
-        addon_group_map.insert(ag.id, nid);
-    }
-
-    // 4. Items (copy scalar fields first, then variations, links, combos, and channel prices)
+    // 2. Items (copy scalar fields, inline dish add-ons, variations, variation add-ons, combos, prices)
     #[derive(FromRow)]
     struct ItemRow {
         id: Uuid,
@@ -401,6 +253,7 @@ pub async fn clone_outlet_menu_tx(
         availability_schedule: Option<serde_json::Value>,
         external_code: Option<String>,
         has_variations: bool,
+        has_variation_addons: bool,
         is_favorite: bool,
         is_discountable: bool,
         is_open_price: bool,
@@ -415,7 +268,7 @@ pub async fn clone_outlet_menu_tx(
           dietary_type, tags, order_types, prep_time_minutes, allow_decimals, unit_label,
           base_price_minor, packing_charge_minor, packing_charge_mode, tax_group_id,
           is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule, external_code,
-          has_variations, is_favorite, is_discountable, is_open_price, is_available, display_order, is_active
+          has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price, is_available, display_order, is_active
         FROM menu_items
         WHERE tenant_id = $1 AND outlet_id = $2
         ORDER BY display_order ASC, name ASC
@@ -439,15 +292,15 @@ pub async fn clone_outlet_menu_tx(
                item_type, item_kind, dietary_type, tags, order_types, prep_time_minutes,
                allow_decimals, unit_label, base_price_minor, packing_charge_minor, packing_charge_mode,
                tax_group_id, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
-               external_code, has_variations, is_favorite, is_discountable, is_open_price,
+               external_code, has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
                is_available, display_order, is_active, version)
             VALUES
               ($1, $2, $3, $4, $5, $6, $7, $8,
                $9, $10, $11, $12, $13, $14,
                $15, $16, $17, $18, $19,
                $20, $21, $22, $23, $24,
-               $25, $26, $27, $28, $29,
-               $30, $31, $32, 1)
+               $25, $26, $27, $28, $29, $30,
+               $31, $32, $33, 1)
             "#,
         )
         .bind(nid)
@@ -476,6 +329,7 @@ pub async fn clone_outlet_menu_tx(
         .bind(&it.availability_schedule)
         .bind(&it.external_code)
         .bind(it.has_variations)
+        .bind(it.has_variation_addons)
         .bind(it.is_favorite)
         .bind(it.is_discountable)
         .bind(it.is_open_price)
@@ -486,38 +340,18 @@ pub async fn clone_outlet_menu_tx(
         .await?;
         item_map.insert(it.id, nid);
 
-        // Item-level add-on group links
-        let item_ags: Vec<(Uuid, i16)> = sqlx::query_as(
-            "SELECT addon_group_id, display_order FROM menu_item_addon_groups WHERE menu_item_id = $1 ORDER BY display_order ASC",
-        )
-        .bind(it.id)
-        .fetch_all(&mut **tx)
-        .await?;
-        for (old_ag, ord) in item_ags {
-            if let Some(&new_ag) = addon_group_map.get(&old_ag) {
-                sqlx::query(
-                    "INSERT INTO menu_item_addon_groups (menu_item_id, addon_group_id, tenant_id, outlet_id, display_order) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-                )
-                .bind(nid)
-                .bind(new_ag)
-                .bind(tenant_id)
-                .bind(target_outlet_id)
-                .bind(ord)
-                .execute(&mut **tx)
-                .await?;
-            }
-        }
+        // Inline dish-level add-on groups
+        clone_inline_addon_groups_tx(tx, tenant_id, target_outlet_id, it.id, None, nid, None).await?;
 
-        // Item variations + variation-level add-on links
+        // Item variations
         #[derive(FromRow)]
         struct VarRow {
             id: Uuid,
-            variation_template_id: Option<Uuid>,
             name: String,
             short_code: Option<String>,
             sku: Option<String>,
             price_minor: i64,
-            packing_charge_minor: i64,
+            packing_charge_minor: Option<i64>,
             tax_group_id: Option<Uuid>,
             kitchen_station: Option<String>,
             is_default: bool,
@@ -526,28 +360,26 @@ pub async fn clone_outlet_menu_tx(
             display_order: i16,
         }
         let vars = sqlx::query_as::<_, VarRow>(
-            "SELECT id, variation_template_id, name, short_code, sku, price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default, is_available, is_active, display_order FROM menu_item_variations WHERE menu_item_id = $1 ORDER BY display_order ASC",
+            "SELECT id, name, short_code, sku, price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default, is_available, is_active, display_order FROM menu_item_variations WHERE menu_item_id = $1 ORDER BY display_order ASC",
         )
         .bind(it.id)
         .fetch_all(&mut **tx)
         .await?;
         for v in vars {
             let new_vid = new_id();
-            let mapped_vg = v.variation_template_id.and_then(|g| var_group_map.get(&g).copied());
             sqlx::query(
                 r#"
                 INSERT INTO menu_item_variations
-                  (id, tenant_id, outlet_id, menu_item_id, variation_template_id, name, short_code, sku,
-                   price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default,
-                   is_available, is_active, display_order, version)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1)
+                  (id, tenant_id, outlet_id, menu_item_id, name, short_code, sku,
+                   price_minor, packing_charge_minor, tax_group_id, kitchen_station,
+                   is_default, is_available, is_active, display_order, version)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1)
                 "#,
             )
             .bind(new_vid)
             .bind(tenant_id)
             .bind(target_outlet_id)
             .bind(nid)
-            .bind(mapped_vg)
             .bind(&v.name)
             .bind(&v.short_code)
             .bind(&v.sku)
@@ -562,27 +394,7 @@ pub async fn clone_outlet_menu_tx(
             .execute(&mut **tx)
             .await?;
             var_map.insert(v.id, new_vid);
-
-            let vags: Vec<(Uuid, i16)> = sqlx::query_as(
-                "SELECT addon_group_id, display_order FROM menu_item_variation_addon_groups WHERE menu_item_variation_id = $1 ORDER BY display_order ASC",
-            )
-            .bind(v.id)
-            .fetch_all(&mut **tx)
-            .await?;
-            for (old_ag, ord) in vags {
-                if let Some(&new_ag) = addon_group_map.get(&old_ag) {
-                    sqlx::query(
-                        "INSERT INTO menu_item_variation_addon_groups (menu_item_variation_id, addon_group_id, tenant_id, outlet_id, display_order) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-                    )
-                    .bind(new_vid)
-                    .bind(new_ag)
-                    .bind(tenant_id)
-                    .bind(target_outlet_id)
-                    .bind(ord)
-                    .execute(&mut **tx)
-                    .await?;
-                }
-            }
+            clone_inline_addon_groups_tx(tx, tenant_id, target_outlet_id, it.id, Some(v.id), nid, Some(new_vid)).await?;
         }
     }
 
@@ -669,7 +481,112 @@ pub async fn clone_outlet_menu_tx(
     Ok((item_map.len() as i64, copied_prices))
 }
 
-/// Deep-duplicates a single menu item (including its variations, add-on links, and combo slots)
+async fn clone_inline_addon_groups_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    target_outlet_id: Uuid,
+    src_item_id: Uuid,
+    src_variation_id: Option<Uuid>,
+    dst_item_id: Uuid,
+    dst_variation_id: Option<Uuid>,
+) -> AppResult<()> {
+    #[derive(FromRow)]
+    struct AddonGrpRow {
+        id: Uuid,
+        name: String,
+        min_select: i16,
+        max_select: i16,
+        allow_multiple_per_option: bool,
+        max_quantity_per_option: i16,
+        display_order: i16,
+        is_active: bool,
+    }
+    let groups = sqlx::query_as::<_, AddonGrpRow>(
+        r#"
+        SELECT id, name, min_select, max_select, allow_multiple_per_option,
+               max_quantity_per_option, display_order, is_active
+        FROM addon_groups
+        WHERE menu_item_id = $1
+          AND menu_item_variation_id IS NOT DISTINCT FROM $2
+        ORDER BY display_order ASC
+        "#,
+    )
+    .bind(src_item_id)
+    .bind(src_variation_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for ag in groups {
+        let new_gid = new_id();
+        sqlx::query(
+            r#"
+            INSERT INTO addon_groups
+              (id, tenant_id, outlet_id, menu_item_id, menu_item_variation_id,
+               name, min_select, max_select, allow_multiple_per_option,
+               max_quantity_per_option, display_order, is_active, version)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1)
+            "#,
+        )
+        .bind(new_gid)
+        .bind(tenant_id)
+        .bind(target_outlet_id)
+        .bind(dst_item_id)
+        .bind(dst_variation_id)
+        .bind(&ag.name)
+        .bind(ag.min_select)
+        .bind(ag.max_select)
+        .bind(ag.allow_multiple_per_option)
+        .bind(ag.max_quantity_per_option)
+        .bind(ag.display_order)
+        .bind(ag.is_active)
+        .execute(&mut **tx)
+        .await?;
+
+        #[derive(FromRow)]
+        struct AddonItemRow {
+            name: String,
+            dietary_type: String,
+            price_minor: i64,
+            is_default: bool,
+            is_available: bool,
+            is_active: bool,
+            display_order: i16,
+        }
+        let items = sqlx::query_as::<_, AddonItemRow>(
+            "SELECT name, dietary_type, price_minor, is_default, is_available, is_active, display_order FROM addon_items WHERE addon_group_id = $1 ORDER BY display_order ASC",
+        )
+        .bind(ag.id)
+        .fetch_all(&mut **tx)
+        .await?;
+
+        for ai in items {
+            sqlx::query(
+                r#"
+                INSERT INTO addon_items
+                  (id, tenant_id, outlet_id, addon_group_id, name, dietary_type,
+                   price_minor, is_default, is_available, is_active, display_order, version)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1)
+                "#,
+            )
+            .bind(new_id())
+            .bind(tenant_id)
+            .bind(target_outlet_id)
+            .bind(new_gid)
+            .bind(&ai.name)
+            .bind(&ai.dietary_type)
+            .bind(ai.price_minor)
+            .bind(ai.is_default)
+            .bind(ai.is_available)
+            .bind(ai.is_active)
+            .bind(ai.display_order)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Deep-duplicates a single menu item (including its variations, inline add-on groups, and combo slots)
 /// within the same outlet.
 pub async fn duplicate_item_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -684,14 +601,14 @@ pub async fn duplicate_item_tx(
            item_type, item_kind, dietary_type, tags, order_types, prep_time_minutes,
            allow_decimals, unit_label, base_price_minor, packing_charge_minor, packing_charge_mode,
            tax_group_id, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
-           external_code, has_variations, is_favorite, is_discountable, is_open_price,
+           external_code, has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
            is_available, display_order, is_active, version)
         SELECT
           $2, tenant_id, outlet_id, category_id, name || ' (Copy)', NULL, description, image_url,
           item_type, item_kind, dietary_type, tags, order_types, prep_time_minutes,
           allow_decimals, unit_label, base_price_minor, packing_charge_minor, packing_charge_mode,
           tax_group_id, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
-          external_code, has_variations, FALSE, is_discountable, is_open_price,
+          external_code, has_variations, has_variation_addons, FALSE, is_discountable, is_open_price,
           is_available, display_order, is_active, 1
         FROM menu_items
         WHERE id = $1 AND tenant_id = $3
@@ -708,16 +625,24 @@ pub async fn duplicate_item_tx(
         return Err(AppError::not_found("ITEM_NOT_FOUND", "Menu item not found."));
     };
 
-    sqlx::query(
-        "INSERT INTO menu_item_addon_groups (menu_item_id, addon_group_id, tenant_id, outlet_id, display_order) SELECT $2, addon_group_id, tenant_id, outlet_id, display_order FROM menu_item_addon_groups WHERE menu_item_id = $1",
-    )
-    .bind(item_id)
-    .bind(new_item_id)
-    .execute(&mut **tx)
-    .await?;
+    clone_inline_addon_groups_tx(tx, tenant_id, outlet_id, item_id, None, new_item_id, None).await?;
 
-    let vars: Vec<(Uuid, Option<Uuid>, String, Option<String>, i64, i64, Option<Uuid>, Option<String>, bool, bool, bool, i16)> = sqlx::query_as(
-        "SELECT id, variation_template_id, name, sku, price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default, is_available, is_active, display_order FROM menu_item_variations WHERE menu_item_id = $1 ORDER BY display_order ASC",
+    #[derive(FromRow)]
+    struct DupVarRow {
+        id: Uuid,
+        name: String,
+        sku: Option<String>,
+        price_minor: i64,
+        packing_charge_minor: Option<i64>,
+        tax_group_id: Option<Uuid>,
+        kitchen_station: Option<String>,
+        is_default: bool,
+        is_available: bool,
+        is_active: bool,
+        display_order: i16,
+    }
+    let vars = sqlx::query_as::<_, DupVarRow>(
+        "SELECT id, name, sku, price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default, is_available, is_active, display_order FROM menu_item_variations WHERE menu_item_id = $1 ORDER BY display_order ASC",
     )
     .bind(item_id)
     .fetch_all(&mut **tx)
@@ -727,36 +652,29 @@ pub async fn duplicate_item_tx(
         sqlx::query(
             r#"
             INSERT INTO menu_item_variations
-              (id, tenant_id, outlet_id, menu_item_id, variation_template_id, name, short_code, sku,
-               price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default,
-               is_available, is_active, display_order, version)
-            VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1)
+              (id, tenant_id, outlet_id, menu_item_id, name, short_code, sku,
+               price_minor, packing_charge_minor, tax_group_id, kitchen_station,
+               is_default, is_available, is_active, display_order, version)
+            VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1)
             "#,
         )
         .bind(new_vid)
         .bind(tenant_id)
         .bind(outlet_id)
         .bind(new_item_id)
-        .bind(v.1)
-        .bind(&v.2)
-        .bind(&v.3)
-        .bind(v.4)
-        .bind(v.5)
-        .bind(v.6)
-        .bind(&v.7)
-        .bind(v.8)
-        .bind(v.9)
-        .bind(v.10)
-        .bind(v.11)
+        .bind(&v.name)
+        .bind(&v.sku)
+        .bind(v.price_minor)
+        .bind(v.packing_charge_minor)
+        .bind(v.tax_group_id)
+        .bind(&v.kitchen_station)
+        .bind(v.is_default)
+        .bind(v.is_available)
+        .bind(v.is_active)
+        .bind(v.display_order)
         .execute(&mut **tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO menu_item_variation_addon_groups (menu_item_variation_id, addon_group_id, tenant_id, outlet_id, display_order) SELECT $2, addon_group_id, tenant_id, outlet_id, display_order FROM menu_item_variation_addon_groups WHERE menu_item_variation_id = $1",
-        )
-        .bind(v.0)
-        .bind(new_vid)
-        .execute(&mut **tx)
-        .await?;
+        clone_inline_addon_groups_tx(tx, tenant_id, outlet_id, item_id, Some(v.id), new_item_id, Some(new_vid)).await?;
     }
 
     let cgs: Vec<(Uuid, String, i16, i16, i16)> = sqlx::query_as(

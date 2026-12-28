@@ -32,7 +32,7 @@ pub async fn heartbeat(
     station.require_active()?;
 
     let mut tx = begin_admin_tx(&state.db).await?;
-    let display_name: String = sqlx::query_scalar(
+    sqlx::query(
         r#"
         UPDATE outlet_master_stations
         SET last_seen_at = now(),
@@ -41,7 +41,6 @@ pub async fn heartbeat(
             os_info = COALESCE($4, os_info),
             hostname = COALESCE($5, hostname)
         WHERE id = $1
-        RETURNING display_name
         "#,
     )
     .bind(station.station_id)
@@ -49,7 +48,7 @@ pub async fn heartbeat(
     .bind(clean_opt(req.app_version.as_deref(), 40))
     .bind(clean_opt(req.os_info.as_deref(), 120))
     .bind(clean_opt(req.hostname.as_deref(), 80))
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await?;
 
     let needs_rotation = station.used_previous_token
@@ -119,7 +118,6 @@ pub async fn heartbeat(
     Ok(Json(HeartbeatResponse {
         station_id: station.station_id,
         station_code: station.station_code,
-        display_name,
         station_status: station.status,
         outlet,
         license,
@@ -148,13 +146,12 @@ pub async fn unlink_self(
         r#"
         UPDATE outlet_master_stations
         SET status = 'UNPAIRED',
-            last_hardware_id_hash = COALESCE(hardware_id_hash, last_hardware_id_hash),
             hardware_id_hash = NULL,
             device_pubkey_b64 = NULL,
             revoked_at = now(),
             revoked_reason = 'Self-unlinked by billing PC'
         WHERE id = $1 AND status = 'ACTIVE'
-        RETURNING last_hardware_id_hash, hostname
+        RETURNING hardware_id_hash, hostname
         "#,
     )
     .bind(station.station_id)

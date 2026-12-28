@@ -109,9 +109,9 @@ pub(crate) async fn apply_plan_tx(
         ));
     }
 
-    let plan: (Uuid, String, i64, bool, i32, i16, i16, i16) = sqlx::query_as(
+    let plan: (Uuid, String, i64, bool, i32, i32, i16) = sqlx::query_as(
         r#"
-        SELECT id, name, price_minor, is_tax_applicable, gst_rate_bps, paid_months, bonus_months, grace_days
+        SELECT id, name, price_minor, is_tax_applicable, gst_rate_bps, duration_days, grace_days
         FROM license_plans
         WHERE code = $1 AND is_active = TRUE
         "#,
@@ -144,9 +144,8 @@ pub(crate) async fn apply_plan_tx(
         start_anchor,
         current.3,
         Some(effective),
-        plan.5 as u32,
-        plan.6 as u32,
-        plan.7 as i64,
+        plan.5 as i64,
+        plan.6 as i64,
     );
     let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3, plan.4);
     let discount_minor = if is_complimentary {
@@ -226,11 +225,11 @@ pub(crate) async fn apply_plan_tx(
     sqlx::query(
         r#"
         INSERT INTO license_transactions
-          (id, tenant_id, outlet_id, outlet_license_id, payment_batch_id, plan_id, action, paid_months, bonus_months,
+          (id, tenant_id, outlet_id, outlet_license_id, payment_batch_id, plan_id, action, duration_days,
            base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_complimentary,
            payment_mode, payment_reference, receipt_number, prev_valid_until, new_valid_until, notes, performed_by_user_id)
         VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
         "#,
     )
     .bind(tx_id)
@@ -241,7 +240,6 @@ pub(crate) async fn apply_plan_tx(
     .bind(plan.0)
     .bind(action)
     .bind(plan.5)
-    .bind(plan.6)
     .bind(base_minor)
     .bind(discount_minor)
     .bind(gst_minor)
@@ -275,7 +273,7 @@ pub(crate) async fn apply_plan_tx(
             "discount_minor": discount_minor,
             "is_complimentary": is_complimentary,
             "total_amount_minor": total_minor,
-            "total_months": window.total_months,
+            "duration_days": window.duration_days,
             "new_valid_until": window.valid_until,
         }),
         ip,
@@ -285,7 +283,7 @@ pub(crate) async fn apply_plan_tx(
     Ok(serde_json::json!({
         "transaction_id": tx_id,
         "receipt_number": receipt_no,
-        "total_months_added": window.total_months,
+        "duration_days_added": window.duration_days,
         "license": updated_license,
     }))
 }
@@ -397,7 +395,7 @@ pub async fn extend_license_days(
     sqlx::query(
         r#"
         INSERT INTO license_transactions
-          (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, extra_days, prev_valid_until, new_valid_until, notes, performed_by_user_id)
+          (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, duration_days, prev_valid_until, new_valid_until, notes, performed_by_user_id)
         VALUES
           ($1, $2, $3, $4, $5, 'EXTEND_DAYS', $6, $7, $8, $9, $10)
         "#,
@@ -608,8 +606,8 @@ pub async fn bulk_license(
     let notes_clean = req.notes.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     let mut tx = begin_admin_tx(&state.db).await?;
-    let plan: (Uuid, String, i64, bool, i32, i16, i16, i16) = sqlx::query_as(
-        "SELECT id, name, price_minor, is_tax_applicable, gst_rate_bps, paid_months, bonus_months, grace_days FROM license_plans WHERE code = $1 AND is_active = TRUE",
+    let plan: (Uuid, String, i64, bool, i32, i32, i16) = sqlx::query_as(
+        "SELECT id, name, price_minor, is_tax_applicable, gst_rate_bps, duration_days, grace_days FROM license_plans WHERE code = $1 AND is_active = TRUE",
     )
     .bind(req.plan_code.trim().to_ascii_uppercase())
     .fetch_optional(&mut *tx)
@@ -676,9 +674,8 @@ pub async fn bulk_license(
             now,
             current.3,
             Some(effective),
-            plan.5 as u32,
-            plan.6 as u32,
-            plan.7 as i64,
+            plan.5 as i64,
+            plan.6 as i64,
         );
         let receipt_no = next_receipt_number(&mut tx, now).await?;
 
@@ -699,11 +696,11 @@ pub async fn bulk_license(
         sqlx::query(
             r#"
             INSERT INTO license_transactions
-              (id, tenant_id, outlet_id, outlet_license_id, payment_batch_id, plan_id, action, paid_months, bonus_months,
+              (id, tenant_id, outlet_id, outlet_license_id, payment_batch_id, plan_id, action, duration_days,
                base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_complimentary,
                payment_mode, payment_reference, receipt_number, prev_valid_until, new_valid_until, notes, performed_by_user_id)
             VALUES
-              ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+              ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
             "#,
         )
         .bind(tx_id)
@@ -714,7 +711,6 @@ pub async fn bulk_license(
         .bind(plan.0)
         .bind(action)
         .bind(plan.5)
-        .bind(plan.6)
         .bind(base_minor)
         .bind(discount_minor)
         .bind(gst_minor)
