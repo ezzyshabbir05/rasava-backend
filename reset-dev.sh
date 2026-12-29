@@ -489,13 +489,11 @@ add_item({
     "display_order": 2,
 })
 
-# Outlet #2: Koramangala Cafe (cloned menu + independent café seating)
+# Outlet #2: Koramangala Cafe (independent café menu & seating)
 outlet2 = api("POST", "/api/v1/outlets", {
     "trade_name": CAFE_NAME,
     "legal_name": f"{BUSINESS_NAME} Pvt Ltd",
     "outlet_type": "CAFE",
-    "clone_from_outlet_id": outlet1_id,
-    "clone_options": {"copy_settings": True, "copy_channels_and_payments": True, "copy_kitchen_stations": True, "copy_menu": True, "copy_floorplan": False},
     "address_line1": "80 Feet Road, Koramangala 4th Block",
     "city": CITY,
     "state_name": STATE,
@@ -520,6 +518,19 @@ api("POST", f"/api/v1/outlets/{outlet2_id}/complete-setup", {
 
 sec_cafe = api("POST", f"/api/v1/outlets/{outlet2_id}/sections", {"name": "Café Seating", "service_charge_enabled": False, "service_charge_bps": 0, "display_order": 1}, token=owner_token)
 api("POST", f"/api/v1/outlets/{outlet2_id}/tables/bulk", {"section_id": sec_cafe["id"], "prefix": "C", "start_num": 1, "end_num": 6, "capacity": 2}, token=owner_token)
+
+cafe_cat_bev = api("POST", f"/api/v1/outlets/{outlet2_id}/categories", {"name": "Beverages", "display_order": 1}, token=owner_token)
+cafe_cat_snacks = api("POST", f"/api/v1/outlets/{outlet2_id}/categories", {"name": "Snacks", "display_order": 2}, token=owner_token)
+cafe_cat_desserts = api("POST", f"/api/v1/outlets/{outlet2_id}/categories", {"name": "Desserts", "display_order": 3}, token=owner_token)
+for cafe_item in [
+    {"category_id": cafe_cat_bev["id"], "name": "Masala Chai", "short_code": "101", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 5, "base_price_minor": 6000, "gst_rate_bps": 500, "kitchen_station": "BAR", "is_favorite": True, "display_order": 1},
+    {"category_id": cafe_cat_bev["id"], "name": "Classic Cold Coffee", "short_code": "102", "dietary_type": "VEG", "tags": ["DAIRY"], "prep_time_minutes": 5, "base_price_minor": 12900, "gst_rate_bps": 500, "kitchen_station": "BAR", "display_order": 2},
+    {"category_id": cafe_cat_bev["id"], "name": "Fresh Lime Soda", "short_code": "103", "dietary_type": "VEG", "tags": ["VEGAN", "GLUTEN_FREE"], "prep_time_minutes": 3, "base_price_minor": 8900, "gst_rate_bps": 500, "kitchen_station": "BAR", "display_order": 3},
+    {"category_id": cafe_cat_snacks["id"], "name": "Paneer Puff", "short_code": "201", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 6, "base_price_minor": 7500, "gst_rate_bps": 500, "kitchen_station": "MAIN", "display_order": 1},
+    {"category_id": cafe_cat_snacks["id"], "name": "Club Sandwich", "short_code": "202", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 10, "base_price_minor": 16900, "gst_rate_bps": 500, "kitchen_station": "MAIN", "display_order": 2},
+    {"category_id": cafe_cat_desserts["id"], "name": "Chocolate Brownie", "short_code": "301", "dietary_type": "VEG", "tags": ["DAIRY"], "prep_time_minutes": 4, "base_price_minor": 13900, "gst_rate_bps": 500, "kitchen_station": "DESSERT", "display_order": 1},
+]:
+    api("POST", f"/api/v1/outlets/{outlet2_id}/items", cafe_item, token=owner_token)
 
 # Fetch final menus & floorplans for realistic historical orders
 menu1 = api("GET", f"/api/v1/outlets/{outlet1_id}/menu", token=owner_token)
