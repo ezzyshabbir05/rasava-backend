@@ -375,6 +375,14 @@ async fn main() -> Result<()> {
         println!("LICENSE_PUBLIC_KEY_B64={pub_b64}");
         return Ok(());
     }
+    if args.get(1).map(String::as_str) == Some("hash-password") {
+        let pw = args
+            .get(2)
+            .ok_or_else(|| anyhow::anyhow!("usage: rasava-api hash-password <password>"))?;
+        let hash = crate::auth::hash_password(pw).map_err(|e| anyhow::anyhow!(e.message))?;
+        println!("{hash}");
+        return Ok(());
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(

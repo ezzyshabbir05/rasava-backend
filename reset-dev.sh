@@ -140,22 +140,15 @@ if [[ "$DB_ONLY" -eq 1 ]]; then
   exit 0
 fi
 
-ADMIN_EMAIL="$(read_env_var BOOTSTRAP_ADMIN_EMAIL)"
-ADMIN_PASSWORD="$(read_env_var BOOTSTRAP_ADMIN_PASSWORD)"
 PG_DB="$(read_env_var POSTGRES_DB rasava_pos)"
 PG_USER="$(read_env_var POSTGRES_USER rasava)"
-
-if [[ -z "$ADMIN_EMAIL" || -z "$ADMIN_PASSWORD" ]]; then
-  echo "ERROR: BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD must be set in .env." >&2
-  exit 1
-fi
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "ERROR: python3 is required on the host to run demo seeding." >&2
   exit 1
 fi
 
-export ADMIN_EMAIL ADMIN_PASSWORD PG_DB PG_USER
+export PG_DB PG_USER
 
 python3 - <<'PYEOF'
 import datetime
@@ -252,44 +245,58 @@ def run_psql(sql_text: str):
         raise RuntimeError(f"psql seed failed:\n{proc.stderr.decode('utf-8', 'replace')}")
 
 
-admin_email = os.environ["ADMIN_EMAIL"]
-admin_password = os.environ["ADMIN_PASSWORD"]
+def hash_password_via_api(plain: str) -> str:
+    proc = subprocess.run(
+        ["docker", "exec", "rasava-api", "/usr/local/bin/rasava-api", "hash-password", plain],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"hash-password failed: {proc.stderr.decode('utf-8', 'replace').strip()}"
+        )
+    return proc.stdout.decode("utf-8", "replace").strip()
+
+
 demo_gstin = make_valid_gstin("29AABCR1234F1Z")
 
-print(f"[5/6] Creating '{BUSINESS_NAME}' (+ Cafe outlet), floorplans, menu & staff via API...")
-admin_token = api("POST", "/api/v1/auth/login", {"email": admin_email, "password": admin_password})["access_token"]
+print(f"[5/6] Creating '{BUSINESS_NAME}' (+ Cafe outlet), floorplans, menu & staff...")
+tenant_id = str(uuid.uuid4())
+owner_id = str(uuid.uuid4())
+outlet1_id = str(uuid.uuid4())
+outlet1_code = f"OUT-{outlet1_id.replace('-', '')[-6:].upper()}"
+license1_id = str(uuid.uuid4())
+station1_id = str(uuid.uuid4())
+owner_pw_hash = hash_password_via_api(OWNER_PASSWORD)
+now_utc = datetime.datetime.now(datetime.timezone.utc)
+valid_until_utc = now_utc + datetime.timedelta(days=365)
+grace_until_utc = valid_until_utc + datetime.timedelta(days=7)
 
-created = api(
-    "POST",
-    "/api/v1/admin/restaurants",
-    {
-        "business_name": BUSINESS_NAME,
-        "owner_name": OWNER_NAME,
-        "phone": OWNER_PHONE,
-        "email": OWNER_EMAIL,
-        "city": CITY,
-        "state_name": STATE,
-        "plan_code": PLAN_CODE,
-        "is_complimentary": True,
-        "notes": "Demo client showcase restaurant",
-    },
-    token=admin_token,
-)
+run_psql(f"""
+BEGIN;
+INSERT INTO tenants (id, code, legal_name, display_name, primary_email, primary_phone, is_active)
+VALUES ({sql_str(tenant_id)}, 'DEMO-RASAVA', {sql_str(f"{BUSINESS_NAME} Pvt Ltd")}, {sql_str(BUSINESS_NAME)}, {sql_str(OWNER_EMAIL)}, {sql_str(OWNER_PHONE)}, TRUE);
 
-tenant_id = created["tenant_id"]
-outlet1_id = created["outlet_id"]
-outlet1_code = created["outlet_code"]
-temp_pass = created["credentials"]["temp_password"]
+INSERT INTO users (id, tenant_id, email, phone, full_name, password_hash, role, must_change_password, setup_completed_at, is_active)
+VALUES ({sql_str(owner_id)}, {sql_str(tenant_id)}, {sql_str(OWNER_EMAIL)}, {sql_str(OWNER_PHONE)}, {sql_str(OWNER_NAME)}, {sql_str(owner_pw_hash)}, 'TENANT_OWNER', FALSE, {sql_ts(now_utc)}, TRUE);
 
-owner_token = api("POST", "/api/v1/auth/login", {"email": OWNER_EMAIL, "password": temp_pass})["access_token"]
+INSERT INTO outlets (id, tenant_id, outlet_code, trade_name, legal_name, outlet_type, gstin, gst_state_code, fssai_number, address_line1, city, state_name, pincode, phone, day_cutoff_hour, is_active)
+VALUES ({sql_str(outlet1_id)}, {sql_str(tenant_id)}, {sql_str(outlet1_code)}, {sql_str(BUSINESS_NAME)}, {sql_str(f"{BUSINESS_NAME} Pvt Ltd")}, 'DINE_IN', {sql_str(demo_gstin)}, '29', '11223344556677', '100 Feet Road, Indiranagar', {sql_str(CITY)}, {sql_str(STATE)}, '560038', {sql_str(OWNER_PHONE)}, 4, TRUE);
 
-# Complete owner account setup so client demo logs straight into the dashboard
-api(
-    "POST",
-    "/api/v1/auth/complete-account-setup",
-    {"new_password": OWNER_PASSWORD, "full_name": OWNER_NAME, "phone": OWNER_PHONE},
-    token=owner_token,
-)
+INSERT INTO outlet_licenses (id, tenant_id, outlet_id, plan_id, status, starts_at, valid_until, grace_until, license_version, updated_by_user_id)
+SELECT {sql_str(license1_id)}, {sql_str(tenant_id)}, {sql_str(outlet1_id)}, id, 'ACTIVE', {sql_ts(now_utc)}, {sql_ts(valid_until_utc)}, {sql_ts(grace_until_utc)}, 1, {sql_str(owner_id)}
+FROM license_plans WHERE code = {sql_str(PLAN_CODE)} LIMIT 1;
+
+INSERT INTO license_transactions (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, duration_days, base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_complimentary, payment_mode, receipt_number, new_valid_until, notes, performed_by_user_id)
+SELECT {sql_str(str(uuid.uuid4()))}, {sql_str(tenant_id)}, {sql_str(outlet1_id)}, {sql_str(license1_id)}, id, 'ACTIVATE', 365, 0, 0, 0, 0, TRUE, 'DEMO_SEED', 'DEMO-0001', {sql_ts(valid_until_utc)}, 'Demo client showcase restaurant', {sql_str(owner_id)}
+FROM license_plans WHERE code = {sql_str(PLAN_CODE)} LIMIT 1;
+
+INSERT INTO outlet_master_stations (id, tenant_id, outlet_id, station_code, status)
+VALUES ({sql_str(station1_id)}, {sql_str(tenant_id)}, {sql_str(outlet1_id)}, {sql_str(f"MS-{outlet1_code}")}, 'UNPAIRED');
+COMMIT;
+""")
+
+owner_token = api("POST", "/api/v1/auth/login", {"email": OWNER_EMAIL, "password": OWNER_PASSWORD})["access_token"]
 
 # Complete Outlet #1 setup
 api(
@@ -503,7 +510,26 @@ outlet2 = api("POST", "/api/v1/outlets", {
 outlet2_id = outlet2["id"]
 outlet2_code = outlet2["outlet_code"]
 
-api("POST", f"/api/v1/admin/outlets/{outlet2_id}/license/activate", {"plan_code": PLAN_CODE, "is_complimentary": True, "notes": "Demo showcase second outlet"}, token=admin_token)
+run_psql(f"""
+BEGIN;
+UPDATE outlet_licenses ol
+SET plan_id = lp.id,
+    status = 'ACTIVE',
+    starts_at = {sql_ts(now_utc)},
+    valid_until = {sql_ts(valid_until_utc)},
+    grace_until = {sql_ts(grace_until_utc)},
+    license_version = ol.license_version + 1,
+    updated_by_user_id = {sql_str(owner_id)}
+FROM license_plans lp
+WHERE ol.outlet_id = {sql_str(outlet2_id)} AND lp.code = {sql_str(PLAN_CODE)};
+
+INSERT INTO license_transactions (id, tenant_id, outlet_id, outlet_license_id, plan_id, action, duration_days, base_amount_minor, discount_minor, gst_amount_minor, total_amount_minor, is_complimentary, payment_mode, receipt_number, new_valid_until, notes, performed_by_user_id)
+SELECT {sql_str(str(uuid.uuid4()))}, {sql_str(tenant_id)}, {sql_str(outlet2_id)}, ol.id, lp.id, 'ACTIVATE', 365, 0, 0, 0, 0, TRUE, 'DEMO_SEED', 'DEMO-0002', {sql_ts(valid_until_utc)}, 'Demo showcase second outlet', {sql_str(owner_id)}
+FROM outlet_licenses ol
+JOIN license_plans lp ON lp.code = {sql_str(PLAN_CODE)}
+WHERE ol.outlet_id = {sql_str(outlet2_id)} LIMIT 1;
+COMMIT;
+""")
 api("POST", f"/api/v1/outlets/{outlet2_id}/complete-setup", {
     "outlet_type": "CAFE",
     "trade_name": CAFE_NAME,
