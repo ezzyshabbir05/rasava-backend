@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::auth::TenantUser;
 use crate::db::begin_tenant_tx;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::services::licensing::fetch_outlet_license;
 use crate::state::AppState;
 

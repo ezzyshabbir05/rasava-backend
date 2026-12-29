@@ -13,8 +13,7 @@ use crate::domain::UserRole;
 pub use extractors::{AuthUser, StationAuth, TenantUser};
 pub use jwt::sign_access_token;
 pub use password::{
-    generate_device_token, generate_opaque_token, hash_json_payload, hash_password, hash_token,
-    verify_password,
+    generate_device_token, generate_opaque_token, hash_password, hash_token, verify_password,
 };
 
 pub const REFRESH_COOKIE: &str = "rasava_rt";

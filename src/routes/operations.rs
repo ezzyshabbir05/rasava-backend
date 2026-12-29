@@ -1,8 +1,9 @@
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::auth::TenantUser;
@@ -123,22 +124,42 @@ pub async fn list_kots(
     })).collect()))
 }
 
+#[derive(Debug, Serialize, FromRow)]
+pub struct InvoiceListRow {
+    pub id: Uuid,
+    pub order_id: Uuid,
+    pub order_number: String,
+    pub order_channel_code: String,
+    pub table_code: Option<String>,
+    pub invoice_number: String,
+    pub invoice_type: String,
+    pub subtotal_minor: i64,
+    pub discount_minor: i64,
+    pub charges_minor: i64,
+    pub tax_minor: i64,
+    pub grand_total_minor: i64,
+    pub paid_minor: i64,
+    pub refunded_minor: i64,
+    pub status: String,
+    pub supply_type: String,
+    pub buyer_gstin: Option<String>,
+    pub reprint_count: i32,
+    pub created_by_name: String,
+    pub created_at: DateTime<Utc>,
+}
+
 pub async fn list_invoices(
     State(state): State<AppState>,
     user: TenantUser,
     Path(outlet_id): Path<Uuid>,
     Query(q): Query<OpsQuery>,
-) -> AppResult<Json<Vec<Value>>> {
+) -> AppResult<Json<Vec<InvoiceListRow>>> {
     let limit = q.limit.unwrap_or(200).clamp(1, 500);
     let status = q.status.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL")).map(|s| s.to_ascii_uppercase());
     let search = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("%{}%", s.to_lowercase()));
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let rows: Vec<(
-        Uuid, Uuid, String, String, Option<String>, String, String,
-        i64, i64, i64, i64, i64, i64, i64, String, String, Option<String>,
-        i32, String, DateTime<Utc>,
-    )> = sqlx::query_as(
+    let rows: Vec<InvoiceListRow> = sqlx::query_as(
         r#"
         SELECT
           i.id, i.order_id, o.order_number, o.order_channel_code, o.table_code,
@@ -163,28 +184,7 @@ pub async fn list_invoices(
     .await?;
     tx.commit().await?;
 
-    Ok(Json(rows.into_iter().map(|r| json!({
-        "id": r.0,
-        "order_id": r.1,
-        "order_number": r.2,
-        "order_channel_code": r.3,
-        "table_code": r.4,
-        "invoice_number": r.5,
-        "invoice_type": r.6,
-        "subtotal_minor": r.7,
-        "discount_minor": r.8,
-        "charges_minor": r.9,
-        "tax_minor": r.10,
-        "grand_total_minor": r.11,
-        "paid_minor": r.12,
-        "refunded_minor": r.13,
-        "status": r.14,
-        "supply_type": r.15,
-        "buyer_gstin": r.16,
-        "reprint_count": r.17,
-        "created_by_name": r.18,
-        "created_at": r.19,
-    })).collect()))
+    Ok(Json(rows))
 }
 
 pub async fn list_customers(

@@ -297,7 +297,7 @@ pub async fn get_gstr1_report(
     let mut doc_cancelled = 0i64;
     let mut cn_count = 0i64;
 
-    for (inv_no, inv_type, supply, buyer_gstin, orig_no, subtotal, tax_total, grand, breakdown, line_items, status, created_at) in invoices {
+    for (inv_no, inv_type, supply, buyer_gstin, orig_no, _subtotal, tax_total, grand, breakdown, line_items, status, created_at) in invoices {
         let ist = FixedOffset::east_opt(5 * 3600 + 1800).expect("IST");
         let date_str = created_at.with_timezone(&ist).format("%d-%m-%Y").to_string();
 
