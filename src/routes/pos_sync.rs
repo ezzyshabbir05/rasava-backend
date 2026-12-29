@@ -239,9 +239,9 @@ async fn apply_event(
                 r#"
                 INSERT INTO orders
                   (id, tenant_id, outlet_id, station_id, order_number, order_channel_code, table_id, table_code,
-                   customer_id, guest_name, guest_phone, delivery_address, status, merged_into_order_id,
+                   customer_id, guest_name, guest_phone, delivery_address, status, parent_order_id, merged_into_order_id,
                    discount_minor, charges_minor, notes, created_by_name, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
                 ON CONFLICT (id) DO UPDATE SET
                   table_id             = EXCLUDED.table_id,
                   table_code           = EXCLUDED.table_code,
@@ -250,6 +250,7 @@ async fn apply_event(
                   guest_phone          = EXCLUDED.guest_phone,
                   delivery_address     = EXCLUDED.delivery_address,
                   status               = EXCLUDED.status,
+                  parent_order_id      = COALESCE(EXCLUDED.parent_order_id, orders.parent_order_id),
                   merged_into_order_id = EXCLUDED.merged_into_order_id,
                   discount_minor       = EXCLUDED.discount_minor,
                   charges_minor        = EXCLUDED.charges_minor,
@@ -269,6 +270,7 @@ async fn apply_event(
             .bind(str_or(payload.get("guest_phone"), ""))
             .bind(str_or(payload.get("delivery_address"), ""))
             .bind(str_or(payload.get("status"), "OPEN"))
+            .bind(parse_uuid(payload.get("parent_order_id")))
             .bind(parse_uuid(payload.get("merged_into_order_id")))
             .bind(payload.get("discount_minor").and_then(|v| v.as_i64()).unwrap_or(0).max(0))
             .bind(payload.get("charges_minor").and_then(|v| v.as_i64()).unwrap_or(0).max(0))
@@ -290,21 +292,21 @@ async fn apply_event(
                           (id, tenant_id, outlet_id, order_id, menu_item_id, menu_item_variation_id, variation_name,
                            item_name, category_name, dietary_type, kitchen_station, unit_price_minor,
                            packing_charge_minor, packing_charge_mode, quantity_thousandths,
-                           invoiced_quantity_thousandths, tax_rate_bps, is_tax_inclusive,
+                           tax_rate_bps, is_tax_inclusive,
                            is_discountable, selected_modifiers, note, is_complimentary, kitchen_status,
-                           void_reason, approved_by_name)
+                           void_reason, approved_by_name, kot_id)
                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
                         ON CONFLICT (id) DO UPDATE SET
-                          unit_price_minor              = EXCLUDED.unit_price_minor,
-                          packing_charge_minor          = EXCLUDED.packing_charge_minor,
-                          packing_charge_mode           = EXCLUDED.packing_charge_mode,
-                          quantity_thousandths          = EXCLUDED.quantity_thousandths,
-                          invoiced_quantity_thousandths = EXCLUDED.invoiced_quantity_thousandths,
-                          note                          = EXCLUDED.note,
-                          is_complimentary              = EXCLUDED.is_complimentary,
-                          kitchen_status                = EXCLUDED.kitchen_status,
-                          void_reason                   = EXCLUDED.void_reason,
-                          approved_by_name              = EXCLUDED.approved_by_name
+                          unit_price_minor     = EXCLUDED.unit_price_minor,
+                          packing_charge_minor = EXCLUDED.packing_charge_minor,
+                          packing_charge_mode  = EXCLUDED.packing_charge_mode,
+                          quantity_thousandths = EXCLUDED.quantity_thousandths,
+                          note                 = EXCLUDED.note,
+                          is_complimentary     = EXCLUDED.is_complimentary,
+                          kitchen_status       = EXCLUDED.kitchen_status,
+                          void_reason          = EXCLUDED.void_reason,
+                          approved_by_name     = EXCLUDED.approved_by_name,
+                          kot_id               = COALESCE(EXCLUDED.kot_id, order_items.kot_id)
                         "#,
                     )
                     .bind(iid)
@@ -322,7 +324,6 @@ async fn apply_event(
                     .bind(it.get("packing_charge_minor").and_then(|v| v.as_i64()).unwrap_or(0).max(0))
                     .bind(str_or(it.get("packing_charge_mode"), "PER_ITEM"))
                     .bind(it.get("quantity_thousandths").and_then(|v| v.as_i64()).unwrap_or(1000).max(0) as i32)
-                    .bind(it.get("invoiced_quantity_thousandths").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as i32)
                     .bind(it.get("tax_rate_bps").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
                     .bind(it.get("is_tax_inclusive").and_then(|v| v.as_bool()))
                     .bind(it.get("is_discountable").and_then(|v| v.as_bool()).unwrap_or(true))
@@ -332,6 +333,7 @@ async fn apply_event(
                     .bind(str_or(it.get("kitchen_status"), "PENDING"))
                     .bind(it.get("void_reason").and_then(|v| v.as_str()))
                     .bind(it.get("approved_by_name").and_then(|v| v.as_str()))
+                    .bind(parse_uuid(it.get("kot_id")))
                     .execute(&mut **tx)
                     .await
                     .map_err(|e| db_sync_err(event_type, e))?;
@@ -347,15 +349,17 @@ async fn apply_event(
             }
             let items = payload.get("items").cloned();
             let kitchen_status = payload.get("kitchen_status").and_then(|v| v.as_str()).unwrap_or("PENDING");
+            let station_code = str_or(payload.get("station_code"), "KITCHEN").trim().to_ascii_uppercase();
+            let station_code = if station_code.is_empty() { "KITCHEN".to_string() } else { station_code };
             sqlx::query(
                 r#"
                 INSERT INTO kitchen_order_tickets
-                  (id, tenant_id, outlet_id, order_id, kot_number, kot_type, kitchen_status, reprint_count, items, created_by_name, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, '[]'::jsonb), $10, $11)
+                  (id, tenant_id, outlet_id, order_id, kot_number, station_code, kot_type, kitchen_status, reprint_count, items, created_by_name, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '[]'::jsonb), $11, $12)
                 ON CONFLICT (id) DO UPDATE SET
                   kitchen_status = EXCLUDED.kitchen_status,
                   reprint_count  = GREATEST(kitchen_order_tickets.reprint_count, EXCLUDED.reprint_count),
-                  items          = CASE WHEN $9 IS NOT NULL AND jsonb_array_length($9) > 0 THEN $9 ELSE kitchen_order_tickets.items END
+                  items          = CASE WHEN $10 IS NOT NULL AND jsonb_array_length($10) > 0 THEN $10 ELSE kitchen_order_tickets.items END
                 "#,
             )
             .bind(id)
@@ -363,6 +367,7 @@ async fn apply_event(
             .bind(device.outlet_id)
             .bind(order_id)
             .bind(&kot_number)
+            .bind(&station_code)
             .bind(str_or(payload.get("kot_type"), "NEW"))
             .bind(kitchen_status)
             .bind(payload.get("reprint_count").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
@@ -386,13 +391,13 @@ async fn apply_event(
             sqlx::query(
                 r#"
                 INSERT INTO invoices
-                  (id, tenant_id, outlet_id, order_id, invoice_number, invoice_type, split_group_id, split_label,
+                  (id, tenant_id, outlet_id, order_id, invoice_number, invoice_type,
                    subtotal_minor, discount_minor, charges_minor, tax_minor, round_off_minor, grand_total_minor,
                    paid_minor, refunded_minor, tax_breakdown, line_items, status, tax_regime, seller_tax_snapshot,
                    supply_type, buyer_gstin,
                    customer_id, original_invoice_id, refund_reason, reprint_count, original_printed_at,
                    created_by_name, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
                 ON CONFLICT (id) DO UPDATE SET
                   paid_minor          = GREATEST(invoices.paid_minor, EXCLUDED.paid_minor),
                   refunded_minor      = GREATEST(invoices.refunded_minor, EXCLUDED.refunded_minor),
@@ -412,8 +417,6 @@ async fn apply_event(
             .bind(order_id)
             .bind(&invoice_number)
             .bind(str_or(payload.get("invoice_type"), "BILL_OF_SUPPLY"))
-            .bind(parse_uuid(payload.get("split_group_id")))
-            .bind(payload.get("split_label").and_then(|v| v.as_str()))
             .bind(payload.get("subtotal_minor").and_then(|v| v.as_i64()).unwrap_or(0))
             .bind(payload.get("discount_minor").and_then(|v| v.as_i64()).unwrap_or(0))
             .bind(payload.get("charges_minor").and_then(|v| v.as_i64()).unwrap_or(0))
@@ -450,7 +453,9 @@ async fn apply_event(
                   (id, tenant_id, outlet_id, invoice_id, order_id, payment_type, tender_type, amount_minor,
                    tendered_minor, tip_minor, psp_ref, customer_id, created_by_name, created_at)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-                ON CONFLICT (id) DO NOTHING
+                ON CONFLICT (id) DO UPDATE SET
+                  tender_type = EXCLUDED.tender_type,
+                  psp_ref     = COALESCE(EXCLUDED.psp_ref, payments.psp_ref)
                 "#,
             )
             .bind(id)

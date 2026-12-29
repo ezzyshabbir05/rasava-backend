@@ -120,11 +120,6 @@ pub struct SetSectionTablesActiveRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ReorderSectionsRequest {
-    pub ordered_ids: Vec<Uuid>,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct CreateTableRequest {
     pub section_id: Option<Uuid>,
     pub table_code: String,
@@ -149,8 +144,13 @@ pub struct UpdateTableRequest {
 #[derive(Debug, Deserialize)]
 pub struct BulkCreateTablesRequest {
     pub section_id: Option<Uuid>,
+    #[serde(default)]
+    pub table_codes: Option<Vec<String>>,
+    #[serde(default)]
     pub prefix: String,
+    #[serde(default)]
     pub start_num: i16,
+    #[serde(default)]
     pub end_num: i16,
     #[serde(alias = "capacity")]
     pub seat_capacity: Option<i16>,
@@ -780,54 +780,6 @@ pub async fn set_section_tables_active(
     Ok(Json(serde_json::json!({ "affected": affected })))
 }
 
-pub async fn reorder_sections(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<ReorderSectionsRequest>,
-) -> AppResult<StatusCode> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
-    }
-    let limits = state.rules.read().await.floorplan_limits();
-    let ordered_ids = dedupe_ids(req.ordered_ids, limits.max_bulk_action_ids)?;
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    ensure_outlet_exists(&mut tx, outlet_id).await?;
-
-    let valid_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM floor_sections WHERE outlet_id = $1 AND id = ANY($2)",
-    )
-    .bind(outlet_id)
-    .bind(&ordered_ids)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if valid_count as usize != ordered_ids.len() {
-        return Err(AppError::bad_request(
-            "INVALID_SECTION",
-            "One or more floor areas do not belong to this outlet.",
-        ));
-    }
-
-    for (idx, sid) in ordered_ids.iter().enumerate() {
-        let order = (idx + 1).min(i16::MAX as usize) as i16;
-        sqlx::query(
-            "UPDATE floor_sections SET display_order = $2, version = version + 1 WHERE id = $1 AND outlet_id = $3",
-        )
-        .bind(sid)
-        .bind(order)
-        .bind(outlet_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    bump_tables_cursor(&mut tx, user.tenant_id, outlet_id).await?;
-    tx.commit().await?;
-    state.notify_outlet(outlet_id, "TABLES_UPDATED");
-    Ok(StatusCode::NO_CONTENT)
-}
-
 pub async fn delete_section(
     State(state): State<AppState>,
     user: TenantUser,
@@ -938,7 +890,31 @@ pub async fn bulk_create_tables(
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
     }
     let limits = state.rules.read().await.floorplan_limits();
-    let codes = generate_bulk_codes(&req.prefix, req.start_num, req.end_num, req.zero_pad, limits.max_bulk_batch)?;
+    let codes = if let Some(raw_codes) = req.table_codes {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(raw_codes.len());
+        for raw in raw_codes {
+            let code = normalize_table_code(&raw)?;
+            if seen.insert(code.clone()) {
+                out.push(code);
+            }
+        }
+        if out.is_empty() {
+            return Err(AppError::bad_request(
+                "EMPTY_TABLE_LIST",
+                "Enter at least one table code.",
+            ));
+        }
+        if out.len() > limits.max_bulk_batch.max(1) as usize {
+            return Err(AppError::bad_request(
+                "BULK_LIMIT_EXCEEDED",
+                format!("Maximum {} tables can be created in a single batch.", limits.max_bulk_batch),
+            ));
+        }
+        out
+    } else {
+        generate_bulk_codes(&req.prefix, req.start_num, req.end_num, req.zero_pad, limits.max_bulk_batch)?
+    };
     let cap = match req.seat_capacity {
         Some(c) => Some(normalize_seat_capacity(c, limits.max_seat_capacity)?),
         None => None,

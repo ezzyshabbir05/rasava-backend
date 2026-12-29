@@ -213,7 +213,7 @@ pub async fn ho_audit_feed(
         FROM pos_audit_logs l
         JOIN outlets o ON o.id = l.outlet_id
         WHERE l.created_at >= $1 AND l.created_at < $2
-          AND l.action IN ('VOID_ITEM', 'COMP_ITEM', 'ORDER_DISCOUNT', 'BILL_REPRINT', 'CREDIT_NOTE', 'INVOICE_REFUNDED', 'MERGE_ORDER', 'TRANSFER_ITEMS')
+          AND l.action IN ('VOID_ITEM', 'COMP_ITEM', 'ORDER_DISCOUNT', 'REPRINT', 'BILL_REPRINT', 'CANCEL_INVOICE', 'REOPEN_ORDER', 'REOPEN_TABLE', 'CHANGE_TENDER', 'CREDIT_NOTE', 'INVOICE_REFUNDED', 'MERGE_ORDER', 'TRANSFER_ITEMS')
         ORDER BY l.created_at DESC
         LIMIT 200
         "#,
@@ -470,7 +470,7 @@ pub async fn get_leakage_report(
         SELECT actor_name, action, COUNT(*)::bigint
         FROM pos_audit_logs
         WHERE outlet_id = $1 AND created_at >= $2 AND created_at < $3
-          AND action IN ('VOID_ITEM', 'COMP_ITEM', 'ORDER_DISCOUNT', 'BILL_REPRINT', 'CREDIT_NOTE', 'INVOICE_REFUNDED')
+          AND action IN ('VOID_ITEM', 'COMP_ITEM', 'ORDER_DISCOUNT', 'REPRINT', 'BILL_REPRINT', 'CANCEL_INVOICE', 'REOPEN_ORDER', 'REOPEN_TABLE', 'CHANGE_TENDER', 'CREDIT_NOTE', 'INVOICE_REFUNDED')
         GROUP BY actor_name, action
         ORDER BY COUNT(*) DESC
         LIMIT 100

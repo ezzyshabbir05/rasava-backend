@@ -285,10 +285,6 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets/{id}/floorplan", get(routes::floorplan::get_floorplan))
         .route("/outlets/{id}/sections", post(routes::floorplan::create_section))
         .route(
-            "/outlets/{id}/sections/reorder",
-            put(routes::floorplan::reorder_sections),
-        )
-        .route(
             "/sections/{id}",
             patch(routes::floorplan::update_section).delete(routes::floorplan::delete_section),
         )

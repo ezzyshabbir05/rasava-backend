@@ -989,6 +989,7 @@ CREATE TABLE orders (
   guest_phone          TEXT NOT NULL DEFAULT '',
   delivery_address     TEXT NOT NULL DEFAULT '',
   status               TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('HOLD', 'OPEN', 'BILLED', 'CLOSED', 'CANCELLED')),
+  parent_order_id      UUID,
   merged_into_order_id UUID,
   discount_minor       BIGINT NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
   charges_minor        BIGINT NOT NULL DEFAULT 0 CHECK (charges_minor >= 0),
@@ -1023,8 +1024,6 @@ CREATE TABLE order_items (
   packing_charge_minor          BIGINT NOT NULL DEFAULT 0 CHECK (packing_charge_minor >= 0),
   packing_charge_mode           TEXT NOT NULL DEFAULT 'PER_ITEM' CHECK (packing_charge_mode IN ('PER_ITEM', 'FLAT')),
   quantity_thousandths          INTEGER NOT NULL CHECK (quantity_thousandths >= 0),
-  invoiced_quantity_thousandths INTEGER NOT NULL DEFAULT 0 CHECK (invoiced_quantity_thousandths >= 0),
-  CHECK (invoiced_quantity_thousandths <= quantity_thousandths),
   tax_regime                    TEXT NOT NULL DEFAULT 'GST' CHECK (char_length(btrim(tax_regime)) >= 2),
   tax_rate_bps                  INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps BETWEEN 0 AND 10000),
   tax_cess_bps                  INTEGER NOT NULL DEFAULT 0 CHECK (tax_cess_bps BETWEEN 0 AND 10000),
@@ -1037,11 +1036,13 @@ CREATE TABLE order_items (
                                 CHECK (kitchen_status IN ('STAGED', 'PENDING', 'PREPARING', 'READY', 'SERVED', 'VOID')),
   void_reason                   TEXT,
   approved_by_name              TEXT,
+  kot_id                        UUID,
   created_at                    TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at                    TIMESTAMPTZ NOT NULL DEFAULT now(),
   FOREIGN KEY (order_id, tenant_id, outlet_id) REFERENCES orders(id, tenant_id, outlet_id) ON DELETE CASCADE
 );
 CREATE INDEX idx_order_items_order ON order_items(order_id);
+CREATE INDEX idx_order_items_kot ON order_items(kot_id) WHERE kot_id IS NOT NULL;
 CREATE INDEX idx_order_items_outlet_created ON order_items(outlet_id, created_at DESC);
 CREATE INDEX idx_order_items_menu_item ON order_items(menu_item_id) WHERE menu_item_id IS NOT NULL;
 CREATE TRIGGER trg_order_items_updated_at
@@ -1053,6 +1054,7 @@ CREATE TABLE kitchen_order_tickets (
   outlet_id       UUID NOT NULL,
   order_id        UUID NOT NULL,
   kot_number      TEXT NOT NULL,
+  station_code    TEXT NOT NULL DEFAULT 'KITCHEN' CHECK (station_code = upper(station_code)),
   kot_type        TEXT NOT NULL CHECK (kot_type IN ('NEW', 'ADDON', 'VOID')),
   kitchen_status  TEXT NOT NULL DEFAULT 'PENDING' CHECK (kitchen_status IN ('PENDING', 'PREPARING', 'READY', 'SERVED', 'VOID')),
   reprint_count   INTEGER NOT NULL DEFAULT 0 CHECK (reprint_count >= 0),
@@ -1064,6 +1066,8 @@ CREATE TABLE kitchen_order_tickets (
 );
 CREATE INDEX idx_kot_outlet_created ON kitchen_order_tickets(outlet_id, created_at DESC);
 CREATE INDEX idx_kot_order ON kitchen_order_tickets(order_id);
+CREATE INDEX idx_kot_station_status ON kitchen_order_tickets(outlet_id, station_code, kitchen_status, created_at DESC)
+  WHERE kitchen_status IN ('PENDING', 'PREPARING', 'READY');
 CREATE INDEX idx_kot_active_status ON kitchen_order_tickets(outlet_id, kitchen_status, created_at DESC)
   WHERE kitchen_status IN ('PENDING', 'PREPARING', 'READY');
 
@@ -1075,8 +1079,6 @@ CREATE TABLE invoices (
   invoice_number      TEXT NOT NULL,
   invoice_type        TEXT NOT NULL DEFAULT 'BILL_OF_SUPPLY'
                       CHECK (invoice_type IN ('TAX_INVOICE', 'BILL_OF_SUPPLY', 'CREDIT_NOTE')),
-  split_group_id      UUID,
-  split_label         TEXT,
   subtotal_minor      BIGINT NOT NULL DEFAULT 0 CHECK (subtotal_minor >= 0),
   discount_minor      BIGINT NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
   charges_minor       BIGINT NOT NULL DEFAULT 0 CHECK (charges_minor >= 0),
@@ -1105,6 +1107,9 @@ CREATE TABLE invoices (
   FOREIGN KEY (order_id, tenant_id, outlet_id) REFERENCES orders(id, tenant_id, outlet_id) ON DELETE CASCADE,
   FOREIGN KEY (original_invoice_id, tenant_id, outlet_id) REFERENCES invoices(id, tenant_id, outlet_id) ON DELETE RESTRICT
 );
+CREATE UNIQUE INDEX idx_invoices_one_active_per_order
+  ON invoices(order_id)
+  WHERE status <> 'CANCELLED' AND invoice_type <> 'CREDIT_NOTE';
 CREATE INDEX idx_invoices_original_invoice
   ON invoices(original_invoice_id)
   WHERE original_invoice_id IS NOT NULL;
