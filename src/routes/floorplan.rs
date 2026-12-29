@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -14,10 +14,14 @@ use crate::error::{AppError, AppResult};
 use crate::services::outlet_defaults::ensure_outlet_defaults;
 use crate::state::AppState;
 
-const MAX_SEAT_CAPACITY: i16 = 50;
-const MAX_SERVICE_CHARGE_BPS: i32 = 2500;
-const MAX_BULK_BATCH: i16 = 50;
-const MAX_BULK_ACTION_IDS: usize = 200;
+/// Distinguishes omitted JSON field (`None`) from explicit `null` (`Some(None)`).
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
 
 // =====================================================================
 // DTOs (POS-sync compatible)
@@ -39,9 +43,9 @@ pub struct FloorSectionDto {
 pub struct DiningTableDto {
     pub id: Uuid,
     pub outlet_id: Uuid,
-    pub section_id: Uuid,
+    pub section_id: Option<Uuid>,
     pub table_code: String,
-    pub seat_capacity: i16,
+    pub seat_capacity: Option<i16>,
     pub display_order: i16,
     pub is_active: bool,
     pub version: i64,
@@ -107,14 +111,12 @@ pub struct UpdateSectionRequest {
     pub service_charge_enabled: Option<bool>,
     pub service_charge_bps: Option<i32>,
     pub display_order: Option<i16>,
-    pub is_active: Option<bool>,
     pub expected_version: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct DeleteSectionQuery {
-    #[serde(default)]
-    pub cascade: bool,
+pub struct SetSectionTablesActiveRequest {
+    pub is_active: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +126,7 @@ pub struct ReorderSectionsRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateTableRequest {
-    pub section_id: Uuid,
+    pub section_id: Option<Uuid>,
     pub table_code: String,
     #[serde(alias = "capacity")]
     pub seat_capacity: Option<i16>,
@@ -134,10 +136,11 @@ pub struct CreateTableRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateTableRequest {
-    pub section_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub section_id: Option<Option<Uuid>>,
     pub table_code: Option<String>,
-    #[serde(alias = "capacity")]
-    pub seat_capacity: Option<i16>,
+    #[serde(default, alias = "capacity", deserialize_with = "deserialize_some")]
+    pub seat_capacity: Option<Option<i16>>,
     pub display_order: Option<i16>,
     pub is_active: Option<bool>,
     pub expected_version: Option<i64>,
@@ -145,7 +148,7 @@ pub struct UpdateTableRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct BulkCreateTablesRequest {
-    pub section_id: Uuid,
+    pub section_id: Option<Uuid>,
     pub prefix: String,
     pub start_num: i16,
     pub end_num: i16,
@@ -165,7 +168,7 @@ pub struct BulkCreateTablesResponse {
 
 #[derive(Debug, Deserialize)]
 pub struct ReorderTablesRequest {
-    pub section_id: Uuid,
+    pub section_id: Option<Uuid>,
     pub ordered_ids: Vec<Uuid>,
 }
 
@@ -174,12 +177,12 @@ pub struct ReorderTablesRequest {
 pub enum BulkTableActionRequest {
     Move {
         table_ids: Vec<Uuid>,
-        target_section_id: Uuid,
+        target_section_id: Option<Uuid>,
     },
     SetCapacity {
         table_ids: Vec<Uuid>,
         #[serde(alias = "capacity")]
-        seat_capacity: i16,
+        seat_capacity: Option<i16>,
     },
     SetActive {
         table_ids: Vec<Uuid>,
@@ -227,30 +230,30 @@ fn normalize_table_code(raw: &str) -> AppResult<String> {
     Ok(code)
 }
 
-fn normalize_seat_capacity(raw: i16) -> AppResult<i16> {
-    if !(1..=MAX_SEAT_CAPACITY).contains(&raw) {
+fn normalize_seat_capacity(raw: i16, max_cap: i16) -> AppResult<i16> {
+    if !(1..=max_cap).contains(&raw) {
         return Err(AppError::bad_request(
             "INVALID_SEAT_CAPACITY",
-            "Seat capacity must be between 1 and 50.",
+            format!("Seat capacity must be between 1 and {max_cap}."),
         ));
     }
     Ok(raw)
 }
 
-fn normalize_service_charge(enabled: bool, bps: i32) -> AppResult<(bool, i32)> {
+fn normalize_service_charge(enabled: bool, bps: i32, max_bps: i32) -> AppResult<(bool, i32)> {
     if !enabled {
         return Ok((false, 0));
     }
-    if !(0..=MAX_SERVICE_CHARGE_BPS).contains(&bps) {
+    if !(0..=max_bps).contains(&bps) {
         return Err(AppError::bad_request(
             "INVALID_SERVICE_CHARGE",
-            "Service charge must be between 0% and 25%.",
+            format!("Service charge must be between 0% and {}%.", max_bps / 100),
         ));
     }
     Ok((true, bps))
 }
 
-fn generate_bulk_codes(prefix_raw: &str, start_num: i16, end_num: i16, zero_pad: bool) -> AppResult<Vec<String>> {
+fn generate_bulk_codes(prefix_raw: &str, start_num: i16, end_num: i16, zero_pad: bool, max_batch: i16) -> AppResult<Vec<String>> {
     let prefix = prefix_raw.trim().to_ascii_uppercase();
     if prefix.len() > 8 {
         return Err(AppError::bad_request(
@@ -274,10 +277,10 @@ fn generate_bulk_codes(prefix_raw: &str, start_num: i16, end_num: i16, zero_pad:
             "Start and end numbers must be between 1 and 999, with end >= start.",
         ));
     }
-    if end_num - start_num >= MAX_BULK_BATCH {
+    if end_num - start_num >= max_batch {
         return Err(AppError::bad_request(
             "INVALID_BULK_RANGE",
-            "You can add at most 50 tables in a single batch.",
+            format!("You can add at most {max_batch} tables in a single batch."),
         ));
     }
 
@@ -306,14 +309,14 @@ fn generate_bulk_codes(prefix_raw: &str, start_num: i16, end_num: i16, zero_pad:
     Ok(codes)
 }
 
-fn dedupe_ids(ids: Vec<Uuid>) -> AppResult<Vec<Uuid>> {
+fn dedupe_ids(ids: Vec<Uuid>, max_ids: usize) -> AppResult<Vec<Uuid>> {
     if ids.is_empty() {
         return Err(AppError::bad_request("EMPTY_SELECTION", "Select at least one item."));
     }
-    if ids.len() > MAX_BULK_ACTION_IDS {
+    if ids.len() > max_ids {
         return Err(AppError::bad_request(
             "TOO_MANY_ITEMS",
-            "At most 200 items can be updated at once.",
+            format!("At most {max_ids} items can be updated at once."),
         ));
     }
     let mut seen = HashSet::with_capacity(ids.len());
@@ -442,10 +445,10 @@ async fn next_section_display_order(tx: &mut Transaction<'_, Postgres>, outlet_i
 async fn next_table_display_order(
     tx: &mut Transaction<'_, Postgres>,
     outlet_id: Uuid,
-    section_id: Uuid,
+    section_id: Option<Uuid>,
 ) -> AppResult<i16> {
     let max_order: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(display_order), 0)::bigint FROM dining_tables WHERE outlet_id = $1 AND section_id = $2",
+        "SELECT COALESCE(MAX(display_order), 0)::bigint FROM dining_tables WHERE outlet_id = $1 AND section_id IS NOT DISTINCT FROM $2",
     )
     .bind(outlet_id)
     .bind(section_id)
@@ -556,24 +559,27 @@ pub async fn get_floorplan(
 
     for tbl in &bundle.tables {
         let active_orders = table_active_orders.get(&tbl.id).copied().unwrap_or(0);
+        let seats = tbl.seat_capacity.unwrap_or(0) as i64;
         summary.total_tables += 1;
-        summary.total_seats += tbl.seat_capacity as i64;
+        summary.total_seats += seats;
         if tbl.is_active {
             summary.active_tables += 1;
-            summary.active_seats += tbl.seat_capacity as i64;
+            summary.active_seats += seats;
         }
         if active_orders > 0 {
             summary.tables_with_active_orders += 1;
         }
 
-        let st = section_stats.entry(tbl.section_id).or_default();
-        st.table_count += 1;
-        st.total_seats += tbl.seat_capacity as i64;
-        if tbl.is_active {
-            st.active_table_count += 1;
-            st.active_seats += tbl.seat_capacity as i64;
+        if let Some(sid) = tbl.section_id {
+            let st = section_stats.entry(sid).or_default();
+            st.table_count += 1;
+            st.total_seats += seats;
+            if tbl.is_active {
+                st.active_table_count += 1;
+                st.active_seats += seats;
+            }
+            st.active_order_count += active_orders;
         }
-        st.active_order_count += active_orders;
     }
 
     Ok(Json(FloorplanResponse {
@@ -602,9 +608,11 @@ pub async fn create_section(
         ));
     }
     let name = normalize_section_name(&req.name)?;
+    let limits = state.rules.read().await.floorplan_limits();
     let (sc_enabled, sc_bps) = normalize_service_charge(
         req.service_charge_enabled.unwrap_or(false),
         req.service_charge_bps.unwrap_or(0),
+        limits.max_service_charge_bps,
     )?;
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
@@ -688,16 +696,15 @@ pub async fn update_section(
 
     let next_sc_enabled = req.service_charge_enabled.unwrap_or(current.service_charge_enabled);
     let raw_sc_bps = req.service_charge_bps.unwrap_or(current.service_charge_bps);
-    let (sc_enabled, sc_bps) = normalize_service_charge(next_sc_enabled, raw_sc_bps)?;
+    let limits = state.rules.read().await.floorplan_limits();
+    let (sc_enabled, sc_bps) = normalize_service_charge(next_sc_enabled, raw_sc_bps, limits.max_service_charge_bps)?;
     let next_order = req.display_order.unwrap_or(current.display_order).max(0);
-    let next_active = req.is_active.unwrap_or(current.is_active);
 
     // Avoid needless cursor bump when nothing changed
     if next_name == current.name
         && sc_enabled == current.service_charge_enabled
         && sc_bps == current.service_charge_bps
         && next_order == current.display_order
-        && next_active == current.is_active
     {
         tx.commit().await?;
         return Ok(Json(current));
@@ -710,7 +717,6 @@ pub async fn update_section(
           service_charge_enabled = $3,
           service_charge_bps     = $4,
           display_order          = $5,
-          is_active              = $6,
           version                = version + 1
         WHERE id = $1
         RETURNING id, outlet_id, name, service_charge_enabled, service_charge_bps, display_order, is_active, version
@@ -721,7 +727,6 @@ pub async fn update_section(
     .bind(sc_enabled)
     .bind(sc_bps)
     .bind(next_order)
-    .bind(next_active)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -729,6 +734,50 @@ pub async fn update_section(
     tx.commit().await?;
     state.notify_outlet(dto.outlet_id, "TABLES_UPDATED");
     Ok(Json(dto))
+}
+
+pub async fn set_section_tables_active(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(section_id): Path<Uuid>,
+    Json(req): Json<SetSectionTablesActiveRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !user.role.can_manage_outlet_devices() {
+        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
+    }
+
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    let outlet_id: Uuid =
+        sqlx::query_scalar("SELECT outlet_id FROM floor_sections WHERE id = $1 FOR UPDATE")
+            .bind(section_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::not_found("SECTION_NOT_FOUND", "Floor area not found."))?;
+
+    let affected = sqlx::query(
+        r#"
+        UPDATE dining_tables
+        SET is_active = $3, version = version + 1
+        WHERE outlet_id = $1 AND section_id = $2 AND is_active <> $3
+        "#,
+    )
+    .bind(outlet_id)
+    .bind(section_id)
+    .bind(req.is_active)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    if affected > 0 {
+        bump_tables_cursor(&mut tx, user.tenant_id, outlet_id).await?;
+    }
+    tx.commit().await?;
+
+    if affected > 0 {
+        state.notify_outlet(outlet_id, "TABLES_UPDATED");
+    }
+
+    Ok(Json(serde_json::json!({ "affected": affected })))
 }
 
 pub async fn reorder_sections(
@@ -740,7 +789,8 @@ pub async fn reorder_sections(
     if !user.role.can_manage_outlet_devices() {
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
     }
-    let ordered_ids = dedupe_ids(req.ordered_ids)?;
+    let limits = state.rules.read().await.floorplan_limits();
+    let ordered_ids = dedupe_ids(req.ordered_ids, limits.max_bulk_action_ids)?;
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     ensure_outlet_exists(&mut tx, outlet_id).await?;
@@ -782,7 +832,6 @@ pub async fn delete_section(
     State(state): State<AppState>,
     user: TenantUser,
     Path(section_id): Path<Uuid>,
-    Query(q): Query<DeleteSectionQuery>,
 ) -> AppResult<StatusCode> {
     if !user.role.can_manage_outlet_devices() {
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
@@ -796,28 +845,17 @@ pub async fn delete_section(
             .await?
             .ok_or_else(|| AppError::not_found("SECTION_NOT_FOUND", "Floor area not found."))?;
 
-    let table_ids: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM dining_tables WHERE section_id = $1")
+    let table_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM dining_tables WHERE section_id = $1")
             .bind(section_id)
-            .fetch_all(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
 
-    let active_orders = count_active_orders_for_tables(&mut tx, outlet_id, &table_ids).await?;
-    if active_orders > 0 {
-        return Err(AppError::conflict(
-            "SECTION_HAS_ACTIVE_ORDERS",
-            format!(
-                "Cannot delete this area while {active_orders} active order(s) are open on its tables. Close orders or deactivate the area instead."
-            ),
-        ));
-    }
-
-    if !table_ids.is_empty() && !q.cascade {
+    if table_count > 0 {
         return Err(AppError::conflict(
             "SECTION_HAS_TABLES",
             format!(
-                "This area still contains {} table(s). Move them, deactivate the area, or confirm cascading deletion.",
-                table_ids.len()
+                "Cannot delete this area while it still contains {table_count} table(s). Delete or move all tables in this area first."
             ),
         ));
     }
@@ -847,11 +885,17 @@ pub async fn create_table(
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
     }
     let code = normalize_table_code(&req.table_code)?;
-    let cap = normalize_seat_capacity(req.seat_capacity.unwrap_or(4))?;
+    let max_cap = state.rules.read().await.floorplan_limits().max_seat_capacity;
+    let cap = match req.seat_capacity {
+        Some(c) => Some(normalize_seat_capacity(c, max_cap)?),
+        None => None,
+    };
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     ensure_outlet_exists(&mut tx, outlet_id).await?;
-    ensure_section_belongs_to_outlet(&mut tx, req.section_id, outlet_id).await?;
+    if let Some(sid) = req.section_id {
+        ensure_section_belongs_to_outlet(&mut tx, sid, outlet_id).await?;
+    }
 
     let display_order = match req.display_order {
         Some(v) if v >= 1 => v,
@@ -893,12 +937,18 @@ pub async fn bulk_create_tables(
     if !user.role.can_manage_outlet_devices() {
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
     }
-    let codes = generate_bulk_codes(&req.prefix, req.start_num, req.end_num, req.zero_pad)?;
-    let cap = normalize_seat_capacity(req.seat_capacity.unwrap_or(4))?;
+    let limits = state.rules.read().await.floorplan_limits();
+    let codes = generate_bulk_codes(&req.prefix, req.start_num, req.end_num, req.zero_pad, limits.max_bulk_batch)?;
+    let cap = match req.seat_capacity {
+        Some(c) => Some(normalize_seat_capacity(c, limits.max_seat_capacity)?),
+        None => None,
+    };
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     ensure_outlet_exists(&mut tx, outlet_id).await?;
-    ensure_section_belongs_to_outlet(&mut tx, req.section_id, outlet_id).await?;
+    if let Some(sid) = req.section_id {
+        ensure_section_belongs_to_outlet(&mut tx, sid, outlet_id).await?;
+    }
 
     let mut next_order = next_table_display_order(&mut tx, outlet_id, req.section_id).await?;
     let mut created_tables = Vec::new();
@@ -989,11 +1039,11 @@ pub async fn update_table(
     }
 
     let next_section_id = match req.section_id {
-        Some(sid) if sid != current.section_id => {
+        Some(Some(sid)) if Some(sid) != current.section_id => {
             ensure_section_belongs_to_outlet(&mut tx, sid, current.outlet_id).await?;
-            sid
+            Some(sid)
         }
-        Some(sid) => sid,
+        Some(other) => other,
         None => current.section_id,
     };
 
@@ -1003,7 +1053,11 @@ pub async fn update_table(
     };
 
     let next_cap = match req.seat_capacity {
-        Some(c) => normalize_seat_capacity(c)?,
+        Some(Some(c)) => Some(normalize_seat_capacity(
+            c,
+            state.rules.read().await.floorplan_limits().max_seat_capacity,
+        )?),
+        Some(None) => None,
         None => current.seat_capacity,
     };
 
@@ -1064,14 +1118,17 @@ pub async fn reorder_tables(
     if !user.role.can_manage_outlet_devices() {
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
     }
-    let ordered_ids = dedupe_ids(req.ordered_ids)?;
+    let limits = state.rules.read().await.floorplan_limits();
+    let ordered_ids = dedupe_ids(req.ordered_ids, limits.max_bulk_action_ids)?;
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     ensure_outlet_exists(&mut tx, outlet_id).await?;
-    ensure_section_belongs_to_outlet(&mut tx, req.section_id, outlet_id).await?;
+    if let Some(sid) = req.section_id {
+        ensure_section_belongs_to_outlet(&mut tx, sid, outlet_id).await?;
+    }
 
     let valid_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM dining_tables WHERE outlet_id = $1 AND section_id = $2 AND id = ANY($3)",
+        "SELECT COUNT(*)::bigint FROM dining_tables WHERE outlet_id = $1 AND section_id IS NOT DISTINCT FROM $2 AND id = ANY($3)",
     )
     .bind(outlet_id)
     .bind(req.section_id)
@@ -1089,7 +1146,7 @@ pub async fn reorder_tables(
     for (idx, tid) in ordered_ids.iter().enumerate() {
         let order = (idx + 1).min(i16::MAX as usize) as i16;
         sqlx::query(
-            "UPDATE dining_tables SET display_order = $2, version = version + 1 WHERE id = $1 AND outlet_id = $3 AND section_id = $4",
+            "UPDATE dining_tables SET display_order = $2, version = version + 1 WHERE id = $1 AND outlet_id = $3 AND section_id IS NOT DISTINCT FROM $4",
         )
         .bind(tid)
         .bind(order)
@@ -1123,8 +1180,10 @@ pub async fn bulk_table_action(
             table_ids,
             target_section_id,
         } => {
-            let ids = dedupe_ids(table_ids)?;
-            ensure_section_belongs_to_outlet(&mut tx, target_section_id, outlet_id).await?;
+            let ids = dedupe_ids(table_ids, state.rules.read().await.floorplan_limits().max_bulk_action_ids)?;
+            if let Some(sid) = target_section_id {
+                ensure_section_belongs_to_outlet(&mut tx, sid, outlet_id).await?;
+            }
             let mut next_order = next_table_display_order(&mut tx, outlet_id, target_section_id).await?;
             let mut moved = 0u64;
             for tid in ids {
@@ -1132,7 +1191,7 @@ pub async fn bulk_table_action(
                     r#"
                     UPDATE dining_tables
                     SET section_id = $3, display_order = $4, version = version + 1
-                    WHERE id = $1 AND outlet_id = $2 AND section_id <> $3
+                    WHERE id = $1 AND outlet_id = $2 AND section_id IS DISTINCT FROM $3
                     "#,
                 )
                 .bind(tid)
@@ -1152,13 +1211,19 @@ pub async fn bulk_table_action(
             table_ids,
             seat_capacity,
         } => {
-            let ids = dedupe_ids(table_ids)?;
-            let cap = normalize_seat_capacity(seat_capacity)?;
+            let ids = dedupe_ids(table_ids, state.rules.read().await.floorplan_limits().max_bulk_action_ids)?;
+            let cap = match seat_capacity {
+                Some(c) => Some(normalize_seat_capacity(
+                    c,
+                    state.rules.read().await.floorplan_limits().max_seat_capacity,
+                )?),
+                None => None,
+            };
             sqlx::query(
                 r#"
                 UPDATE dining_tables
                 SET seat_capacity = $3, version = version + 1
-                WHERE outlet_id = $1 AND id = ANY($2) AND seat_capacity <> $3
+                WHERE outlet_id = $1 AND id = ANY($2) AND seat_capacity IS DISTINCT FROM $3
                 "#,
             )
             .bind(outlet_id)
@@ -1172,7 +1237,7 @@ pub async fn bulk_table_action(
             table_ids,
             is_active,
         } => {
-            let ids = dedupe_ids(table_ids)?;
+            let ids = dedupe_ids(table_ids, state.rules.read().await.floorplan_limits().max_bulk_action_ids)?;
             sqlx::query(
                 r#"
                 UPDATE dining_tables
@@ -1188,13 +1253,13 @@ pub async fn bulk_table_action(
             .rows_affected()
         }
         BulkTableActionRequest::Delete { table_ids } => {
-            let ids = dedupe_ids(table_ids)?;
+            let ids = dedupe_ids(table_ids, state.rules.read().await.floorplan_limits().max_bulk_action_ids)?;
             let active_orders = count_active_orders_for_tables(&mut tx, outlet_id, &ids).await?;
             if active_orders > 0 {
                 return Err(AppError::conflict(
                     "TABLES_IN_USE",
                     format!(
-                        "Cannot delete selected tables while {active_orders} active order(s) are open. Close orders or deactivate them instead."
+                        "Cannot delete selected tables while {active_orders} active order(s) are open. Close open orders first."
                     ),
                 ));
             }
@@ -1241,7 +1306,7 @@ pub async fn delete_table(
         return Err(AppError::conflict(
             "TABLE_HAS_ACTIVE_ORDERS",
             format!(
-                "Cannot delete this table while {active_orders} active order(s) are open. Close the bill or deactivate the table instead."
+                "Cannot delete this table while {active_orders} active order(s) are open. Close the bill first."
             ),
         ));
     }
@@ -1260,6 +1325,14 @@ pub async fn delete_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::rules::FloorplanLimits;
+
+    const DEFAULT_FLOORPLAN_LIMITS: FloorplanLimits = FloorplanLimits {
+        max_seat_capacity: 50,
+        max_service_charge_bps: 2500,
+        max_bulk_batch: 50,
+        max_bulk_action_ids: 200,
+    };
 
     #[test]
     fn normalizes_section_names() {
@@ -1280,39 +1353,49 @@ mod tests {
 
     #[test]
     fn enforces_service_charge_invariant() {
-        assert_eq!(normalize_service_charge(false, 500).unwrap(), (false, 0));
-        assert_eq!(normalize_service_charge(true, 500).unwrap(), (true, 500));
-        assert!(normalize_service_charge(true, 2600).is_err());
-        assert!(normalize_service_charge(true, -1).is_err());
+        assert_eq!(normalize_service_charge(false, 500, DEFAULT_FLOORPLAN_LIMITS.max_service_charge_bps).unwrap(), (false, 0));
+        assert_eq!(normalize_service_charge(true, 500, DEFAULT_FLOORPLAN_LIMITS.max_service_charge_bps).unwrap(), (true, 500));
+        assert!(normalize_service_charge(true, 2600, DEFAULT_FLOORPLAN_LIMITS.max_service_charge_bps).is_err());
+        assert!(normalize_service_charge(true, -1, DEFAULT_FLOORPLAN_LIMITS.max_service_charge_bps).is_err());
     }
 
     #[test]
     fn generates_bulk_table_codes_with_optional_padding() {
         assert_eq!(
-            generate_bulk_codes("t", 1, 3, false).unwrap(),
+            generate_bulk_codes("t", 1, 3, false, DEFAULT_FLOORPLAN_LIMITS.max_bulk_batch).unwrap(),
             vec!["T1", "T2", "T3"]
         );
         assert_eq!(
-            generate_bulk_codes("ac-", 1, 10, true).unwrap(),
+            generate_bulk_codes("ac-", 1, 10, true, DEFAULT_FLOORPLAN_LIMITS.max_bulk_batch).unwrap(),
             vec!["AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-06", "AC-07", "AC-08", "AC-09", "AC-10"]
         );
-        assert!(generate_bulk_codes("T", 1, 51, false).is_err());
-        assert!(generate_bulk_codes("T", 5, 2, false).is_err());
-        assert!(generate_bulk_codes("BAD CODE", 1, 2, false).is_err());
+        assert!(generate_bulk_codes("T", 1, 51, false, DEFAULT_FLOORPLAN_LIMITS.max_bulk_batch).is_err());
+        assert!(generate_bulk_codes("T", 5, 2, false, DEFAULT_FLOORPLAN_LIMITS.max_bulk_batch).is_err());
+        assert!(generate_bulk_codes("BAD CODE", 1, 2, false, DEFAULT_FLOORPLAN_LIMITS.max_bulk_batch).is_err());
     }
 
     #[test]
-    fn accepts_both_seat_capacity_and_capacity_alias() {
+    fn supports_optional_section_and_seat_capacity() {
         let a: CreateTableRequest = serde_json::from_str(
-            r#"{"section_id":"00000000-0000-0000-0000-000000000001","table_code":"T1","seat_capacity":6}"#,
+            r#"{"table_code":"T1"}"#,
         )
         .unwrap();
-        assert_eq!(a.seat_capacity, Some(6));
+        assert_eq!(a.section_id, None);
+        assert_eq!(a.seat_capacity, None);
 
         let b: CreateTableRequest = serde_json::from_str(
             r#"{"section_id":"00000000-0000-0000-0000-000000000001","table_code":"T1","capacity":8}"#,
         )
         .unwrap();
         assert_eq!(b.seat_capacity, Some(8));
+
+        let patch_omit: UpdateTableRequest = serde_json::from_str(r#"{"table_code":"T2"}"#).unwrap();
+        assert_eq!(patch_omit.section_id, None);
+        assert_eq!(patch_omit.seat_capacity, None);
+
+        let patch_clear: UpdateTableRequest =
+            serde_json::from_str(r#"{"section_id":null,"seat_capacity":null}"#).unwrap();
+        assert_eq!(patch_clear.section_id, Some(None));
+        assert_eq!(patch_clear.seat_capacity, Some(None));
     }
 }

@@ -147,9 +147,7 @@ pub async fn unlink_self(
         UPDATE outlet_master_stations
         SET status = 'UNPAIRED',
             hardware_id_hash = NULL,
-            device_pubkey_b64 = NULL,
-            revoked_at = now(),
-            revoked_reason = 'Self-unlinked by billing PC'
+            device_pubkey_b64 = NULL
         WHERE id = $1 AND status = 'ACTIVE'
         RETURNING hardware_id_hash, hostname
         "#,

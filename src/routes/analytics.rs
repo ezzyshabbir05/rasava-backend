@@ -12,8 +12,6 @@ use crate::error::AppResult;
 use crate::routes::reports::parse_ist_date_range;
 use crate::state::AppState;
 
-const DEFAULT_RESTAURANT_SAC: &str = "996331";
-
 #[derive(Debug, Deserialize)]
 pub struct AnalyticsQuery {
     pub from: Option<String>,
@@ -21,20 +19,29 @@ pub struct AnalyticsQuery {
     pub outlet_ids: Option<String>,
 }
 
-/// Resolves HSN/SAC for a menu item line.
-/// Best practice: explicit code wins; missing PREPARED food items fall back to SAC `996331`
-/// and are surfaced in `missing_hsn_items` for CA review before filing.
-pub fn resolve_hsn_sac(explicit: Option<&str>, item_kind: Option<&str>) -> (&'static str, String, bool) {
+/// Resolves HSN/SAC for a menu item line using the configured platform default SAC code.
+/// Explicit item code wins; missing items fall back to `default_sac` and are surfaced in
+/// `missing_hsn_items` for CA review before filing.
+pub fn resolve_hsn_sac(
+    explicit: Option<&str>,
+    item_kind: Option<&str>,
+    default_sac: &str,
+) -> (String, String, bool) {
     if let Some(code) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return ("EXPLICIT", code.to_string(), false);
+        return ("EXPLICIT".to_string(), code.to_string(), false);
     }
+    let fallback = if default_sac.trim().is_empty() {
+        "996331"
+    } else {
+        default_sac.trim()
+    };
     let is_packaged = item_kind
         .map(|k| k.eq_ignore_ascii_case("PACKAGED"))
         .unwrap_or(false);
     if is_packaged {
-        ("MISSING_PACKAGED", DEFAULT_RESTAURANT_SAC.to_string(), true)
+        ("MISSING_PACKAGED".to_string(), fallback.to_string(), true)
     } else {
-        ("FALLBACK_996331", DEFAULT_RESTAURANT_SAC.to_string(), true)
+        (format!("FALLBACK_{fallback}"), fallback.to_string(), true)
     }
 }
 
@@ -234,24 +241,26 @@ pub async fn get_gstr1_report(
     Path(outlet_id): Path<Uuid>,
     Query(q): Query<AnalyticsQuery>,
 ) -> AppResult<Json<Value>> {
+    let default_sac = state.rules.read().await.default_sac_code();
     let (from_s, to_s, start, end) = parse_ist_date_range(q.from.as_deref(), q.to.as_deref(), Utc::now())?;
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
 
-    let outlet_state: String = sqlx::query_scalar(
-        "SELECT COALESCE(gst_state_code, '29') FROM outlets WHERE id = $1",
+    let outlet_state: String = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT gst_state_code FROM outlets WHERE id = $1",
     )
     .bind(outlet_id)
     .fetch_one(&mut *tx)
-    .await?;
+    .await?
+    .unwrap_or_default();
 
     let invoices: Vec<(String, String, String, Option<String>, Option<String>, i64, i64, i64, Value, Value, String, DateTime<Utc>)> = sqlx::query_as(
         r#"
-        SELECT invoice_number, invoice_type, supply_type, buyer_tax_id,
+        SELECT invoice_number, invoice_type, supply_type, buyer_gstin,
                (SELECT orig.invoice_number FROM invoices orig WHERE orig.id = invoices.original_invoice_id),
                subtotal_minor, tax_minor, grand_total_minor, tax_breakdown, line_items,
                status, created_at
         FROM invoices
-        WHERE outlet_id = $1 AND created_at >= $2 AND created_at < $3
+        WHERE outlet_id = $1 AND tax_regime = 'GST' AND created_at >= $2 AND created_at < $3
         ORDER BY created_at ASC
         "#,
     )
@@ -355,8 +364,8 @@ pub async fn get_gstr1_report(
                     .and_then(|v| v.as_str())
                     .and_then(|id| item_meta.get(id));
                 let (hsn_source, hsn_code, is_fallback) = match explicit_hsn {
-                    Some((_n, hsn, kind)) => resolve_hsn_sac(hsn.as_deref(), Some(kind.as_str())),
-                    None => resolve_hsn_sac(None, None),
+                    Some((_n, hsn, kind)) => resolve_hsn_sac(hsn.as_deref(), Some(kind.as_str()), &default_sac),
+                    None => resolve_hsn_sac(None, None, &default_sac),
                 };
                 if is_fallback {
                     missing_hsn_items.entry(item_name.to_string()).or_insert_with(|| json!({
@@ -620,16 +629,20 @@ mod tests {
     #[test]
     fn resolves_hsn_sac_with_996331_fallback_and_flags_packaged() {
         assert_eq!(
-            resolve_hsn_sac(Some("2106"), Some("PACKAGED")),
-            ("EXPLICIT", "2106".into(), false)
+            resolve_hsn_sac(Some("2106"), Some("PACKAGED"), "996331"),
+            ("EXPLICIT".into(), "2106".into(), false)
         );
         assert_eq!(
-            resolve_hsn_sac(None, Some("PREPARED")),
-            ("FALLBACK_996331", "996331".into(), true)
+            resolve_hsn_sac(None, Some("PREPARED"), "996331"),
+            ("FALLBACK_996331".into(), "996331".into(), true)
         );
         assert_eq!(
-            resolve_hsn_sac(None, Some("PACKAGED")),
-            ("MISSING_PACKAGED", "996331".into(), true)
+            resolve_hsn_sac(None, Some("PACKAGED"), "996331"),
+            ("MISSING_PACKAGED".into(), "996331".into(), true)
+        );
+        assert_eq!(
+            resolve_hsn_sac(None, Some("PREPARED"), "996332"),
+            ("FALLBACK_996332".into(), "996332".into(), true)
         );
         assert_eq!(csv_escape("A,B\"C"), "\"A,B\"\"C\"");
     }

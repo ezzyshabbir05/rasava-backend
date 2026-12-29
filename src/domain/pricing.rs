@@ -41,17 +41,12 @@ pub fn compute_license_window(
 }
 
 /// Computes flat payable amounts in paise.
-/// Because Rasava is currently not GST-registered (`is_tax_applicable = false`, `gst_rate_bps = 0`),
-/// `gst_amount_minor` is 0 and `total_amount_minor == base_amount_minor`.
-pub fn compute_plan_amount(
-    price_minor: i64,
-    is_tax_applicable: bool,
-    gst_rate_bps: i32,
-) -> (i64, i64, i64) {
-    if !is_tax_applicable || gst_rate_bps <= 0 {
+/// When `gst_rate_bps == 0`, `gst_amount_minor` is 0 and `total_amount_minor == base_amount_minor`.
+pub fn compute_plan_amount(price_minor: i64, gst_rate_bps: i32) -> (i64, i64, i64) {
+    if gst_rate_bps <= 0 {
         return (price_minor, 0, price_minor);
     }
-    // Ready if GST registration is enabled later (rounded half-up integer math).
+    // Rounded half-up integer math in paise.
     let gst_minor = ((price_minor as i128 * gst_rate_bps as i128) + 5_000) / 10_000;
     let gst = gst_minor as i64;
     (price_minor, gst, price_minor + gst)
@@ -139,9 +134,10 @@ mod tests {
 
     #[test]
     fn zero_gst_for_unregistered_supplier() {
-        assert_eq!(compute_plan_amount(74_900, false, 0), (74_900, 0, 74_900));
-        assert_eq!(compute_plan_amount(209_900, false, 0), (209_900, 0, 209_900));
-        assert_eq!(compute_plan_amount(829_900, false, 0), (829_900, 0, 829_900));
+        assert_eq!(compute_plan_amount(74_900, 0), (74_900, 0, 74_900));
+        assert_eq!(compute_plan_amount(209_900, 0), (209_900, 0, 209_900));
+        assert_eq!(compute_plan_amount(829_900, 0), (829_900, 0, 829_900));
+        assert_eq!(compute_plan_amount(100_000, 1800), (100_000, 18_000, 118_000));
     }
 
     #[test]

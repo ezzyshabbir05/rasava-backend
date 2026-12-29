@@ -112,9 +112,6 @@ pub async fn clone_outlet_config_tx(
               kds_overdue_minutes                           = src.kds_overdue_minutes,
               default_credit_term_days                  = src.default_credit_term_days,
               block_overdue_credit                      = src.block_overdue_credit,
-              require_approval_for_cancel       = src.require_approval_for_cancel,
-              require_approval_for_reprint      = src.require_approval_for_reprint,
-              max_self_discount_bps = src.max_self_discount_bps,
               version                                   = tgt.version + 1
             FROM outlet_settings src
             WHERE src.outlet_id = $1 AND tgt.outlet_id = $2
@@ -228,7 +225,7 @@ pub async fn clone_outlet_config_tx(
             .await?;
             summary.copied_sections += 1;
 
-            let tables: Vec<(String, i16, i16, bool)> = sqlx::query_as(
+            let tables: Vec<(String, Option<i16>, i16, bool)> = sqlx::query_as(
                 "SELECT table_code, seat_capacity, display_order, is_active FROM dining_tables WHERE section_id = $1 ORDER BY display_order ASC",
             )
             .bind(src_sec_id)
@@ -245,7 +242,7 @@ pub async fn clone_outlet_config_tx(
                 .bind(new_id())
                 .bind(tenant_id)
                 .bind(target_outlet_id)
-                .bind(new_sec_id)
+                .bind(Some(new_sec_id))
                 .bind(&code)
                 .bind(cap)
                 .bind(t_order)
@@ -254,6 +251,33 @@ pub async fn clone_outlet_config_tx(
                 .await?;
                 summary.copied_tables += 1;
             }
+        }
+
+        // Also clone unassigned tables (section_id IS NULL)
+        let ungrouped_tables: Vec<(String, Option<i16>, i16, bool)> = sqlx::query_as(
+            "SELECT table_code, seat_capacity, display_order, is_active FROM dining_tables WHERE outlet_id = $1 AND section_id IS NULL ORDER BY display_order ASC",
+        )
+        .bind(source_outlet_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (code, cap, t_order, t_active) in ungrouped_tables {
+            sqlx::query(
+                r#"
+                INSERT INTO dining_tables (id, tenant_id, outlet_id, section_id, table_code, seat_capacity, display_order, is_active)
+                VALUES ($1, $2, $3, NULL, $4, $5, $6, $7)
+                ON CONFLICT (outlet_id, table_code) DO NOTHING
+                "#,
+            )
+            .bind(new_id())
+            .bind(tenant_id)
+            .bind(target_outlet_id)
+            .bind(&code)
+            .bind(cap)
+            .bind(t_order)
+            .bind(t_active)
+            .execute(&mut **tx)
+            .await?;
+            summary.copied_tables += 1;
         }
     }
 

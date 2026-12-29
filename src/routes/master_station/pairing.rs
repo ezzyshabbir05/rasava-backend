@@ -330,9 +330,7 @@ pub async fn pairing_poll(
             app_version = $6,
             last_ip = $7,
             last_seen_at = now(),
-            paired_at = now(),
-            revoked_at = NULL,
-            revoked_reason = NULL
+            paired_at = now()
         WHERE id = $1
         "#,
     )

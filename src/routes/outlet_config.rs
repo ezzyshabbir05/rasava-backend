@@ -1,18 +1,17 @@
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+﻿use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::auth::{extract_client_ip, hash_password, StationAuth, TenantUser};
+use crate::auth::{extract_client_ip, StationAuth, TenantUser};
 use crate::db::{begin_admin_tx, begin_tenant_tx, record_audit};
-use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
 use crate::routes::master_station::verify_station_pop;
+use crate::routes::staff_rbac::load_staff_sync_bundle;
 pub use crate::services::outlet_defaults::ensure_outlet_defaults;
-use crate::services::provisioning::ensure_outlets_keep_active_staff_tx;
 use crate::state::AppState;
 
 // =====================================================================
@@ -34,9 +33,6 @@ pub struct OutletSettingsDto {
     pub kds_overdue_minutes: i16,
     pub default_credit_term_days: i16,
     pub block_overdue_credit: bool,
-    pub require_approval_for_cancel: bool,
-    pub require_approval_for_reprint: bool,
-    pub max_self_discount_bps: i32,
     pub upi_vpa: Option<String>,
     pub upi_payee_name: Option<String>,
     pub receipt_header: String,
@@ -62,9 +58,6 @@ pub struct UpdateOutletSettingsRequest {
     pub kds_overdue_minutes: Option<i16>,
     pub default_credit_term_days: Option<i16>,
     pub block_overdue_credit: Option<bool>,
-    pub require_approval_for_cancel: Option<bool>,
-    pub require_approval_for_reprint: Option<bool>,
-    pub max_self_discount_bps: Option<i32>,
     pub upi_vpa: Option<String>,
     pub upi_payee_name: Option<String>,
     pub receipt_header: Option<String>,
@@ -72,27 +65,6 @@ pub struct UpdateOutletSettingsRequest {
     pub print_upi_qr: Option<bool>,
     pub auto_print_kot: Option<bool>,
     pub auto_print_bill: Option<bool>,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct TaxGroupDto {
-    pub id: Uuid,
-    pub name: String,
-    pub tax_regime: String,
-    pub components: serde_json::Value,
-    pub is_inclusive: bool,
-    pub is_default: bool,
-    pub is_active: bool,
-    pub version: i64,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CreateTaxGroupRequest {
-    pub name: String,
-    pub tax_regime: String,
-    pub components: serde_json::Value,
-    pub is_inclusive: Option<bool>,
-    pub is_default: Option<bool>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -134,64 +106,6 @@ pub struct SimpleReasonDto {
     pub text: String,
     pub display_order: i16,
     pub is_active: bool,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct RoleDto {
-    pub id: Uuid,
-    pub name: String,
-    pub description: String,
-    pub is_system: bool,
-    pub is_super_role: bool,
-    pub permissions: serde_json::Value,
-    pub max_discount_bps: i32,
-    pub max_void_minor: i64,
-    pub version: i64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct StaffProfileDto {
-    pub id: Uuid,
-    pub username: String,
-    pub full_name: String,
-    pub phone: Option<String>,
-    pub role_id: Uuid,
-    pub role_name: String,
-    pub outlet_ids: Vec<Uuid>,
-    pub is_active: bool,
-    pub version: i64,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CreateStaffRequest {
-    pub username: String,
-    pub full_name: String,
-    pub phone: Option<String>,
-    pub role_id: Uuid,
-    pub password: String,
-    pub outlet_ids: Vec<Uuid>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateStaffRequest {
-    pub full_name: Option<String>,
-    pub phone: Option<String>,
-    pub role_id: Option<Uuid>,
-    pub password: Option<String>,
-    pub outlet_ids: Option<Vec<Uuid>>,
-    pub is_active: Option<bool>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct StaffSyncRecord {
-    pub id: Uuid,
-    pub username: String,
-    pub full_name: String,
-    pub role_id: Uuid,
-    pub password_hash: String,
-    pub permission_overrides: serde_json::Value,
-    pub is_active: bool,
-    pub version: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,8 +173,7 @@ pub async fn get_outlet_settings(
           outlet_id, gst_registration_type, tax_pricing_mode, rounding_mode, discount_base,
           invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
           kds_warning_minutes, kds_overdue_minutes, default_credit_term_days, block_overdue_credit,
-          require_approval_for_cancel, require_approval_for_reprint,
-          max_self_discount_bps, upi_vpa, upi_payee_name, receipt_header, receipt_footer,
+          upi_vpa, upi_payee_name, receipt_header, receipt_footer,
           print_upi_qr, auto_print_kot, auto_print_bill, version, updated_at
         FROM outlet_settings
         WHERE outlet_id = $1
@@ -309,6 +222,39 @@ pub async fn update_outlet_settings(
         let t = raw.trim();
         if t.is_empty() { None } else { Some(t.to_string()) }
     });
+    let rules_snap = state.rules.read().await.clone();
+    if let Some(rm) = req.rounding_mode.as_deref()
+        && !rules_snap.is_valid_rounding_mode(rm)
+    {
+        let allowed: Vec<String> = rules_snap.rounding_modes().into_iter().map(|m| m.code).collect();
+        return Err(AppError::bad_request(
+            "INVALID_ROUNDING_MODE",
+            format!("Rounding mode must be one of: {}.", allowed.join(", ")),
+        ));
+    }
+    let kds_lim = rules_snap.kds_limits();
+    if let Some(w) = req.kds_warning_minutes
+        && (w < kds_lim.warning_min || w > kds_lim.warning_max)
+    {
+        return Err(AppError::bad_request(
+            "INVALID_KDS_WARNING",
+            format!(
+                "KDS warning minutes must be between {} and {}.",
+                kds_lim.warning_min, kds_lim.warning_max
+            ),
+        ));
+    }
+    if let Some(o) = req.kds_overdue_minutes
+        && (o < kds_lim.overdue_min || o > kds_lim.overdue_max)
+    {
+        return Err(AppError::bad_request(
+            "INVALID_KDS_OVERDUE",
+            format!(
+                "KDS overdue minutes must be between {} and {}.",
+                kds_lim.overdue_min, kds_lim.overdue_max
+            ),
+        ));
+    }
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
     let next_ver = bump_outlet_cursor(&mut tx, outlet_id, "settings_version").await?;
@@ -328,24 +274,20 @@ pub async fn update_outlet_settings(
           kds_overdue_minutes          = COALESCE($11, kds_overdue_minutes),
           default_credit_term_days     = COALESCE($12, default_credit_term_days),
           block_overdue_credit         = COALESCE($13, block_overdue_credit),
-          require_approval_for_cancel  = COALESCE($14, require_approval_for_cancel),
-          require_approval_for_reprint = COALESCE($15, require_approval_for_reprint),
-          max_self_discount_bps        = COALESCE($16, max_self_discount_bps),
-          upi_vpa                      = CASE WHEN $18 THEN $19 ELSE upi_vpa END,
-          upi_payee_name               = CASE WHEN $20 THEN $21 ELSE upi_payee_name END,
-          receipt_header               = COALESCE($22, receipt_header),
-          receipt_footer               = COALESCE($23, receipt_footer),
-          print_upi_qr                 = COALESCE($24, print_upi_qr),
-          auto_print_kot               = COALESCE($25, auto_print_kot),
-          auto_print_bill              = COALESCE($26, auto_print_bill),
-          version                      = $17
+          upi_vpa                      = CASE WHEN $15 THEN $16 ELSE upi_vpa END,
+          upi_payee_name               = CASE WHEN $17 THEN $18 ELSE upi_payee_name END,
+          receipt_header               = COALESCE($19, receipt_header),
+          receipt_footer               = COALESCE($20, receipt_footer),
+          print_upi_qr                 = COALESCE($21, print_upi_qr),
+          auto_print_kot               = COALESCE($22, auto_print_kot),
+          auto_print_bill              = COALESCE($23, auto_print_bill),
+          version                      = $14
         WHERE outlet_id = $1
         RETURNING
           outlet_id, gst_registration_type, tax_pricing_mode, rounding_mode, discount_base,
           invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
           kds_warning_minutes, kds_overdue_minutes, default_credit_term_days, block_overdue_credit,
-          require_approval_for_cancel, require_approval_for_reprint,
-          max_self_discount_bps, upi_vpa, upi_payee_name, receipt_header, receipt_footer,
+          upi_vpa, upi_payee_name, receipt_header, receipt_footer,
           print_upi_qr, auto_print_kot, auto_print_bill, version, updated_at
         "#,
     )
@@ -362,9 +304,6 @@ pub async fn update_outlet_settings(
     .bind(req.kds_overdue_minutes)
     .bind(req.default_credit_term_days)
     .bind(req.block_overdue_credit)
-    .bind(req.require_approval_for_cancel)
-    .bind(req.require_approval_for_reprint)
-    .bind(req.max_self_discount_bps)
     .bind(next_ver)
     .bind(normalized_upi_vpa.is_some())
     .bind(normalized_upi_vpa.flatten())
@@ -394,136 +333,6 @@ pub async fn update_outlet_settings(
     tx.commit().await?;
     state.notify_outlet(outlet_id, "SETTINGS_UPDATED");
     Ok(Json(row))
-}
-
-pub async fn list_roles(
-    State(state): State<AppState>,
-    user: TenantUser,
-) -> AppResult<Json<Vec<RoleDto>>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    if let Some((first_outlet,)) =
-        sqlx::query_as::<_, (Uuid,)>("SELECT id FROM outlets LIMIT 1")
-            .fetch_optional(&mut *tx)
-            .await?
-    {
-        ensure_outlet_defaults(&mut tx, user.tenant_id, first_outlet).await?;
-    }
-    let rows = sqlx::query_as::<_, RoleDto>(
-        r#"
-        SELECT
-          id, name, description, is_system, is_super_role, permissions,
-          max_discount_bps, max_void_minor, version
-        FROM staff_roles
-        ORDER BY is_super_role DESC, name ASC
-        "#,
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Json(rows))
-}
-
-pub async fn list_tax_groups(
-    State(state): State<AppState>,
-    user: TenantUser,
-) -> AppResult<Json<Vec<TaxGroupDto>>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let rows = sqlx::query_as::<_, TaxGroupDto>(
-        "SELECT id, name, tax_regime, components, is_inclusive, is_default, is_active, version FROM tax_groups ORDER BY name ASC",
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Json(rows))
-}
-
-pub async fn create_tax_group(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Json(req): Json<CreateTaxGroupRequest>,
-) -> AppResult<(StatusCode, Json<TaxGroupDto>)> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let name = req.name.trim();
-    if name.is_empty() {
-        return Err(AppError::bad_request("INVALID_NAME", "Tax group name is required"));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let id = new_id();
-    let row = sqlx::query_as::<_, TaxGroupDto>(
-        r#"
-        INSERT INTO tax_groups (id, tenant_id, name, tax_regime, components, is_inclusive, is_default)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING id, name, tax_regime, components, is_inclusive, is_default, is_active, version
-        "#,
-    )
-    .bind(id)
-    .bind(user.tenant_id)
-    .bind(name)
-    .bind(req.tax_regime.trim().to_ascii_uppercase())
-    .bind(req.components)
-    .bind(req.is_inclusive.unwrap_or(false))
-    .bind(req.is_default.unwrap_or(false))
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let outlets: Vec<(Uuid,)> = sqlx::query_as("SELECT id FROM outlets")
-        .fetch_all(&mut *tx)
-        .await?;
-    for (oid,) in &outlets {
-        let _ = bump_outlet_cursor(&mut tx, *oid, "settings_version").await;
-    }
-    tx.commit().await?;
-    for (oid,) in outlets {
-        state.notify_outlet(oid, "SETTINGS_UPDATED");
-    }
-    Ok((StatusCode::CREATED, Json(row)))
-}
-
-pub async fn list_outlet_staff(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-) -> AppResult<Json<Vec<StaffProfileDto>>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    type StaffListRow = (Uuid, String, String, Option<String>, Uuid, String, bool, i64, Vec<Uuid>);
-    let rows: Vec<StaffListRow> = sqlx::query_as(
-        r#"
-        SELECT
-          s.id, s.username::text, s.full_name, s.phone, s.role_id, r.name,
-          s.is_active, s.version,
-          COALESCE(ARRAY_AGG(DISTINCT all_a.outlet_id) FILTER (WHERE all_a.outlet_id IS NOT NULL), '{}')
-        FROM staff_members s
-        JOIN staff_roles r ON r.id = s.role_id
-        JOIN staff_member_outlets target_a
-          ON target_a.staff_member_id = s.id AND target_a.outlet_id = $1
-        LEFT JOIN staff_member_outlets all_a
-          ON all_a.staff_member_id = s.id
-        GROUP BY s.id, s.username, s.full_name, s.phone, s.role_id, r.name, s.is_active, s.version
-        ORDER BY s.full_name ASC
-        "#,
-    )
-    .bind(outlet_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let out = rows
-        .into_iter()
-        .map(|r| StaffProfileDto {
-            id: r.0,
-            username: r.1,
-            full_name: r.2,
-            phone: r.3,
-            role_id: r.4,
-            role_name: r.5,
-            outlet_ids: r.8,
-            is_active: r.6,
-            version: r.7,
-        })
-        .collect();
-    tx.commit().await?;
-    Ok(Json(out))
 }
 
 #[derive(Debug, Deserialize)]
@@ -687,320 +496,6 @@ pub async fn update_outlet_payment_methods(
     get_outlet_payment_methods(State(state), user, Path(outlet_id)).await
 }
 
-pub async fn list_staff(
-    State(state): State<AppState>,
-    user: TenantUser,
-) -> AppResult<Json<Vec<StaffProfileDto>>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    type StaffListRow = (Uuid, String, String, Option<String>, Uuid, String, bool, i64, Vec<Uuid>);
-    let rows: Vec<StaffListRow> = sqlx::query_as(
-        r#"
-        SELECT
-          s.id, s.username::text, s.full_name, s.phone, s.role_id, r.name,
-          s.is_active, s.version,
-          COALESCE(ARRAY_AGG(a.outlet_id) FILTER (WHERE a.outlet_id IS NOT NULL), '{}')
-        FROM staff_members s
-        JOIN staff_roles r ON r.id = s.role_id
-        LEFT JOIN staff_member_outlets a ON a.staff_member_id = s.id
-        GROUP BY s.id, s.username, s.full_name, s.phone, s.role_id, r.name, s.is_active, s.version, s.created_at
-        ORDER BY s.created_at ASC
-        "#,
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let out = rows
-        .into_iter()
-        .map(|r| StaffProfileDto {
-            id: r.0,
-            username: r.1,
-            full_name: r.2,
-            phone: r.3,
-            role_id: r.4,
-            role_name: r.5,
-            outlet_ids: r.8,
-            is_active: r.6,
-            version: r.7,
-        })
-        .collect();
-    tx.commit().await?;
-    Ok(Json(out))
-}
-
-pub async fn create_staff(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Json(req): Json<CreateStaffRequest>,
-) -> AppResult<(StatusCode, Json<StaffProfileDto>)> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can add staff."));
-    }
-    let username = req.username.trim().to_lowercase();
-    let full_name = req.full_name.trim();
-    if username.len() < 2 || full_name.len() < 2 {
-        return Err(AppError::bad_request("INVALID_STAFF", "Username and full name are required."));
-    }
-    let pw = req.password.trim();
-    if pw.len() < 6 {
-        return Err(AppError::bad_request(
-            "WEAK_PASSWORD",
-            "Staff password must be at least 6 characters.",
-        ));
-    }
-    let password_hash = hash_password(pw)?;
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let role_name: String = sqlx::query_scalar("SELECT name FROM staff_roles WHERE id = $1")
-        .bind(req.role_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| AppError::bad_request("INVALID_ROLE", "Selected role not found"))?;
-
-    let staff_id = new_id();
-    let phone = req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    sqlx::query(
-        r#"
-        INSERT INTO staff_members (id, tenant_id, username, full_name, phone, role_id, password_hash)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        "#,
-    )
-    .bind(staff_id)
-    .bind(user.tenant_id)
-    .bind(&username)
-    .bind(full_name)
-    .bind(phone)
-    .bind(req.role_id)
-    .bind(&password_hash)
-    .execute(&mut *tx)
-    .await?;
-
-    let mut assigned = Vec::new();
-    for oid in req.outlet_ids.iter().copied() {
-        ensure_outlet_defaults(&mut tx, user.tenant_id, oid).await?;
-        sqlx::query(
-            "INSERT INTO staff_member_outlets (staff_member_id, outlet_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-        )
-        .bind(staff_id)
-        .bind(oid)
-        .bind(user.tenant_id)
-        .execute(&mut *tx)
-        .await?;
-        let _ = bump_outlet_cursor(&mut tx, oid, "staff_version").await;
-        assigned.push(oid);
-    }
-
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        assigned.first().copied(),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "STAFF_CREATE",
-        "staff_profile",
-        Some(staff_id),
-        serde_json::json!({ "username": username, "role": role_name }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-    for oid in &assigned {
-        state.notify_outlet(*oid, "STAFF_UPDATED");
-    }
-
-    Ok((
-        StatusCode::CREATED,
-        Json(StaffProfileDto {
-            id: staff_id,
-            username,
-            full_name: full_name.to_string(),
-            phone: phone.map(str::to_string),
-            role_id: req.role_id,
-            role_name,
-            outlet_ids: assigned,
-            is_active: true,
-            version: 1,
-        }),
-    ))
-}
-
-pub async fn update_staff(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path(staff_id): Path<Uuid>,
-    Json(req): Json<UpdateStaffRequest>,
-) -> AppResult<Json<serde_json::Value>> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can update staff."));
-    }
-    let password_hash = match req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(pw) => {
-            if pw.len() < 6 {
-                return Err(AppError::bad_request("WEAK_PASSWORD", "Staff password must be at least 6 characters."));
-            }
-            Some(hash_password(pw)?)
-        }
-        None => None,
-    };
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let prev_outlets: Vec<(Uuid,)> = sqlx::query_as(
-        "SELECT outlet_id FROM staff_member_outlets WHERE staff_member_id = $1",
-    )
-    .bind(staff_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let prev_outlet_ids: Vec<Uuid> = prev_outlets.iter().map(|x| x.0).collect();
-
-    // Never allow disabling the last active staff account of any assigned outlet.
-    if req.is_active == Some(false) {
-        ensure_outlets_keep_active_staff_tx(&mut tx, &prev_outlet_ids, staff_id).await?;
-    }
-    // Never allow unassigning an outlet from its last active staff account.
-    if let Some(ref oids) = req.outlet_ids {
-        let removed: Vec<Uuid> = prev_outlet_ids
-            .iter()
-            .copied()
-            .filter(|id| !oids.contains(id))
-            .collect();
-        if !removed.is_empty() {
-            ensure_outlets_keep_active_staff_tx(&mut tx, &removed, staff_id).await?;
-        }
-    }
-
-    let updated = sqlx::query(
-        r#"
-        UPDATE staff_members SET
-          full_name     = COALESCE($2, full_name),
-          phone         = COALESCE($3, phone),
-          role_id       = COALESCE($4, role_id),
-          password_hash = COALESCE($5, password_hash),
-          is_active     = COALESCE($6, is_active),
-          version       = version + 1
-        WHERE id = $1
-        "#,
-    )
-    .bind(staff_id)
-    .bind(req.full_name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(req.phone.as_deref().map(str::trim))
-    .bind(req.role_id)
-    .bind(password_hash.as_deref())
-    .bind(req.is_active)
-    .execute(&mut *tx)
-    .await?;
-    if updated.rows_affected() == 0 {
-        return Err(AppError::not_found("STAFF_NOT_FOUND", "Staff profile not found"));
-    }
-
-    let mut notify_outlets: std::collections::HashSet<Uuid> =
-        prev_outlets.into_iter().map(|x| x.0).collect();
-
-    if let Some(ref oids) = req.outlet_ids {
-        sqlx::query("DELETE FROM staff_member_outlets WHERE staff_member_id = $1")
-            .bind(staff_id)
-            .execute(&mut *tx)
-            .await?;
-        for oid in oids {
-            ensure_outlet_defaults(&mut tx, user.tenant_id, *oid).await?;
-            sqlx::query(
-                "INSERT INTO staff_member_outlets (staff_member_id, outlet_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-            )
-            .bind(staff_id)
-            .bind(*oid)
-            .bind(user.tenant_id)
-            .execute(&mut *tx)
-            .await?;
-            notify_outlets.insert(*oid);
-        }
-    }
-
-    for oid in &notify_outlets {
-        let _ = bump_outlet_cursor(&mut tx, *oid, "staff_version").await;
-    }
-
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        notify_outlets.iter().next().copied(),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "STAFF_UPDATE",
-        "staff_profile",
-        Some(staff_id),
-        serde_json::json!({ "is_active": req.is_active }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-    for oid in notify_outlets {
-        state.notify_outlet(oid, "STAFF_UPDATED");
-    }
-
-    Ok(Json(serde_json::json!({ "ok": true })))
-}
-
-pub async fn delete_staff(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path(staff_id): Path<Uuid>,
-) -> AppResult<StatusCode> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can delete staff."));
-    }
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let exists: Option<(String,)> = sqlx::query_as("SELECT username::text FROM staff_members WHERE id = $1")
-        .bind(staff_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some((username,)) = exists else {
-        return Err(AppError::not_found("STAFF_NOT_FOUND", "Staff profile not found"));
-    };
-
-    let assigned: Vec<(Uuid,)> = sqlx::query_as(
-        "SELECT outlet_id FROM staff_member_outlets WHERE staff_member_id = $1",
-    )
-    .bind(staff_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let outlet_ids: Vec<Uuid> = assigned.into_iter().map(|x| x.0).collect();
-
-    // Enforce hard minimum of 1 active staff account per outlet.
-    ensure_outlets_keep_active_staff_tx(&mut tx, &outlet_ids, staff_id).await?;
-
-    sqlx::query("DELETE FROM staff_members WHERE id = $1")
-        .bind(staff_id)
-        .execute(&mut *tx)
-        .await?;
-
-    for &oid in &outlet_ids {
-        let _ = bump_outlet_cursor(&mut tx, oid, "staff_version").await;
-    }
-
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        outlet_ids.first().copied(),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "STAFF_DELETE",
-        "staff_profile",
-        Some(staff_id),
-        serde_json::json!({ "username": username }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-
-    for oid in outlet_ids {
-        state.notify_outlet(oid, "STAFF_UPDATED");
-    }
-
-    Ok(StatusCode::NO_CONTENT)
-}
-
 // =====================================================================
 // Device Delta Pull Endpoint (Cloud -> Master PC SQLite Mirror)
 // =====================================================================
@@ -1052,8 +547,7 @@ pub async fn device_sync_pull(
               outlet_id, gst_registration_type, tax_pricing_mode, rounding_mode, discount_base,
               invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
               kds_warning_minutes, kds_overdue_minutes, default_credit_term_days, block_overdue_credit,
-              require_approval_for_cancel, require_approval_for_reprint,
-              max_self_discount_bps, upi_vpa, upi_payee_name, receipt_header, receipt_footer,
+              upi_vpa, upi_payee_name, receipt_header, receipt_footer,
               print_upi_qr, auto_print_kot, auto_print_bill, version, updated_at
             FROM outlet_settings
             WHERE outlet_id = $1
@@ -1061,13 +555,6 @@ pub async fn device_sync_pull(
         )
         .bind(device.outlet_id)
         .fetch_one(&mut *tx)
-        .await?;
-
-        let tax_groups = sqlx::query_as::<_, TaxGroupDto>(
-            "SELECT id, name, tax_regime, components, is_inclusive, is_default, is_active, version FROM tax_groups WHERE tenant_id = $1",
-        )
-        .bind(device.tenant_id)
-        .fetch_all(&mut *tx)
         .await?;
 
         let channels = sqlx::query_as::<_, OrderChannelDto>(
@@ -1128,9 +615,12 @@ pub async fn device_sync_pull(
         .fetch_all(&mut *tx)
         .await?;
 
+        let rules_snap = state.rules.read().await.clone();
+        let active_slabs = rules_snap.active_tax_slabs_on(crate::services::rules::today_ist());
         payload["settings_bundle"] = serde_json::json!({
             "outlet_settings": settings,
-            "tax_groups": tax_groups,
+            "tax_slabs": active_slabs,
+            "platform_rules": rules_snap.rules,
             "order_channels": channels,
             "payment_methods": payment_methods,
             "kitchen_stations": stations,
@@ -1140,52 +630,8 @@ pub async fn device_sync_pull(
     }
 
     if cursors.1 > staff_since {
-        let roles = sqlx::query_as::<_, RoleDto>(
-            r#"
-            SELECT
-              id, name, description, is_system, is_super_role, permissions,
-              max_discount_bps, max_void_minor, version
-            FROM staff_roles
-            WHERE tenant_id = $1
-            "#,
-        )
-        .bind(device.tenant_id)
-        .fetch_all(&mut *tx)
-        .await?;
-
-        type StaffSyncRow = (Uuid, String, String, Uuid, String, serde_json::Value, bool, i64);
-        let staff_rows: Vec<StaffSyncRow> = sqlx::query_as(
-                r#"
-                SELECT
-                  s.id, s.username::text, s.full_name, s.role_id, s.password_hash,
-                  s.permission_overrides, s.is_active, s.version
-                FROM staff_members s
-                JOIN staff_member_outlets a ON a.staff_member_id = s.id
-                WHERE a.outlet_id = $1
-                "#,
-            )
-            .bind(device.outlet_id)
-            .fetch_all(&mut *tx)
-            .await?;
-
-        let staff: Vec<StaffSyncRecord> = staff_rows
-            .into_iter()
-            .map(|r| StaffSyncRecord {
-                id: r.0,
-                username: r.1,
-                full_name: r.2,
-                role_id: r.3,
-                password_hash: r.4,
-                permission_overrides: r.5,
-                is_active: r.6,
-                version: r.7,
-            })
-            .collect();
-
-        payload["staff_bundle"] = serde_json::json!({
-            "roles": roles,
-            "staff": staff,
-        });
+        payload["staff_bundle"] =
+            load_staff_sync_bundle(&mut tx, device.tenant_id, device.outlet_id).await?;
     }
 
     if cursors.2 > catalog_since {

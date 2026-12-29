@@ -51,6 +51,13 @@ impl UserRole {
                 | Self::OutletManager
         )
     }
+
+    pub fn can_manage_staff(&self) -> bool {
+        matches!(
+            self,
+            Self::SuperAdmin | Self::SupportAdmin | Self::TenantOwner | Self::TenantManager
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

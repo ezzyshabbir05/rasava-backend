@@ -290,10 +290,10 @@ async fn apply_event(
                           (id, tenant_id, outlet_id, order_id, menu_item_id, menu_item_variation_id, variation_name,
                            item_name, category_name, dietary_type, kitchen_station, unit_price_minor,
                            packing_charge_minor, packing_charge_mode, quantity_thousandths,
-                           invoiced_quantity_thousandths, tax_group_id, tax_rate_bps, is_tax_inclusive,
+                           invoiced_quantity_thousandths, tax_rate_bps, is_tax_inclusive,
                            is_discountable, selected_modifiers, note, is_complimentary, kitchen_status,
                            void_reason, approved_by_name)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
                         ON CONFLICT (id) DO UPDATE SET
                           unit_price_minor              = EXCLUDED.unit_price_minor,
                           packing_charge_minor          = EXCLUDED.packing_charge_minor,
@@ -323,7 +323,6 @@ async fn apply_event(
                     .bind(str_or(it.get("packing_charge_mode"), "PER_ITEM"))
                     .bind(it.get("quantity_thousandths").and_then(|v| v.as_i64()).unwrap_or(1000).max(0) as i32)
                     .bind(it.get("invoiced_quantity_thousandths").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as i32)
-                    .bind(parse_uuid(it.get("tax_group_id")))
                     .bind(it.get("tax_rate_bps").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
                     .bind(it.get("is_tax_inclusive").and_then(|v| v.as_bool()))
                     .bind(it.get("is_discountable").and_then(|v| v.as_bool()).unwrap_or(true))
@@ -389,16 +388,17 @@ async fn apply_event(
                 INSERT INTO invoices
                   (id, tenant_id, outlet_id, order_id, invoice_number, invoice_type, split_group_id, split_label,
                    subtotal_minor, discount_minor, charges_minor, tax_minor, round_off_minor, grand_total_minor,
-                   paid_minor, refunded_minor, tax_breakdown, line_items, status, supply_type, buyer_tax_id,
+                   paid_minor, refunded_minor, tax_breakdown, line_items, status, tax_regime, seller_tax_snapshot,
+                   supply_type, buyer_gstin,
                    customer_id, original_invoice_id, refund_reason, reprint_count, original_printed_at,
                    created_by_name, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
                 ON CONFLICT (id) DO UPDATE SET
                   paid_minor          = GREATEST(invoices.paid_minor, EXCLUDED.paid_minor),
                   refunded_minor      = GREATEST(invoices.refunded_minor, EXCLUDED.refunded_minor),
                   status              = CASE WHEN invoices.status = 'CANCELLED' THEN 'CANCELLED' ELSE EXCLUDED.status END,
                   supply_type         = EXCLUDED.supply_type,
-                  buyer_tax_id        = COALESCE(EXCLUDED.buyer_tax_id, invoices.buyer_tax_id),
+                  buyer_gstin         = COALESCE(EXCLUDED.buyer_gstin, invoices.buyer_gstin),
                   customer_id         = COALESCE(EXCLUDED.customer_id, invoices.customer_id),
                   original_invoice_id = COALESCE(EXCLUDED.original_invoice_id, invoices.original_invoice_id),
                   refund_reason       = COALESCE(EXCLUDED.refund_reason, invoices.refund_reason),
@@ -425,8 +425,10 @@ async fn apply_event(
             .bind(payload.get("tax_breakdown").cloned().unwrap_or_else(|| serde_json::json!([])))
             .bind(payload.get("line_items").cloned().unwrap_or_else(|| serde_json::json!([])))
             .bind(str_or(payload.get("status"), "UNPAID"))
+            .bind(str_or(payload.get("tax_regime"), "GST"))
+            .bind(payload.get("seller_tax_snapshot").cloned().unwrap_or_else(|| serde_json::json!({})))
             .bind(str_or(payload.get("supply_type"), "B2C"))
-            .bind(payload.get("buyer_tax_id").and_then(|v| v.as_str()))
+            .bind(payload.get("buyer_gstin").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_ascii_uppercase()))
             .bind(parse_uuid(payload.get("customer_id")))
             .bind(parse_uuid(payload.get("original_invoice_id")))
             .bind(payload.get("refund_reason").and_then(|v| v.as_str()))

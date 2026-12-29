@@ -130,7 +130,6 @@ pub struct StationAuth {
     pub tenant_id: Uuid,
     pub outlet_id: Uuid,
     pub status: String,
-    pub revoked_reason: Option<String>,
     pub pubkey_b64: String,
     pub rotated_at: DateTime<Utc>,
     pub used_previous_token: bool,
@@ -142,9 +141,7 @@ impl StationAuth {
         if self.status != "ACTIVE" {
             return Err(AppError::forbidden(
                 "STATION_REVOKED",
-                self.revoked_reason
-                    .clone()
-                    .unwrap_or_else(|| "Master Station is no longer active.".into()),
+                "This device is no longer active.",
             ));
         }
         Ok(())
@@ -166,7 +163,6 @@ impl FromRequestParts<AppState> for StationAuth {
             tenant_id: Uuid,
             outlet_id: Uuid,
             status: String,
-            revoked_reason: Option<String>,
             device_pubkey_b64: Option<String>,
             rotated_at: DateTime<Utc>,
             used_prev: bool,
@@ -176,7 +172,7 @@ impl FromRequestParts<AppState> for StationAuth {
             r#"
             SELECT
               s.id, s.station_code, s.tenant_id, s.outlet_id,
-              s.status::text AS status, s.revoked_reason, s.device_pubkey_b64, st.rotated_at,
+              s.status::text AS status, s.device_pubkey_b64, st.rotated_at,
               COALESCE(st.prev_token_hash = $1, FALSE) AS used_prev
             FROM master_station_tokens st
             JOIN outlet_master_stations s ON s.id = st.station_id
@@ -197,7 +193,7 @@ impl FromRequestParts<AppState> for StationAuth {
         let Some(pubkey_b64) = r.device_pubkey_b64 else {
             return Err(AppError::forbidden(
                 "STATION_REVOKED",
-                r.revoked_reason.unwrap_or_else(|| "Master Station is no longer active.".into()),
+                "This device is no longer active.",
             ));
         };
 
@@ -216,7 +212,6 @@ impl FromRequestParts<AppState> for StationAuth {
             tenant_id: r.tenant_id,
             outlet_id: r.outlet_id,
             status: r.status,
-            revoked_reason: r.revoked_reason,
             pubkey_b64,
             rotated_at: r.rotated_at,
             used_previous_token: r.used_prev,

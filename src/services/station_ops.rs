@@ -35,8 +35,6 @@ pub struct MasterStationDto {
     pub last_ip: Option<String>,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub paired_at: Option<DateTime<Utc>>,
-    pub revoked_at: Option<DateTime<Utc>>,
-    pub revoked_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -117,13 +115,9 @@ pub async fn fetch_outlet_readiness(
     let license_active = lic.allows_pos_access;
 
     let active_staff_count: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(DISTINCT sp.id)::bigint
-        FROM staff_members sp
-        JOIN staff_member_outlets soa ON soa.staff_member_id = sp.id
-        WHERE soa.outlet_id = $1 AND sp.is_active = TRUE
-        "#,
+        "SELECT COUNT(*)::bigint FROM staff_members WHERE tenant_id = $1 AND outlet_id = $2 AND is_active = TRUE",
     )
+    .bind(tenant_id)
     .bind(outlet_id)
     .fetch_one(&mut **tx)
     .await?;
@@ -157,9 +151,6 @@ pub async fn fetch_outlet_readiness(
     if !license_active {
         missing_requirements.push("Active outlet license".into());
     }
-    if active_staff_count < 1 {
-        missing_requirements.push("At least 1 active staff user assigned to this outlet".into());
-    }
 
     Ok(OutletReadiness {
         setup_completed,
@@ -183,7 +174,7 @@ pub async fn fetch_station_dto(
         r#"
         SELECT
           id, outlet_id, station_code, status::text AS status,
-          hostname, os_info, app_version, last_ip, last_seen_at, paired_at, revoked_at, revoked_reason
+          hostname, os_info, app_version, last_ip, last_seen_at, paired_at
         FROM outlet_master_stations
         WHERE outlet_id = $1
         "#,
@@ -580,14 +571,11 @@ pub async fn revoke_station_tx(
         UPDATE outlet_master_stations
         SET status = 'REVOKED',
             hardware_id_hash = NULL,
-            device_pubkey_b64 = NULL,
-            revoked_at = now(),
-            revoked_reason = $2
+            device_pubkey_b64 = NULL
         WHERE id = $1
         "#,
     )
     .bind(station_id)
-    .bind(reason)
     .execute(&mut **tx)
     .await?;
 

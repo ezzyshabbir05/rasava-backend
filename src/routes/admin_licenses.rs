@@ -63,19 +63,24 @@ pub struct SuspendRequest {
     pub reason: String,
 }
 
-const ALLOWED_PAYMENT_MODES: &[&str] = &["UPI", "NEFT", "IMPS", "CARD", "CASH", "RAZORPAY", "ADMIN_COMP"];
-
-fn normalize_payment_mode(raw: Option<&str>, is_complimentary: bool) -> AppResult<Option<String>> {
+fn normalize_payment_mode(
+    raw: Option<&str>,
+    is_complimentary: bool,
+    allowed_modes: &[String],
+) -> AppResult<Option<String>> {
     if is_complimentary {
         return Ok(Some("ADMIN_COMP".to_string()));
     }
     let Some(mode) = raw.map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    if !ALLOWED_PAYMENT_MODES.contains(&mode.as_str()) {
+    if !allowed_modes.iter().any(|m| m.eq_ignore_ascii_case(&mode)) {
         return Err(AppError::bad_request(
             "INVALID_PAYMENT_MODE",
-            format!("Unsupported payment mode '{mode}'. Use UPI, NEFT, IMPS, CARD, CASH, or RAZORPAY."),
+            format!(
+                "Unsupported payment mode '{mode}'. Allowed: {}.",
+                allowed_modes.join(", ")
+            ),
         ));
     }
     Ok(Some(mode))
@@ -109,9 +114,9 @@ pub(crate) async fn apply_plan_tx(
         ));
     }
 
-    let plan: (Uuid, String, i64, bool, i32, i32, i16) = sqlx::query_as(
+    let plan: (Uuid, String, i64, i32, i32, i16) = sqlx::query_as(
         r#"
-        SELECT id, name, price_minor, is_tax_applicable, gst_rate_bps, duration_days, grace_days
+        SELECT id, name, price_minor, gst_rate_bps, duration_days, grace_days
         FROM license_plans
         WHERE code = $1 AND is_active = TRUE
         "#,
@@ -144,17 +149,34 @@ pub(crate) async fn apply_plan_tx(
         start_anchor,
         current.3,
         Some(effective),
+        plan.4 as i64,
         plan.5 as i64,
-        plan.6 as i64,
     );
-    let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3, plan.4);
+    let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3);
     let discount_minor = if is_complimentary {
         base_minor
     } else {
         req.discount_minor.unwrap_or(0).clamp(0, base_minor)
     };
     let total_minor = (base_minor - discount_minor + gst_minor).max(0);
-    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_complimentary)?;
+    let allowed_modes: Vec<String> = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT value FROM platform_rules WHERE rule_key = 'licensing.payment_modes'",
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .and_then(|v| serde_json::from_value(v).ok())
+    .unwrap_or_else(|| {
+        vec![
+            "UPI".into(),
+            "NEFT".into(),
+            "IMPS".into(),
+            "CARD".into(),
+            "CASH".into(),
+            "RAZORPAY".into(),
+            "ADMIN_COMP".into(),
+        ]
+    });
+    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_complimentary, &allowed_modes)?;
     let payment_ref = req
         .payment_reference
         .as_deref()
@@ -239,7 +261,7 @@ pub(crate) async fn apply_plan_tx(
     .bind(batch_id)
     .bind(plan.0)
     .bind(action)
-    .bind(plan.5)
+    .bind(plan.4)
     .bind(base_minor)
     .bind(discount_minor)
     .bind(gst_minor)
@@ -596,7 +618,8 @@ pub async fn bulk_license(
     let now = Utc::now();
     let ip = extract_client_ip(&headers);
     let is_complimentary = req.is_complimentary.unwrap_or(false);
-    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_complimentary)?;
+    let allowed_modes = state.rules.read().await.allowed_payment_modes();
+    let payment_mode = normalize_payment_mode(req.payment_mode.as_deref(), is_complimentary, &allowed_modes)?;
     let shared_ref = req
         .payment_reference
         .as_deref()
@@ -606,8 +629,8 @@ pub async fn bulk_license(
     let notes_clean = req.notes.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     let mut tx = begin_admin_tx(&state.db).await?;
-    let plan: (Uuid, String, i64, bool, i32, i32, i16) = sqlx::query_as(
-        "SELECT id, name, price_minor, is_tax_applicable, gst_rate_bps, duration_days, grace_days FROM license_plans WHERE code = $1 AND is_active = TRUE",
+    let plan: (Uuid, String, i64, i32, i32, i16) = sqlx::query_as(
+        "SELECT id, name, price_minor, gst_rate_bps, duration_days, grace_days FROM license_plans WHERE code = $1 AND is_active = TRUE",
     )
     .bind(req.plan_code.trim().to_ascii_uppercase())
     .fetch_optional(&mut *tx)
@@ -629,7 +652,7 @@ pub async fn bulk_license(
         }
     }
 
-    let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3, plan.4);
+    let (base_minor, gst_minor, _) = compute_plan_amount(plan.2, plan.3);
     let discount_minor = if is_complimentary {
         base_minor
     } else {
@@ -674,8 +697,8 @@ pub async fn bulk_license(
             now,
             current.3,
             Some(effective),
+            plan.4 as i64,
             plan.5 as i64,
-            plan.6 as i64,
         );
         let receipt_no = next_receipt_number(&mut tx, now).await?;
 
@@ -710,7 +733,7 @@ pub async fn bulk_license(
         .bind(batch_id)
         .bind(plan.0)
         .bind(action)
-        .bind(plan.5)
+        .bind(plan.4)
         .bind(base_minor)
         .bind(discount_minor)
         .bind(gst_minor)

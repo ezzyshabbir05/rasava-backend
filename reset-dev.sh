@@ -280,8 +280,6 @@ tenant_id = created["tenant_id"]
 outlet1_id = created["outlet_id"]
 outlet1_code = created["outlet_code"]
 temp_pass = created["credentials"]["temp_password"]
-owner_staff_user = created["credentials"]["staff_username"]
-owner_staff_pass = created["credentials"]["staff_password"]
 
 owner_token = api("POST", "/api/v1/auth/login", {"email": OWNER_EMAIL, "password": temp_pass})["access_token"]
 
@@ -314,17 +312,10 @@ api(
         "rounding_mode": "NEAREST_WHOLE",
         "invoice_number_template": "INV/{FY}/{SEQ:5}",
         "kot_prefix": "K",
-        "require_approval_for_cancel": True,
-        "require_approval_for_reprint": False,
         "enabled_channels": ["DINE_IN", "TAKEAWAY", "DELIVERY"],
     },
     token=owner_token,
 )
-
-tax_groups = api("GET", "/api/v1/tax-groups", token=owner_token)
-tax_by_name = {t["name"]: t["id"] for t in tax_groups}
-tax_gst5 = tax_by_name.get("GST 5%")
-tax_gst18 = tax_by_name.get("GST 18%")
 
 # Outlet #1 Floorplan (3 sections, 16 tables)
 sec_main = api("POST", f"/api/v1/outlets/{outlet1_id}/sections", {"name": "Main Hall", "service_charge_enabled": False, "service_charge_bps": 0, "display_order": 1}, token=owner_token)
@@ -388,11 +379,11 @@ def add_item(payload: dict):
     return api("POST", f"/api/v1/outlets/{outlet1_id}/items", payload, token=owner_token)
 
 
-add_item({"category_id": cat_starters["id"], "name": "Crispy Corn Pepper", "short_code": "101", "description": "Golden fried sweet corn tossed with cracked pepper", "dietary_type": "VEG", "tags": ["BESTSELLER", "JAIN"], "prep_time_minutes": 10, "base_price_minor": 19900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "hsn_sac_code": "996331", "kitchen_station": "MAIN", "is_favorite": True, "display_order": 1})
-add_item({"category_id": cat_starters["id"], "name": "Egg Chilli Dry", "short_code": "102", "description": "Wok-tossed boiled eggs with bell peppers", "dietary_type": "EGG", "tags": ["SPICY"], "prep_time_minutes": 12, "base_price_minor": 21900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "addon_groups": [SPICE_GROUP], "display_order": 2})
+add_item({"category_id": cat_starters["id"], "name": "Crispy Corn Pepper", "short_code": "101", "description": "Golden fried sweet corn tossed with cracked pepper", "dietary_type": "VEG", "tags": ["BESTSELLER", "JAIN"], "prep_time_minutes": 10, "base_price_minor": 19900, "packing_charge_minor": 1500, "gst_rate_bps": 500, "hsn_sac_code": "996331", "kitchen_station": "MAIN", "is_favorite": True, "display_order": 1})
+add_item({"category_id": cat_starters["id"], "name": "Egg Chilli Dry", "short_code": "102", "description": "Wok-tossed boiled eggs with bell peppers", "dietary_type": "EGG", "tags": ["SPICY"], "prep_time_minutes": 12, "base_price_minor": 21900, "packing_charge_minor": 1500, "gst_rate_bps": 500, "kitchen_station": "MAIN", "addon_groups": [SPICE_GROUP], "display_order": 2})
 
 paneer_tikka = add_item({
-    "category_id": cat_tandoor["id"], "name": "Paneer Tikka", "short_code": "111", "description": "Char-grilled cottage cheese marinated in hung curd", "dietary_type": "VEG", "tags": ["BESTSELLER", "GLUTEN_FREE"], "prep_time_minutes": 15, "base_price_minor": 27900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "has_variations": True, "is_favorite": True, "addon_groups": [SPICE_GROUP],
+    "category_id": cat_tandoor["id"], "name": "Paneer Tikka", "short_code": "111", "description": "Char-grilled cottage cheese marinated in hung curd", "dietary_type": "VEG", "tags": ["BESTSELLER", "GLUTEN_FREE"], "prep_time_minutes": 15, "base_price_minor": 27900, "packing_charge_minor": 2000, "gst_rate_bps": 500, "kitchen_station": "TANDOOR", "has_variations": True, "is_favorite": True, "addon_groups": [SPICE_GROUP],
     "variations": [
         {"name": "Half", "short_code": "111H", "price_minor": 18900, "display_order": 1},
         {"name": "Full", "short_code": "111F", "price_minor": 27900, "is_default": True, "display_order": 2},
@@ -404,7 +395,7 @@ paneer_tikka = add_item({
     "display_order": 1,
 })
 add_item({
-    "category_id": cat_tandoor["id"], "name": "Chicken Malai Tikka", "short_code": "112", "description": "Tender chicken coated in cream, cashew & cardamom", "dietary_type": "NON_VEG", "tags": ["MILD", "CHEF_SPECIAL"], "prep_time_minutes": 18, "base_price_minor": 32900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "has_variations": True,
+    "category_id": cat_tandoor["id"], "name": "Chicken Malai Tikka", "short_code": "112", "description": "Tender chicken coated in cream, cashew & cardamom", "dietary_type": "NON_VEG", "tags": ["MILD", "CHEF_SPECIAL"], "prep_time_minutes": 18, "base_price_minor": 32900, "packing_charge_minor": 2000, "gst_rate_bps": 500, "kitchen_station": "TANDOOR", "has_variations": True,
     "variations": [
         {"name": "Half", "price_minor": 21900, "display_order": 1},
         {"name": "Full", "price_minor": 32900, "is_default": True, "display_order": 2},
@@ -413,7 +404,7 @@ add_item({
 })
 
 dal_makhani = add_item({
-    "category_id": cat_mains["id"], "name": "Dal Makhani", "short_code": "201", "description": "24-hour slow-simmered black lentils with white butter", "dietary_type": "VEG", "tags": ["BESTSELLER", "MILD", "DAIRY"], "prep_time_minutes": 12, "base_price_minor": 24900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "is_favorite": True, "addon_groups": [SIDES_GROUP],
+    "category_id": cat_mains["id"], "name": "Dal Makhani", "short_code": "201", "description": "24-hour slow-simmered black lentils with white butter", "dietary_type": "VEG", "tags": ["BESTSELLER", "MILD", "DAIRY"], "prep_time_minutes": 12, "base_price_minor": 24900, "packing_charge_minor": 2000, "gst_rate_bps": 500, "kitchen_station": "MAIN", "has_variations": True, "is_favorite": True, "addon_groups": [SIDES_GROUP],
     "variations": [
         {"name": "Half", "price_minor": 16900, "display_order": 1},
         {"name": "Full", "price_minor": 24900, "is_default": True, "display_order": 2},
@@ -421,7 +412,7 @@ dal_makhani = add_item({
     "display_order": 1,
 })
 butter_chicken = add_item({
-    "category_id": cat_mains["id"], "name": "Butter Chicken", "short_code": "202", "description": "Tandoor-roasted chicken in velvety tomato-butter gravy", "dietary_type": "NON_VEG", "tags": ["BESTSELLER", "CHEF_SPECIAL", "DAIRY"], "prep_time_minutes": 16, "base_price_minor": 34900, "packing_charge_minor": 2500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "is_favorite": True, "addon_groups": [SPICE_GROUP, SIDES_GROUP],
+    "category_id": cat_mains["id"], "name": "Butter Chicken", "short_code": "202", "description": "Tandoor-roasted chicken in velvety tomato-butter gravy", "dietary_type": "NON_VEG", "tags": ["BESTSELLER", "CHEF_SPECIAL", "DAIRY"], "prep_time_minutes": 16, "base_price_minor": 34900, "packing_charge_minor": 2500, "gst_rate_bps": 500, "kitchen_station": "MAIN", "has_variations": True, "is_favorite": True, "addon_groups": [SPICE_GROUP, SIDES_GROUP],
     "variations": [
         {"name": "Half", "price_minor": 22900, "display_order": 1},
         {"name": "Full", "price_minor": 34900, "is_default": True, "display_order": 2},
@@ -432,23 +423,23 @@ butter_chicken = add_item({
     ],
     "display_order": 2,
 })
-add_item({"category_id": cat_mains["id"], "name": "Kadhai Paneer", "short_code": "203", "description": "Paneer & bell peppers in pounded coriander-chilli masala", "dietary_type": "VEG", "tags": ["SPICY"], "prep_time_minutes": 14, "base_price_minor": 26900, "packing_charge_minor": 2000, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "addon_groups": [SPICE_GROUP, SIDES_GROUP], "display_order": 3})
-add_item({"category_id": cat_mains["id"], "name": "Chef's Special Catch", "short_code": "299", "description": "Market-priced seasonal special", "dietary_type": "NON_VEG", "tags": ["CHEF_SPECIAL"], "base_price_minor": 0, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "order_types": ["DINE_IN"], "is_open_price": True, "is_discountable": False, "display_order": 4})
+add_item({"category_id": cat_mains["id"], "name": "Kadhai Paneer", "short_code": "203", "description": "Paneer & bell peppers in pounded coriander-chilli masala", "dietary_type": "VEG", "tags": ["SPICY"], "prep_time_minutes": 14, "base_price_minor": 26900, "packing_charge_minor": 2000, "gst_rate_bps": 500, "kitchen_station": "MAIN", "addon_groups": [SPICE_GROUP, SIDES_GROUP], "display_order": 3})
+add_item({"category_id": cat_mains["id"], "name": "Chef's Special Catch", "short_code": "299", "description": "Market-priced seasonal special", "dietary_type": "NON_VEG", "tags": ["CHEF_SPECIAL"], "base_price_minor": 0, "gst_rate_bps": 500, "kitchen_station": "MAIN", "order_types": ["DINE_IN"], "is_open_price": True, "is_discountable": False, "display_order": 4})
 
-butter_naan = add_item({"category_id": cat_breads["id"], "name": "Butter Naan", "short_code": "301", "description": "Clay-oven flatbread brushed with butter", "dietary_type": "VEG", "tags": ["DAIRY"], "prep_time_minutes": 5, "base_price_minor": 5500, "packing_charge_minor": 500, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "is_favorite": True, "display_order": 1})
-add_item({"category_id": cat_breads["id"], "name": "Garlic Naan", "short_code": "302", "description": "Tandoori naan topped with roasted garlic & coriander", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 6, "base_price_minor": 7000, "packing_charge_minor": 500, "tax_group_id": tax_gst5, "kitchen_station": "TANDOOR", "display_order": 2})
+butter_naan = add_item({"category_id": cat_breads["id"], "name": "Butter Naan", "short_code": "301", "description": "Clay-oven flatbread brushed with butter", "dietary_type": "VEG", "tags": ["DAIRY"], "prep_time_minutes": 5, "base_price_minor": 5500, "packing_charge_minor": 500, "gst_rate_bps": 500, "kitchen_station": "TANDOOR", "is_favorite": True, "display_order": 1})
+add_item({"category_id": cat_breads["id"], "name": "Garlic Naan", "short_code": "302", "description": "Tandoori naan topped with roasted garlic & coriander", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 6, "base_price_minor": 7000, "packing_charge_minor": 500, "gst_rate_bps": 500, "kitchen_station": "TANDOOR", "display_order": 2})
 add_item({
-    "category_id": cat_breads["id"], "name": "Hyderabadi Dum Biryani", "short_code": "303", "description": "Basmati rice layered with saffron, herbs & spiced masala", "dietary_type": "NON_VEG", "tags": ["BESTSELLER", "SPICY"], "prep_time_minutes": 18, "base_price_minor": 31900, "packing_charge_minor": 2500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "addon_groups": [SPICE_GROUP],
+    "category_id": cat_breads["id"], "name": "Hyderabadi Dum Biryani", "short_code": "303", "description": "Basmati rice layered with saffron, herbs & spiced masala", "dietary_type": "NON_VEG", "tags": ["BESTSELLER", "SPICY"], "prep_time_minutes": 18, "base_price_minor": 31900, "packing_charge_minor": 2500, "gst_rate_bps": 500, "kitchen_station": "MAIN", "has_variations": True, "addon_groups": [SPICE_GROUP],
     "variations": [
         {"name": "Half", "price_minor": 21900, "display_order": 1},
         {"name": "Full", "price_minor": 31900, "is_default": True, "display_order": 2},
     ],
     "display_order": 3,
 })
-jeera_rice = add_item({"category_id": cat_breads["id"], "name": "Jeera Rice", "short_code": "304", "description": "Steamed basmati rice tempered with cumin & ghee", "dietary_type": "VEG", "tags": ["MILD", "GLUTEN_FREE"], "prep_time_minutes": 8, "base_price_minor": 14900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "display_order": 4})
+jeera_rice = add_item({"category_id": cat_breads["id"], "name": "Jeera Rice", "short_code": "304", "description": "Steamed basmati rice tempered with cumin & ghee", "dietary_type": "VEG", "tags": ["MILD", "GLUTEN_FREE"], "prep_time_minutes": 8, "base_price_minor": 14900, "packing_charge_minor": 1500, "gst_rate_bps": 500, "kitchen_station": "MAIN", "display_order": 4})
 
 add_item({
-    "category_id": cat_pizzas["id"], "name": "Farmhouse Pizza", "short_code": "401", "description": "Wood-fired base with peppers, mushrooms & mozzarella", "dietary_type": "VEG", "tags": ["BESTSELLER", "DAIRY"], "prep_time_minutes": 15, "base_price_minor": 34900, "packing_charge_minor": 3000, "packing_charge_mode": "FLAT", "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "has_variations": True, "has_variation_addons": True,
+    "category_id": cat_pizzas["id"], "name": "Farmhouse Pizza", "short_code": "401", "description": "Wood-fired base with peppers, mushrooms & mozzarella", "dietary_type": "VEG", "tags": ["BESTSELLER", "DAIRY"], "prep_time_minutes": 15, "base_price_minor": 34900, "packing_charge_minor": 3000, "packing_charge_mode": "FLAT", "gst_rate_bps": 500, "kitchen_station": "MAIN", "has_variations": True, "has_variation_addons": True,
     "variations": [
         {"name": 'Regular (7")', "price_minor": 24900, "addon_groups": [TOPPINGS_GROUP], "display_order": 1},
         {"name": 'Medium (10")', "price_minor": 34900, "is_default": True, "addon_groups": [TOPPINGS_GROUP], "display_order": 2},
@@ -457,23 +448,23 @@ add_item({
     "display_order": 1,
 })
 
-masala_chai = add_item({"category_id": cat_bev["id"], "name": "Masala Chai", "short_code": "501", "description": "Assam tea brewed with ginger & cardamom", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 5, "base_price_minor": 6000, "packing_charge_minor": 1000, "tax_group_id": tax_gst5, "kitchen_station": "BAR", "is_favorite": True, "display_order": 1})
+masala_chai = add_item({"category_id": cat_bev["id"], "name": "Masala Chai", "short_code": "501", "description": "Assam tea brewed with ginger & cardamom", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 5, "base_price_minor": 6000, "packing_charge_minor": 1000, "gst_rate_bps": 500, "kitchen_station": "BAR", "is_favorite": True, "display_order": 1})
 cold_coffee = add_item({
-    "category_id": cat_bev["id"], "name": "Classic Cold Coffee", "short_code": "502", "description": "Chilled espresso blended with milk & vanilla ice cream", "dietary_type": "VEG", "tags": ["DAIRY"], "prep_time_minutes": 5, "base_price_minor": 12900, "packing_charge_minor": 1500, "tax_group_id": tax_gst5, "kitchen_station": "BAR", "has_variations": True,
+    "category_id": cat_bev["id"], "name": "Classic Cold Coffee", "short_code": "502", "description": "Chilled espresso blended with milk & vanilla ice cream", "dietary_type": "VEG", "tags": ["DAIRY"], "prep_time_minutes": 5, "base_price_minor": 12900, "packing_charge_minor": 1500, "gst_rate_bps": 500, "kitchen_station": "BAR", "has_variations": True,
     "variations": [
         {"name": "Regular", "price_minor": 12900, "is_default": True, "display_order": 1},
         {"name": "Large", "price_minor": 16900, "display_order": 2},
     ],
     "display_order": 2,
 })
-add_item({"category_id": cat_bev["id"], "name": "Fresh Lime Soda", "short_code": "503", "description": "Sparkling citrus refresher", "dietary_type": "VEG", "tags": ["VEGAN", "GLUTEN_FREE"], "prep_time_minutes": 3, "base_price_minor": 8900, "tax_group_id": tax_gst5, "kitchen_station": "BAR", "display_order": 3})
-add_item({"category_id": cat_bev["id"], "name": "Seasonal Mango Lassi", "short_code": "504", "description": "Thick Alphonso mango yogurt smoothie", "dietary_type": "VEG", "tags": ["NEW", "DAIRY"], "prep_time_minutes": 4, "base_price_minor": 13900, "tax_group_id": tax_gst5, "kitchen_station": "BAR", "is_available": False, "display_order": 4})
+add_item({"category_id": cat_bev["id"], "name": "Fresh Lime Soda", "short_code": "503", "description": "Sparkling citrus refresher", "dietary_type": "VEG", "tags": ["VEGAN", "GLUTEN_FREE"], "prep_time_minutes": 3, "base_price_minor": 8900, "gst_rate_bps": 500, "kitchen_station": "BAR", "display_order": 3})
+add_item({"category_id": cat_bev["id"], "name": "Seasonal Mango Lassi", "short_code": "504", "description": "Thick Alphonso mango yogurt smoothie", "dietary_type": "VEG", "tags": ["NEW", "DAIRY"], "prep_time_minutes": 4, "base_price_minor": 13900, "gst_rate_bps": 500, "kitchen_station": "BAR", "is_available": False, "display_order": 4})
 
-add_item({"category_id": cat_desserts["id"], "name": "Warm Gulab Jamun (2 pcs)", "short_code": "601", "description": "Dumplings steeped in rose-cardamom syrup", "dietary_type": "VEG", "tags": ["BESTSELLER", "DAIRY"], "prep_time_minutes": 4, "base_price_minor": 9900, "packing_charge_minor": 1000, "tax_group_id": tax_gst5, "kitchen_station": "DESSERT", "addon_groups": [SCOOPS_GROUP], "display_order": 1})
-add_item({"category_id": cat_desserts["id"], "name": "Gulab Jamun by Weight", "short_code": "602", "description": "Fresh box packed by weight", "dietary_type": "VEG", "tags": ["DAIRY"], "allow_decimals": True, "unit_label": "kg", "base_price_minor": 48000, "packing_charge_minor": 2000, "packing_charge_mode": "FLAT", "tax_group_id": tax_gst5, "kitchen_station": "DESSERT", "order_types": ["TAKEAWAY", "DELIVERY"], "display_order": 2})
+add_item({"category_id": cat_desserts["id"], "name": "Warm Gulab Jamun (2 pcs)", "short_code": "601", "description": "Dumplings steeped in rose-cardamom syrup", "dietary_type": "VEG", "tags": ["BESTSELLER", "DAIRY"], "prep_time_minutes": 4, "base_price_minor": 9900, "packing_charge_minor": 1000, "gst_rate_bps": 500, "kitchen_station": "DESSERT", "addon_groups": [SCOOPS_GROUP], "display_order": 1})
+add_item({"category_id": cat_desserts["id"], "name": "Gulab Jamun by Weight", "short_code": "602", "description": "Fresh box packed by weight", "dietary_type": "VEG", "tags": ["DAIRY"], "allow_decimals": True, "unit_label": "kg", "base_price_minor": 48000, "packing_charge_minor": 2000, "packing_charge_mode": "FLAT", "gst_rate_bps": 500, "kitchen_station": "DESSERT", "order_types": ["TAKEAWAY", "DELIVERY"], "display_order": 2})
 
-add_item({"category_id": cat_packaged["id"], "name": "Mineral Water 1L", "short_code": "701", "description": "Chilled sealed drinking water", "item_kind": "PACKAGED", "dietary_type": "VEG", "tags": ["VEGAN"], "base_price_minor": 3000, "tax_group_id": tax_gst18, "is_tax_inclusive": True, "hsn_sac_code": "22011010", "kitchen_station": "BAR", "is_discountable": False, "display_order": 1})
-add_item({"category_id": cat_packaged["id"], "name": "Masala Cold Drink (300 ml)", "short_code": "702", "description": "Chilled sparkling bottle", "item_kind": "PACKAGED", "dietary_type": "VEG", "tags": ["VEGAN"], "base_price_minor": 6000, "tax_group_id": tax_gst18, "is_tax_inclusive": True, "hsn_sac_code": "22021090", "kitchen_station": "BAR", "display_order": 2})
+add_item({"category_id": cat_packaged["id"], "name": "Mineral Water 1L", "short_code": "701", "description": "Chilled sealed drinking water", "item_kind": "PACKAGED", "dietary_type": "VEG", "tags": ["VEGAN"], "base_price_minor": 3000, "gst_rate_bps": 1800, "is_tax_inclusive": True, "hsn_sac_code": "22011010", "kitchen_station": "BAR", "is_discountable": False, "display_order": 1})
+add_item({"category_id": cat_packaged["id"], "name": "Masala Cold Drink (300 ml)", "short_code": "702", "description": "Chilled sparkling bottle", "item_kind": "PACKAGED", "dietary_type": "VEG", "tags": ["VEGAN"], "base_price_minor": 6000, "gst_rate_bps": 1800, "is_tax_inclusive": True, "hsn_sac_code": "22021090", "kitchen_station": "BAR", "display_order": 2})
 
 menu1 = api("GET", f"/api/v1/outlets/{outlet1_id}/menu", token=owner_token)
 vars_by_item1 = {}
@@ -481,7 +472,7 @@ for v in menu1.get("menu_item_variations", []):
     vars_by_item1.setdefault(v["menu_item_id"], []).append(v)
 
 add_item({
-    "category_id": cat_combos["id"], "name": "Executive Veg Thali Combo", "short_code": "801", "description": "Solo meal: main, bread/rice & beverage", "item_type": "COMBO", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 15, "base_price_minor": 29900, "packing_charge_minor": 2500, "packing_charge_mode": "FLAT", "tax_group_id": tax_gst5, "kitchen_station": "MAIN", "is_favorite": True,
+    "category_id": cat_combos["id"], "name": "Executive Veg Thali Combo", "short_code": "801", "description": "Solo meal: main, bread/rice & beverage", "item_type": "COMBO", "dietary_type": "VEG", "tags": ["BESTSELLER"], "prep_time_minutes": 15, "base_price_minor": 29900, "packing_charge_minor": 2500, "packing_charge_mode": "FLAT", "gst_rate_bps": 500, "kitchen_station": "MAIN", "is_favorite": True,
     "menu_item_combo_groups": [
         {"name": "Choose Main", "min_select": 1, "max_select": 1, "display_order": 1, "items": [{"menu_item_id": dal_makhani["id"], "menu_item_variation_id": next((v["id"] for v in vars_by_item1.get(dal_makhani["id"], []) if v["name"] == "Half"), None), "price_delta_minor": 0, "is_default": True, "display_order": 1}]},
         {"name": "Choose Bread or Rice", "min_select": 1, "max_select": 1, "display_order": 2, "items": [{"menu_item_id": butter_naan["id"], "price_delta_minor": 0, "is_default": True, "display_order": 1}, {"menu_item_id": jeera_rice["id"], "price_delta_minor": 3000, "display_order": 2}]},
@@ -490,7 +481,7 @@ add_item({
     "display_order": 1,
 })
 add_item({
-    "category_id": cat_combos["id"], "name": "Weekend Family Feast", "short_code": "802", "description": "Serves 4: starter, signature curry & breads", "item_type": "COMBO", "dietary_type": "NON_VEG", "tags": ["CHEF_SPECIAL"], "prep_time_minutes": 25, "base_price_minor": 89900, "packing_charge_minor": 4000, "packing_charge_mode": "FLAT", "tax_group_id": tax_gst5, "kitchen_station": "MAIN",
+    "category_id": cat_combos["id"], "name": "Weekend Family Feast", "short_code": "802", "description": "Serves 4: starter, signature curry & breads", "item_type": "COMBO", "dietary_type": "NON_VEG", "tags": ["CHEF_SPECIAL"], "prep_time_minutes": 25, "base_price_minor": 89900, "packing_charge_minor": 4000, "packing_charge_mode": "FLAT", "gst_rate_bps": 500, "kitchen_station": "MAIN",
     "menu_item_combo_groups": [
         {"name": "Starter", "min_select": 1, "max_select": 1, "display_order": 1, "items": [{"menu_item_id": paneer_tikka["id"], "menu_item_variation_id": next((v["id"] for v in vars_by_item1.get(paneer_tikka["id"], []) if v["name"] == "Full"), None), "price_delta_minor": 0, "is_default": True, "display_order": 1}]},
         {"name": "Main Curry", "min_select": 1, "max_select": 1, "display_order": 2, "items": [{"menu_item_id": butter_chicken["id"], "menu_item_variation_id": next((v["id"] for v in vars_by_item1.get(butter_chicken["id"], []) if v["name"] == "Full"), None), "price_delta_minor": 0, "is_default": True, "display_order": 1}, {"menu_item_id": butter_chicken["id"], "menu_item_variation_id": next((v["id"] for v in vars_by_item1.get(butter_chicken["id"], []) if v["name"] == "Half"), None), "price_delta_minor": 0, "display_order": 2}]},
@@ -536,17 +527,30 @@ menu2 = api("GET", f"/api/v1/outlets/{outlet2_id}/menu", token=owner_token)
 fp1 = api("GET", f"/api/v1/outlets/{outlet1_id}/floorplan", token=owner_token)
 fp2 = api("GET", f"/api/v1/outlets/{outlet2_id}/floorplan", token=owner_token)
 
-# POS Staff Accounts
+# POS Staff Accounts (strictly unique per outlet)
 roles = api("GET", "/api/v1/roles", token=owner_token)
 role_by_name = {r["name"]: r["id"] for r in roles}
-for uname, fname, phone, rname, pw, oids in [
-    ("manager1", "Priya Nair", "9876543211", "Manager", "manager123", [outlet1_id, outlet2_id]),
-    ("biller1", "Arjun Rao", "9876543212", "Biller", "biller123", [outlet1_id]),
-    ("captain1", "Kiran Shetty", "9876543213", "Captain", "captain123", [outlet1_id]),
-    ("chef1", "Meera Menon", "9876543214", "Chef", "chef123", [outlet1_id]),
+for oid, uname, fname, phone, rname, pw in [
+    (outlet1_id, "manager1", "Priya Nair", "9876543211", "Manager", "manager123"),
+    (outlet1_id, "biller1", "Arjun Rao", "9876543212", "Biller", "biller123"),
+    (outlet1_id, "captain1", "Kiran Shetty", "9876543213", "Captain", "captain123"),
+    (outlet1_id, "chef1", "Meera Menon", "9876543214", "Chef", "chef123"),
+    (outlet2_id, "manager1", "Priya Nair", "9876543211", "Manager", "manager123"),
 ]:
     if rname in role_by_name:
-        api("POST", "/api/v1/staff", {"username": uname, "full_name": fname, "phone": phone, "role_id": role_by_name[rname], "password": pw, "outlet_ids": oids}, token=owner_token)
+        api(
+            "POST",
+            "/api/v1/staff",
+            {
+                "outlet_id": oid,
+                "username": uname,
+                "full_name": fname,
+                "phone": phone,
+                "password": pw,
+                "role_id": role_by_name[rname],
+            },
+            token=owner_token,
+        )
 
 # Revoke temporary seeding session
 api("POST", "/api/v1/auth/logout-all", token=owner_token)
@@ -930,7 +934,7 @@ def seed_outlet_history(outlet_id: str, outlet_code: str, hostname: str, menu_bu
             stats["kots"] += 1
 
             sql_lines.append(
-                f"INSERT INTO invoices (id, tenant_id, outlet_id, order_id, invoice_number, invoice_type, subtotal_minor, discount_minor, charges_minor, tax_minor, round_off_minor, grand_total_minor, paid_minor, refunded_minor, tax_breakdown, line_items, status, supply_type, buyer_tax_id, customer_id, reprint_count, created_by_name, created_at, updated_at) "
+                f"INSERT INTO invoices (id, tenant_id, outlet_id, order_id, invoice_number, invoice_type, subtotal_minor, discount_minor, charges_minor, tax_minor, round_off_minor, grand_total_minor, paid_minor, refunded_minor, tax_breakdown, line_items, status, supply_type, buyer_gstin, customer_id, reprint_count, created_by_name, created_at, updated_at) "
                 f"VALUES ({sql_str(iid)}, {sql_str(tenant_id)}, {sql_str(outlet_id)}, {sql_str(oid)}, {sql_str(inv_no)}, 'TAX_INVOICE', {subtotal_minor}, {disc_minor}, 0, {tax_minor}, {round_off}, {grand_minor}, {0 if is_cancelled else grand_minor}, 0, {sql_json(tax_breakdown_json)}, {sql_json(line_items_json)}, {sql_str(inv_status)}, {sql_str('B2B' if is_b2b else 'B2C')}, {sql_str(cust[3] if (is_b2b and cust) else None)}, {sql_str(cust[0] if cust else None)}, {reprint_cnt}, {sql_str(staff)}, {sql_ts(closed_dt)}, {sql_ts(closed_dt)});"
             )
             stats["invoices"] += 1
@@ -1053,7 +1057,6 @@ print(f"  Owner Portal : {OWNER_EMAIL} / {OWNER_PASSWORD}  (ready, no wizard)")
 print(f"  Outlet 1     : {BUSINESS_NAME} ({outlet1_code}) — 3 areas, 16 tables")
 print(f"  Outlet 2     : {CAFE_NAME} ({outlet2_code}) — 1 area, 6 tables")
 print(f"  Menu         : 9 flat categories, 23 items, inline variations & add-ons, combos")
-print(f"  POS Owner    : {owner_staff_user} / {owner_staff_pass}")
 print("  POS Staff    : manager1/manager123, biller1/biller123, captain1/captain123, chef1/chef123")
 print(f"  Demo GSTIN   : {demo_gstin}")
 print("---------------------------------------------------------------------")

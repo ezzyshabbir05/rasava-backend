@@ -1,6 +1,7 @@
 pub mod extractors;
 pub mod jwt;
 pub mod password;
+pub mod permissions;
 pub mod sessions;
 
 use axum::http::HeaderMap;

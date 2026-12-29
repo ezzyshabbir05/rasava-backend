@@ -47,11 +47,33 @@ pub fn state_name_from_code(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Official Indian GST rate slabs for restaurant & packaged food/beverages (in basis points).
+pub const VALID_GST_SLABS: &[i32] = &[0, 500, 1200, 1800, 2800];
+
+/// Validates that a GST rate in basis points matches an official Indian GST slab.
+pub fn validate_gst_rate_bps(bps: i32) -> Result<i32, IndiaValidationError> {
+    if VALID_GST_SLABS.contains(&bps) {
+        Ok(bps)
+    } else {
+        Err(IndiaValidationError::InvalidGstRate)
+    }
+}
+
+/// Splits an integer GST tax amount (in paise) 50/50 into `(cgst_minor, sgst_minor)`.
+/// Any odd remainder paisa is assigned to SGST so `cgst + sgst == tax_minor` exactly.
+pub fn gst_cgst_sgst_split(tax_minor: i64) -> (i64, i64) {
+    let cgst = tax_minor / 2;
+    let sgst = tax_minor - cgst;
+    (cgst, sgst)
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)]
 pub enum IndiaValidationError {
     #[error("Invalid GSTIN format or checksum")]
     InvalidGstin,
+    #[error("Invalid GST slab (allowed: 0%, 5%, 12%, 18%, 28%)")]
+    InvalidGstRate,
     #[error("Invalid PAN format")]
     InvalidPan,
     #[error("Invalid FSSAI license number (must be 14 digits)")]
@@ -252,5 +274,16 @@ mod tests {
         // 2026-03-31 18:00 UTC == 2026-03-31 23:30 IST -> FY2526!
         let before = Utc.with_ymd_and_hms(2026, 3, 31, 18, 0, 0).unwrap();
         assert_eq!(india_fy_code(before), "FY2526");
+    }
+
+    #[test]
+    fn validates_gst_slabs_and_splits_cgst_sgst() {
+        for &slab in VALID_GST_SLABS {
+            assert_eq!(validate_gst_rate_bps(slab), Ok(slab));
+        }
+        assert_eq!(validate_gst_rate_bps(750), Err(IndiaValidationError::InvalidGstRate));
+        assert_eq!(gst_cgst_sgst_split(100), (50, 50));
+        assert_eq!(gst_cgst_sgst_split(101), (50, 51));
+        assert_eq!(gst_cgst_sgst_split(0), (0, 0));
     }
 }

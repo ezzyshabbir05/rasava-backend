@@ -26,48 +26,6 @@ pub async fn ensure_outlet_defaults(
     .execute(&mut **tx)
     .await?;
 
-    let default_taxes = [
-        ("Exempt 0%", "EXEMPT", serde_json::json!([]), false, false),
-        (
-            "GST 5%",
-            "GST",
-            serde_json::json!([
-                { "code": "CGST", "name": "CGST", "rate_bps": 250 },
-                { "code": "SGST", "name": "SGST", "rate_bps": 250 }
-            ]),
-            false,
-            true,
-        ),
-        (
-            "GST 18%",
-            "GST",
-            serde_json::json!([
-                { "code": "CGST", "name": "CGST", "rate_bps": 900 },
-                { "code": "SGST", "name": "SGST", "rate_bps": 900 }
-            ]),
-            false,
-            false,
-        ),
-    ];
-    for (name, regime, comps, inclusive, is_def) in default_taxes {
-        sqlx::query(
-            r#"
-            INSERT INTO tax_groups (id, tenant_id, name, tax_regime, components, is_inclusive, is_default)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            ON CONFLICT (tenant_id, name) DO NOTHING
-            "#,
-        )
-        .bind(new_id())
-        .bind(tenant_id)
-        .bind(name)
-        .bind(regime)
-        .bind(comps)
-        .bind(inclusive)
-        .bind(is_def)
-        .execute(&mut **tx)
-        .await?;
-    }
-
     for (code, label, req_tbl, req_addr, req_ph, order) in [
         ("DINE_IN", "Dine-In", true, false, false, 1i16),
         ("TAKEAWAY", "Takeaway", false, false, false, 2i16),
@@ -230,51 +188,111 @@ pub async fn ensure_outlet_defaults(
         }
     }
 
-    for (name, desc, is_sys, is_super, perms, max_disc, max_void) in [
-        ("Owner", "Full outlet control", true, true, serde_json::json!(["*"]), 10_000_i32, 100_000_000_i64),
+    for (name, desc, position, is_owner, perms, max_disc, max_void) in [
+        (
+            "Owner",
+            "Full control across every outlet action",
+            1000_i32,
+            true,
+            &[][..],
+            10_000_i32,
+            100_000_000_i64,
+        ),
         (
             "Manager",
-            "Daily ops, discounts, cancellations & day-end",
-            true,
+            "Daily ops, discounts, voids, refunds & reports",
+            300_i32,
             false,
-            serde_json::json!([
-                "pos.order", "pos.settle", "pos.refund", "pos.void_item", "pos.reopen",
-                "pos.discount", "kds.manage", "menu.manage", "reports.view",
-                "customers.manage", "reservations.manage"
-            ]),
+            &[
+                "pos.order",
+                "pos.settle",
+                "pos.reprint",
+                "pos.reopen",
+                "pos.discount",
+                "pos.comp",
+                "pos.void_item",
+                "pos.cancel_bill",
+                "pos.refund",
+                "kds.manage",
+                "customers.manage",
+                "reservations.manage",
+                "menu.manage",
+                "inventory.manage",
+                "reports.view",
+                "settings.manage",
+            ][..],
             5_000_i32,
-            500_000i64,
+            500_000_i64,
         ),
         (
             "Biller",
-            "Billing, payments & order punching",
-            true,
+            "Order punching, billing & payments",
+            200_i32,
             false,
-            serde_json::json!(["pos.order", "pos.settle", "pos.discount", "customers.manage", "reservations.manage"]),
+            &[
+                "pos.order",
+                "pos.settle",
+                "pos.reprint",
+                "pos.discount",
+                "customers.manage",
+                "reservations.manage",
+            ][..],
             1_000_i32,
-            0i64,
+            0_i64,
         ),
-        ("Captain", "Table orders & KOT punching", true, false, serde_json::json!(["pos.order", "kds.manage", "reservations.manage"]), 0_i32, 0i64),
-        ("Chef", "Kitchen Display (KDS) only", true, false, serde_json::json!(["kds.manage"]), 0_i32, 0i64),
+        (
+            "Captain",
+            "Table orders & KOT punching",
+            100_i32,
+            false,
+            &["pos.order", "kds.manage", "reservations.manage"][..],
+            0_i32,
+            0_i64,
+        ),
+        (
+            "Chef",
+            "Kitchen Display (KDS) only",
+            50_i32,
+            false,
+            &["kds.manage"][..],
+            0_i32,
+            0_i64,
+        ),
     ] {
-        sqlx::query(
+        let inserted_id: Option<Uuid> = sqlx::query_scalar(
             r#"
-            INSERT INTO staff_roles (id, tenant_id, name, description, is_system, is_super_role, permissions, max_discount_bps, max_void_minor)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO staff_roles
+              (id, tenant_id, name, description, position, is_owner_role, max_discount_bps, max_void_minor)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             ON CONFLICT (tenant_id, name) DO NOTHING
+            RETURNING id
             "#,
         )
         .bind(new_id())
         .bind(tenant_id)
         .bind(name)
         .bind(desc)
-        .bind(is_sys)
-        .bind(is_super)
-        .bind(perms)
+        .bind(position)
+        .bind(is_owner)
         .bind(max_disc)
         .bind(max_void)
-        .execute(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await?;
+
+        if let Some(role_id) = inserted_id
+            && !is_owner
+        {
+            for code in perms {
+                sqlx::query(
+                    "INSERT INTO staff_role_permissions (role_id, permission_code, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                )
+                .bind(role_id)
+                .bind(*code)
+                .bind(tenant_id)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
     }
 
     Ok(())

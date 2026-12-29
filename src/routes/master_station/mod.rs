@@ -80,8 +80,6 @@ pub struct OutletSnapshot {
     pub state_name: String,
     pub pincode: String,
     pub phone: String,
-    pub timezone: String,
-    pub fiscal_year_start_month: i16,
     pub day_cutoff_hour: i16,
 }
 
@@ -275,7 +273,7 @@ async fn load_outlet_snapshot(
     type OutletSnapRow = (
         Uuid, Uuid, String, String, String,
         Option<String>, Option<String>, Option<String>,
-        String, String, String, String, String, String, i16, i16,
+        String, String, String, String, String, i16,
     );
     let row: OutletSnapRow = sqlx::query_as(
         r#"
@@ -283,7 +281,7 @@ async fn load_outlet_snapshot(
           id, tenant_id, outlet_code, trade_name, legal_name,
           gstin::text, gst_state_code::text, fssai_number::text,
           address_line1, city, state_name, pincode::text, phone,
-          timezone, fiscal_year_start_month, day_cutoff_hour
+          day_cutoff_hour
         FROM outlets
         WHERE id = $1
         "#,
@@ -306,9 +304,7 @@ async fn load_outlet_snapshot(
         state_name: row.10,
         pincode: row.11,
         phone: row.12,
-        timezone: row.13,
-        fiscal_year_start_month: row.14,
-        day_cutoff_hour: row.15,
+        day_cutoff_hour: row.13,
     })
 }
 

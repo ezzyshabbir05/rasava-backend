@@ -20,6 +20,7 @@ pub const ALLOWED_TAGS: &[&str] = &[
 ];
 
 pub const ALLOWED_ORDER_TYPES: &[&str] = &["DINE_IN", "TAKEAWAY", "DELIVERY"];
+#[cfg(test)]
 pub const ALLOWED_UNIT_LABELS: &[&str] = &["pcs", "plate", "kg", "g", "l", "ml", "portion", "box"];
 
 pub fn normalize_dietary_type(raw: Option<&str>) -> AppResult<&'static str> {
@@ -34,7 +35,7 @@ pub fn normalize_dietary_type(raw: Option<&str>) -> AppResult<&'static str> {
     }
 }
 
-pub fn normalize_tags(raw: Option<&[String]>) -> AppResult<Vec<String>> {
+pub fn normalize_tags_against(raw: Option<&[String]>, allowed: &[String]) -> AppResult<Vec<String>> {
     let mut out = Vec::new();
     if let Some(list) = raw {
         for tag in list {
@@ -42,7 +43,7 @@ pub fn normalize_tags(raw: Option<&[String]>) -> AppResult<Vec<String>> {
             if norm.is_empty() {
                 continue;
             }
-            if !ALLOWED_TAGS.contains(&norm.as_str()) {
+            if !allowed.is_empty() && !allowed.iter().any(|t| t.eq_ignore_ascii_case(&norm)) {
                 return Err(AppError::bad_request(
                     "INVALID_TAG",
                     format!("Unsupported dietary/menu tag '{norm}'."),
@@ -56,14 +57,22 @@ pub fn normalize_tags(raw: Option<&[String]>) -> AppResult<Vec<String>> {
     Ok(out)
 }
 
-pub fn normalize_order_types(raw: Option<&[String]>) -> AppResult<Vec<String>> {
+pub fn normalize_tags(raw: Option<&[String]>) -> AppResult<Vec<String>> {
+    let allowed: Vec<String> = ALLOWED_TAGS.iter().map(|s| s.to_string()).collect();
+    normalize_tags_against(raw, &allowed)
+}
+
+pub fn normalize_order_types_against(raw: Option<&[String]>, allowed: &[String]) -> AppResult<Vec<String>> {
     let Some(list) = raw else {
-        return Ok(ALLOWED_ORDER_TYPES.iter().map(|s| s.to_string()).collect());
+        if allowed.is_empty() {
+            return Ok(ALLOWED_ORDER_TYPES.iter().map(|s| s.to_string()).collect());
+        }
+        return Ok(allowed.to_vec());
     };
     let mut out = Vec::new();
     for ch in list {
         let norm = ch.trim().to_ascii_uppercase();
-        if !ALLOWED_ORDER_TYPES.contains(&norm.as_str()) {
+        if !allowed.is_empty() && !allowed.iter().any(|a| a.eq_ignore_ascii_case(&norm)) {
             return Err(AppError::bad_request(
                 "INVALID_ORDER_TYPE",
                 format!("Unsupported order type '{norm}'."),
@@ -76,12 +85,32 @@ pub fn normalize_order_types(raw: Option<&[String]>) -> AppResult<Vec<String>> {
     if out.is_empty() {
         return Err(AppError::bad_request(
             "ORDER_TYPE_REQUIRED",
-            "Enable at least one order type (DINE_IN, TAKEAWAY, or DELIVERY).",
+            "Enable at least one order type.",
         ));
     }
     Ok(out)
 }
 
+pub fn normalize_order_types(raw: Option<&[String]>) -> AppResult<Vec<String>> {
+    let allowed: Vec<String> = ALLOWED_ORDER_TYPES.iter().map(|s| s.to_string()).collect();
+    normalize_order_types_against(raw, &allowed)
+}
+
+pub fn normalize_unit_label_against(raw: Option<&str>, allowed: &[String]) -> AppResult<String> {
+    let norm = raw.unwrap_or("pcs").trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return Err(AppError::bad_request("INVALID_UNIT", "Unit label cannot be blank."));
+    }
+    if !allowed.is_empty() && !allowed.iter().any(|u| u.eq_ignore_ascii_case(&norm)) {
+        return Err(AppError::bad_request(
+            "INVALID_UNIT",
+            format!("Unsupported unit label '{norm}'."),
+        ));
+    }
+    Ok(norm)
+}
+
+#[cfg(test)]
 pub fn normalize_unit_label(raw: Option<&str>) -> AppResult<&'static str> {
     let norm = raw.unwrap_or("pcs").trim().to_ascii_lowercase();
     ALLOWED_UNIT_LABELS
@@ -246,12 +275,11 @@ pub async fn clone_outlet_menu_tx(
         base_price_minor: i64,
         packing_charge_minor: i64,
         packing_charge_mode: String,
-        tax_group_id: Option<Uuid>,
+        gst_rate_bps: i32,
         is_tax_inclusive: Option<bool>,
         hsn_sac_code: Option<String>,
         kitchen_station: String,
         availability_schedule: Option<serde_json::Value>,
-        external_code: Option<String>,
         has_variations: bool,
         has_variation_addons: bool,
         is_favorite: bool,
@@ -266,8 +294,8 @@ pub async fn clone_outlet_menu_tx(
         SELECT
           id, category_id, name, short_code, description, image_url, item_type, item_kind,
           dietary_type, tags, order_types, prep_time_minutes, allow_decimals, unit_label,
-          base_price_minor, packing_charge_minor, packing_charge_mode, tax_group_id,
-          is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule, external_code,
+          base_price_minor, packing_charge_minor, packing_charge_mode, gst_rate_bps,
+          is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
           has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price, is_available, display_order, is_active
         FROM menu_items
         WHERE tenant_id = $1 AND outlet_id = $2
@@ -291,16 +319,16 @@ pub async fn clone_outlet_menu_tx(
               (id, tenant_id, outlet_id, category_id, name, short_code, description, image_url,
                item_type, item_kind, dietary_type, tags, order_types, prep_time_minutes,
                allow_decimals, unit_label, base_price_minor, packing_charge_minor, packing_charge_mode,
-               tax_group_id, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
-               external_code, has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
+               gst_rate_bps, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
+               has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
                is_available, display_order, is_active, version)
             VALUES
               ($1, $2, $3, $4, $5, $6, $7, $8,
                $9, $10, $11, $12, $13, $14,
                $15, $16, $17, $18, $19,
                $20, $21, $22, $23, $24,
-               $25, $26, $27, $28, $29, $30,
-               $31, $32, $33, 1)
+               $25, $26, $27, $28, $29,
+               $30, $31, $32, 1)
             "#,
         )
         .bind(nid)
@@ -322,12 +350,11 @@ pub async fn clone_outlet_menu_tx(
         .bind(it.base_price_minor)
         .bind(it.packing_charge_minor)
         .bind(&it.packing_charge_mode)
-        .bind(it.tax_group_id)
+        .bind(it.gst_rate_bps)
         .bind(it.is_tax_inclusive)
         .bind(&it.hsn_sac_code)
         .bind(&it.kitchen_station)
         .bind(&it.availability_schedule)
-        .bind(&it.external_code)
         .bind(it.has_variations)
         .bind(it.has_variation_addons)
         .bind(it.is_favorite)
@@ -349,10 +376,9 @@ pub async fn clone_outlet_menu_tx(
             id: Uuid,
             name: String,
             short_code: Option<String>,
-            sku: Option<String>,
             price_minor: i64,
             packing_charge_minor: Option<i64>,
-            tax_group_id: Option<Uuid>,
+            gst_rate_bps: Option<i32>,
             kitchen_station: Option<String>,
             is_default: bool,
             is_available: bool,
@@ -360,7 +386,7 @@ pub async fn clone_outlet_menu_tx(
             display_order: i16,
         }
         let vars = sqlx::query_as::<_, VarRow>(
-            "SELECT id, name, short_code, sku, price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default, is_available, is_active, display_order FROM menu_item_variations WHERE menu_item_id = $1 ORDER BY display_order ASC",
+            "SELECT id, name, short_code, price_minor, packing_charge_minor, gst_rate_bps, kitchen_station, is_default, is_available, is_active, display_order FROM menu_item_variations WHERE menu_item_id = $1 ORDER BY display_order ASC",
         )
         .bind(it.id)
         .fetch_all(&mut **tx)
@@ -370,10 +396,10 @@ pub async fn clone_outlet_menu_tx(
             sqlx::query(
                 r#"
                 INSERT INTO menu_item_variations
-                  (id, tenant_id, outlet_id, menu_item_id, name, short_code, sku,
-                   price_minor, packing_charge_minor, tax_group_id, kitchen_station,
+                  (id, tenant_id, outlet_id, menu_item_id, name, short_code,
+                   price_minor, packing_charge_minor, gst_rate_bps, kitchen_station,
                    is_default, is_available, is_active, display_order, version)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1)
                 "#,
             )
             .bind(new_vid)
@@ -382,10 +408,9 @@ pub async fn clone_outlet_menu_tx(
             .bind(nid)
             .bind(&v.name)
             .bind(&v.short_code)
-            .bind(&v.sku)
             .bind(v.price_minor)
             .bind(v.packing_charge_minor)
-            .bind(v.tax_group_id)
+            .bind(v.gst_rate_bps)
             .bind(&v.kitchen_station)
             .bind(v.is_default)
             .bind(v.is_available)
@@ -600,15 +625,15 @@ pub async fn duplicate_item_tx(
           (id, tenant_id, outlet_id, category_id, name, short_code, description, image_url,
            item_type, item_kind, dietary_type, tags, order_types, prep_time_minutes,
            allow_decimals, unit_label, base_price_minor, packing_charge_minor, packing_charge_mode,
-           tax_group_id, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
-           external_code, has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
+           gst_rate_bps, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
+           has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
            is_available, display_order, is_active, version)
         SELECT
           $2, tenant_id, outlet_id, category_id, name || ' (Copy)', NULL, description, image_url,
           item_type, item_kind, dietary_type, tags, order_types, prep_time_minutes,
           allow_decimals, unit_label, base_price_minor, packing_charge_minor, packing_charge_mode,
-          tax_group_id, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
-          external_code, has_variations, has_variation_addons, FALSE, is_discountable, is_open_price,
+          gst_rate_bps, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
+          has_variations, has_variation_addons, FALSE, is_discountable, is_open_price,
           is_available, display_order, is_active, 1
         FROM menu_items
         WHERE id = $1 AND tenant_id = $3
@@ -631,10 +656,9 @@ pub async fn duplicate_item_tx(
     struct DupVarRow {
         id: Uuid,
         name: String,
-        sku: Option<String>,
         price_minor: i64,
         packing_charge_minor: Option<i64>,
-        tax_group_id: Option<Uuid>,
+        gst_rate_bps: Option<i32>,
         kitchen_station: Option<String>,
         is_default: bool,
         is_available: bool,
@@ -642,7 +666,7 @@ pub async fn duplicate_item_tx(
         display_order: i16,
     }
     let vars = sqlx::query_as::<_, DupVarRow>(
-        "SELECT id, name, sku, price_minor, packing_charge_minor, tax_group_id, kitchen_station, is_default, is_available, is_active, display_order FROM menu_item_variations WHERE menu_item_id = $1 ORDER BY display_order ASC",
+        "SELECT id, name, price_minor, packing_charge_minor, gst_rate_bps, kitchen_station, is_default, is_available, is_active, display_order FROM menu_item_variations WHERE menu_item_id = $1 ORDER BY display_order ASC",
     )
     .bind(item_id)
     .fetch_all(&mut **tx)
@@ -652,10 +676,10 @@ pub async fn duplicate_item_tx(
         sqlx::query(
             r#"
             INSERT INTO menu_item_variations
-              (id, tenant_id, outlet_id, menu_item_id, name, short_code, sku,
-               price_minor, packing_charge_minor, tax_group_id, kitchen_station,
+              (id, tenant_id, outlet_id, menu_item_id, name, short_code,
+               price_minor, packing_charge_minor, gst_rate_bps, kitchen_station,
                is_default, is_available, is_active, display_order, version)
-            VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1)
+            VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, 1)
             "#,
         )
         .bind(new_vid)
@@ -663,10 +687,9 @@ pub async fn duplicate_item_tx(
         .bind(outlet_id)
         .bind(new_item_id)
         .bind(&v.name)
-        .bind(&v.sku)
         .bind(v.price_minor)
         .bind(v.packing_charge_minor)
-        .bind(v.tax_group_id)
+        .bind(v.gst_rate_bps)
         .bind(&v.kitchen_station)
         .bind(v.is_default)
         .bind(v.is_available)

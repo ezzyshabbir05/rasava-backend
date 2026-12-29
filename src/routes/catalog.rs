@@ -17,9 +17,11 @@ use crate::routes::catalog_addons::{
 use crate::routes::master_station::verify_station_pop;
 use crate::services::catalog_clone::{
     auto_restore_86_tx, clone_outlet_menu_tx, duplicate_item_tx, normalize_dietary_type,
-    normalize_order_types, normalize_tags, normalize_unit_label, validate_schedule_json,
+    normalize_order_types_against, normalize_tags_against, normalize_unit_label_against,
+    validate_schedule_json,
 };
 use crate::services::outlet_defaults::ensure_outlet_defaults;
+use crate::services::rules::{today_ist, PlatformRulesSnapshot};
 use crate::state::AppState;
 
 // =====================================================================
@@ -70,12 +72,11 @@ pub struct MenuItemDto {
     pub base_price_minor: i64,
     pub packing_charge_minor: i64,
     pub packing_charge_mode: String,
-    pub tax_group_id: Option<Uuid>,
+    pub gst_rate_bps: i32,
     pub is_tax_inclusive: Option<bool>,
     pub hsn_sac_code: Option<String>,
     pub kitchen_station: String,
     pub availability_schedule: Option<serde_json::Value>,
-    pub external_code: Option<String>,
     pub has_variations: bool,
     pub has_variation_addons: bool,
     pub is_favorite: bool,
@@ -95,10 +96,9 @@ pub struct ItemVariationDto {
     pub menu_item_id: Uuid,
     pub name: String,
     pub short_code: Option<String>,
-    pub sku: Option<String>,
     pub price_minor: i64,
     pub packing_charge_minor: Option<i64>,
-    pub tax_group_id: Option<Uuid>,
+    pub gst_rate_bps: Option<i32>,
     pub kitchen_station: Option<String>,
     pub is_default: bool,
     pub is_available: bool,
@@ -145,10 +145,9 @@ pub struct UpsertVariationInput {
     pub id: Option<Uuid>,
     pub name: String,
     pub short_code: Option<String>,
-    pub sku: Option<String>,
     pub price_minor: i64,
     pub packing_charge_minor: Option<i64>,
-    pub tax_group_id: Option<Uuid>,
+    pub gst_rate_bps: Option<i32>,
     pub kitchen_station: Option<String>,
     pub is_default: Option<bool>,
     pub is_available: Option<bool>,
@@ -194,12 +193,11 @@ pub struct UpsertMenuItemRequest {
     pub base_price_minor: i64,
     pub packing_charge_minor: Option<i64>,
     pub packing_charge_mode: Option<String>,
-    pub tax_group_id: Option<Uuid>,
+    pub gst_rate_bps: Option<i32>,
     pub is_tax_inclusive: Option<bool>,
     pub hsn_sac_code: Option<String>,
     pub kitchen_station: Option<String>,
     pub availability_schedule: Option<serde_json::Value>,
-    pub external_code: Option<String>,
     pub has_variations: Option<bool>,
     pub has_variation_addons: Option<bool>,
     pub is_favorite: Option<bool>,
@@ -290,6 +288,7 @@ async fn sync_item_relations_tx(
     variations: Option<&[UpsertVariationInput]>,
     addon_groups: Option<&[UpsertInlineAddonGroupInput]>,
     menu_item_combo_groups: Option<&[UpsertComboGroupInput]>,
+    rules_snap: &PlatformRulesSnapshot,
 ) -> AppResult<Vec<Option<Uuid>>> {
     let mut resolved_vids_by_idx: Vec<Option<Uuid>> = Vec::new();
     let per_var_addons = has_variations && has_variation_addons;
@@ -347,28 +346,39 @@ async fn sync_item_relations_tx(
                 let turn_on = if is_avail { None } else { v.auto_turn_on_at };
                 let ord = v.display_order.unwrap_or((idx + 1) as i16);
                 let short_code = v.short_code.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                let sku = v.sku.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 let station = v.kitchen_station.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 let packing_charge_minor = v.packing_charge_minor;
+                let today = today_ist();
+                let var_gst_rate_bps = match v.gst_rate_bps {
+                    Some(bps) => {
+                        if !rules_snap.is_valid_gst_rate_bps(bps, today) {
+                            return Err(AppError::bad_request(
+                                "INVALID_GST_RATE",
+                                format!("Tax rate {bps} bps does not match any active tax slab."),
+                            ));
+                        }
+                        Some(bps)
+                    }
+                    None => None,
+                };
 
                 let vid = if let Some(eid) = v.id {
                     let res = sqlx::query(
                         r#"
                         UPDATE menu_item_variations SET
-                          name = $2, short_code = $3, sku = $4,
-                          price_minor = $5, packing_charge_minor = $6, tax_group_id = $7,
-                          kitchen_station = $8, is_default = $9, is_available = $10,
-                          auto_turn_on_at = $11, is_active = $12, display_order = $13, version = version + 1
-                        WHERE id = $1 AND menu_item_id = $14
+                          name = $2, short_code = $3,
+                          price_minor = $4, packing_charge_minor = $5, gst_rate_bps = $6,
+                          kitchen_station = $7, is_default = $8, is_available = $9,
+                          auto_turn_on_at = $10, is_active = $11, display_order = $12, version = version + 1
+                        WHERE id = $1 AND menu_item_id = $13
                         "#,
                     )
                     .bind(eid)
                     .bind(vname)
                     .bind(short_code)
-                    .bind(sku)
                     .bind(v.price_minor)
                     .bind(packing_charge_minor)
-                    .bind(v.tax_group_id)
+                    .bind(var_gst_rate_bps)
                     .bind(station)
                     .bind(is_def)
                     .bind(is_avail)
@@ -394,10 +404,10 @@ async fn sync_item_relations_tx(
                         sqlx::query(
                             r#"
                             INSERT INTO menu_item_variations
-                              (id, tenant_id, outlet_id, menu_item_id, name, short_code, sku,
-                               price_minor, packing_charge_minor, tax_group_id, kitchen_station,
+                              (id, tenant_id, outlet_id, menu_item_id, name, short_code,
+                               price_minor, packing_charge_minor, gst_rate_bps, kitchen_station,
                                is_default, is_available, auto_turn_on_at, is_active, display_order, version)
-                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1)
+                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1)
                             "#,
                         )
                         .bind(nid)
@@ -406,10 +416,9 @@ async fn sync_item_relations_tx(
                         .bind(item_id)
                         .bind(vname)
                         .bind(short_code)
-                        .bind(sku)
                         .bind(v.price_minor)
                         .bind(packing_charge_minor)
-                        .bind(v.tax_group_id)
+                        .bind(var_gst_rate_bps)
                         .bind(station)
                         .bind(is_def)
                         .bind(is_avail)
@@ -705,8 +714,8 @@ pub async fn load_catalog_bundle(
           mi.id, mi.outlet_id, mi.category_id, mc.name AS category_name, mi.name, mi.short_code,
           mi.description, mi.image_url, mi.item_type, mi.item_kind, mi.dietary_type, mi.tags,
           mi.order_types, mi.prep_time_minutes, mi.allow_decimals, mi.unit_label, mi.base_price_minor,
-          mi.packing_charge_minor, mi.packing_charge_mode, mi.tax_group_id, mi.is_tax_inclusive,
-          mi.hsn_sac_code, mi.kitchen_station, mi.availability_schedule, mi.external_code, mi.has_variations,
+          mi.packing_charge_minor, mi.packing_charge_mode, mi.gst_rate_bps, mi.is_tax_inclusive,
+          mi.hsn_sac_code, mi.kitchen_station, mi.availability_schedule, mi.has_variations,
           mi.has_variation_addons, mi.is_favorite, mi.is_discountable, mi.is_open_price, mi.is_available, mi.auto_turn_on_at,
           mi.display_order, mi.is_active, mi.version
         FROM menu_items mi
@@ -723,8 +732,8 @@ pub async fn load_catalog_bundle(
     let menu_item_variations = sqlx::query_as::<_, ItemVariationDto>(
         r#"
         SELECT
-          id, outlet_id, menu_item_id, name, short_code, sku, price_minor,
-          packing_charge_minor, tax_group_id, kitchen_station, is_default, is_available,
+          id, outlet_id, menu_item_id, name, short_code, price_minor,
+          packing_charge_minor, gst_rate_bps, kitchen_station, is_default, is_available,
           auto_turn_on_at, is_active, display_order, version
         FROM menu_item_variations
         WHERE tenant_id = $1 AND outlet_id = $2
@@ -1002,8 +1011,8 @@ async fn fetch_item_dto(tx: &mut Transaction<'_, Postgres>, item_id: Uuid) -> Ap
           mi.id, mi.outlet_id, mi.category_id, mc.name AS category_name, mi.name, mi.short_code,
           mi.description, mi.image_url, mi.item_type, mi.item_kind, mi.dietary_type, mi.tags,
           mi.order_types, mi.prep_time_minutes, mi.allow_decimals, mi.unit_label, mi.base_price_minor,
-          mi.packing_charge_minor, mi.packing_charge_mode, mi.tax_group_id, mi.is_tax_inclusive,
-          mi.hsn_sac_code, mi.kitchen_station, mi.availability_schedule, mi.external_code, mi.has_variations,
+          mi.packing_charge_minor, mi.packing_charge_mode, mi.gst_rate_bps, mi.is_tax_inclusive,
+          mi.hsn_sac_code, mi.kitchen_station, mi.availability_schedule, mi.has_variations,
           mi.has_variation_addons, mi.is_favorite, mi.is_discountable, mi.is_open_price, mi.is_available, mi.auto_turn_on_at,
           mi.display_order, mi.is_active, mi.version
         FROM menu_items mi
@@ -1034,10 +1043,10 @@ pub async fn create_item(
     if req.base_price_minor < 0 {
         return Err(AppError::bad_request("INVALID_PRICE", "Price cannot be negative."));
     }
+    let rules_snap = state.rules.read().await.clone();
     let dietary = normalize_dietary_type(req.dietary_type.as_deref())?;
-    let tags = normalize_tags(req.tags.as_deref())?;
-    let order_types = normalize_order_types(req.order_types.as_deref())?;
-    let unit_label = normalize_unit_label(req.unit_label.as_deref())?;
+    let tags = normalize_tags_against(req.tags.as_deref(), &rules_snap.allowed_tags())?;
+    let unit_label = normalize_unit_label_against(req.unit_label.as_deref(), &rules_snap.allowed_units())?;
     validate_schedule_json(req.availability_schedule.as_ref())?;
 
     let item_type = match req.item_type.as_deref().unwrap_or("SINGLE").trim().to_ascii_uppercase().as_str() {
@@ -1063,27 +1072,41 @@ pub async fn create_item(
             "Add at least one active variation when variations are enabled.",
         ));
     }
+    let gst_rate_bps = req.gst_rate_bps.unwrap_or(500);
+    if !rules_snap.is_valid_gst_rate_bps(gst_rate_bps, today_ist()) {
+        return Err(AppError::bad_request(
+            "INVALID_GST_RATE",
+            format!("Tax rate {gst_rate_bps} bps does not match any active tax slab."),
+        ));
+    }
     let is_avail = req.is_available.unwrap_or(true);
     let turn_on = if is_avail { None } else { req.auto_turn_on_at };
     let id = new_id();
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    let tenant_channels: Vec<String> = sqlx::query_scalar(
+        "SELECT upper(code) FROM order_channels WHERE tenant_id = $1 AND is_active = TRUE ORDER BY display_order",
+    )
+    .bind(user.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let order_types = normalize_order_types_against(req.order_types.as_deref(), &tenant_channels)?;
     sqlx::query(
         r#"
         INSERT INTO menu_items
           (id, tenant_id, outlet_id, category_id, name, short_code, description, image_url,
            item_type, item_kind, dietary_type, tags, order_types, prep_time_minutes,
            allow_decimals, unit_label, base_price_minor, packing_charge_minor, packing_charge_mode,
-           tax_group_id, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
-           external_code, has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
+           gst_rate_bps, is_tax_inclusive, hsn_sac_code, kitchen_station, availability_schedule,
+           has_variations, has_variation_addons, is_favorite, is_discountable, is_open_price,
            is_available, auto_turn_on_at, display_order, is_active, version)
         VALUES
           ($1, $2, $3, $4, $5, $6, $7, $8,
            $9, $10, $11, $12, $13, $14,
            $15, $16, $17, $18, $19,
            $20, $21, $22, $23, $24,
-           $25, $26, $27, $28, $29, $30,
-           $31, $32, $33, $34, 1)
+           $25, $26, $27, $28, $29,
+           $30, $31, $32, $33, 1)
         "#,
     )
     .bind(id)
@@ -1105,12 +1128,11 @@ pub async fn create_item(
     .bind(req.base_price_minor)
     .bind(req.packing_charge_minor.unwrap_or(0).max(0))
     .bind(cc_mode)
-    .bind(req.tax_group_id)
+    .bind(gst_rate_bps)
     .bind(req.is_tax_inclusive)
     .bind(req.hsn_sac_code.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(req.kitchen_station.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("KITCHEN"))
     .bind(&req.availability_schedule)
-    .bind(req.external_code.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(has_variations)
     .bind(has_variation_addons)
     .bind(req.is_favorite.unwrap_or(false))
@@ -1134,6 +1156,7 @@ pub async fn create_item(
         req.variations.as_deref(),
         req.addon_groups.as_deref(),
         req.menu_item_combo_groups.as_deref(),
+        &rules_snap,
     )
     .await?;
 
@@ -1186,10 +1209,10 @@ pub async fn update_item(
     if req.base_price_minor < 0 {
         return Err(AppError::bad_request("INVALID_PRICE", "Price cannot be negative."));
     }
+    let rules_snap = state.rules.read().await.clone();
     let dietary = normalize_dietary_type(req.dietary_type.as_deref())?;
-    let tags = normalize_tags(req.tags.as_deref())?;
-    let order_types = normalize_order_types(req.order_types.as_deref())?;
-    let unit_label = normalize_unit_label(req.unit_label.as_deref())?;
+    let tags = normalize_tags_against(req.tags.as_deref(), &rules_snap.allowed_tags())?;
+    let unit_label = normalize_unit_label_against(req.unit_label.as_deref(), &rules_snap.allowed_units())?;
     validate_schedule_json(req.availability_schedule.as_ref())?;
 
     let item_type = match req.item_type.as_deref().unwrap_or("SINGLE").trim().to_ascii_uppercase().as_str() {
@@ -1209,10 +1232,29 @@ pub async fn update_item(
     };
     let has_variations = req.has_variations.unwrap_or(false);
     let has_variation_addons = has_variations && req.has_variation_addons.unwrap_or(false);
+    let gst_rate_bps = match req.gst_rate_bps {
+        Some(bps) => {
+            if !rules_snap.is_valid_gst_rate_bps(bps, today_ist()) {
+                return Err(AppError::bad_request(
+                    "INVALID_GST_RATE",
+                    format!("Tax rate {bps} bps does not match any active tax slab."),
+                ));
+            }
+            Some(bps)
+        }
+        None => None,
+    };
     let is_avail = req.is_available.unwrap_or(true);
     let turn_on = if is_avail { None } else { req.auto_turn_on_at };
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    let tenant_channels: Vec<String> = sqlx::query_scalar(
+        "SELECT upper(code) FROM order_channels WHERE tenant_id = $1 AND is_active = TRUE ORDER BY display_order",
+    )
+    .bind(user.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let order_types = normalize_order_types_against(req.order_types.as_deref(), &tenant_channels)?;
     let outlet_id: Option<Uuid> = sqlx::query_scalar(
         r#"
         UPDATE menu_items SET
@@ -1232,21 +1274,20 @@ pub async fn update_item(
           base_price_minor       = $15,
           packing_charge_minor = COALESCE($16, packing_charge_minor),
           packing_charge_mode  = $17,
-          tax_group_id           = $18,
+          gst_rate_bps           = COALESCE($18, gst_rate_bps),
           is_tax_inclusive = $19,
           hsn_sac_code           = $20,
           kitchen_station        = $21,
           availability_schedule          = $22,
-          external_code          = $23,
-          has_variations         = $24,
-          has_variation_addons   = $25,
-          is_favorite            = COALESCE($26, is_favorite),
-          is_discountable        = COALESCE($27, is_discountable),
-          is_open_price          = COALESCE($28, is_open_price),
-          is_available           = $29,
-          auto_turn_on_at        = $30,
-          display_order          = COALESCE($31, display_order),
-          is_active              = COALESCE($32, is_active),
+          has_variations         = $23,
+          has_variation_addons   = $24,
+          is_favorite            = COALESCE($25, is_favorite),
+          is_discountable        = COALESCE($26, is_discountable),
+          is_open_price          = COALESCE($27, is_open_price),
+          is_available           = $28,
+          auto_turn_on_at        = $29,
+          display_order          = COALESCE($30, display_order),
+          is_active              = COALESCE($31, is_active),
           version                = version + 1
         WHERE id = $1
         RETURNING outlet_id
@@ -1269,12 +1310,11 @@ pub async fn update_item(
     .bind(req.base_price_minor)
     .bind(req.packing_charge_minor)
     .bind(cc_mode)
-    .bind(req.tax_group_id)
+    .bind(gst_rate_bps)
     .bind(req.is_tax_inclusive)
     .bind(req.hsn_sac_code.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(req.kitchen_station.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("KITCHEN"))
     .bind(&req.availability_schedule)
-    .bind(req.external_code.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(has_variations)
     .bind(has_variation_addons)
     .bind(req.is_favorite)
@@ -1302,6 +1342,7 @@ pub async fn update_item(
         req.variations.as_deref(),
         req.addon_groups.as_deref(),
         req.menu_item_combo_groups.as_deref(),
+        &rules_snap,
     )
     .await?;
 

@@ -16,9 +16,7 @@ use crate::routes::admin_licenses::{apply_plan_tx, ActivateOrRenewRequest};
 use crate::routes::outlets_billing::LicenseTransactionDto;
 use crate::services::station_ops::{ensure_master_station_tx, fetch_station_dto, list_station_events};
 use crate::services::licensing::{fetch_outlet_license, parse_license_status, LicenseSummary};
-use crate::services::provisioning::{
-    ensure_outlet_owner_staff_tx, generate_owner_email, generate_temp_password,
-};
+use crate::services::provisioning::{generate_owner_email, generate_temp_password};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -42,8 +40,6 @@ pub struct CreateRestaurantRequest {
 pub struct CreateRestaurantCredentials {
     pub email: String,
     pub temp_password: String,
-    pub staff_username: String,
-    pub staff_password: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -805,17 +801,6 @@ pub async fn create_restaurant(
     // Create the permanent canonical Master Station identity (MS-{outlet_code})
     let _ = ensure_master_station_tx(&mut tx, tenant_id, outlet_id, &outlet_code).await?;
 
-    // Automatically create the initial Owner POS staff account with a temporary password.
-    let staff = ensure_outlet_owner_staff_tx(
-        &mut tx,
-        tenant_id,
-        outlet_id,
-        owner_name,
-        Some(&phone),
-        None,
-    )
-    .await?;
-
     let license = fetch_outlet_license(&mut tx, outlet_id).await?.into_summary(now);
 
     record_audit(
@@ -830,7 +815,6 @@ pub async fn create_restaurant(
         serde_json::json!({
             "outlet_code": outlet_code,
             "email": email,
-            "staff_username": staff.username,
             "plan_code": license.plan_code,
         }),
         ip.as_deref(),
@@ -851,8 +835,6 @@ pub async fn create_restaurant(
             credentials: CreateRestaurantCredentials {
                 email,
                 temp_password,
-                staff_username: staff.username,
-                staff_password: staff.generated_password.unwrap_or_default(),
             },
         }),
     ))

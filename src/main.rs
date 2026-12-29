@@ -191,11 +191,6 @@ fn build_router(state: AppState) -> Router {
             "/outlets/{id}/inventory/stock-counts",
             get(routes::inventory::list_stock_counts).post(routes::inventory::create_stock_count),
         )
-        .route(
-            "/inventory/transfers",
-            get(routes::inventory::list_transfers).post(routes::inventory::create_and_dispatch_transfer),
-        )
-        .route("/inventory/transfers/{id}/receive", post(routes::inventory::receive_transfer))
         .route("/outlets/{id}/reports/cogs", get(routes::inventory::get_cogs_report))
         .route("/outlets/{id}/reports/stock-valuation", get(routes::inventory::get_stock_valuation))
         .route(
@@ -232,8 +227,7 @@ fn build_router(state: AppState) -> Router {
         .route("/master-station/sync/push", post(routes::pos_sync::sync_push))
         .route("/master-station/menu/availability", post(routes::catalog::device_set_item_availability))
         .route("/master-station/unlink", post(routes::master_station::unlink_self))
-        // Outlet-Owned Petpooja-Style Menu, Variations, Add-ons, Combos & Floorplan
-        .route("/ho/overview", get(routes::outlets::ho_overview))
+        // Outlet-Owned Menu, Variations, Add-ons, Combos & Floorplan
         .route("/outlets/{id}/complete-setup", post(routes::outlets::complete_outlet_setup))
         .route(
             "/outlets/{id}/clone-from/{source_id}",
@@ -285,7 +279,7 @@ fn build_router(state: AppState) -> Router {
             "/outlets/{id}/items/{item_id}/prices",
             axum::routing::put(routes::catalog::replace_item_price_overrides),
         )
-        .route("/outlets/{id}/staff", get(routes::outlet_config::list_outlet_staff))
+        .route("/outlets/{id}/staff", get(routes::staff_rbac::list_outlet_staff))
         .route(
             "/outlets/{id}/channels",
             get(routes::outlet_config::get_outlet_channels)
@@ -306,6 +300,10 @@ fn build_router(state: AppState) -> Router {
             "/sections/{id}",
             patch(routes::floorplan::update_section).delete(routes::floorplan::delete_section),
         )
+        .route(
+            "/sections/{id}/tables-active",
+            post(routes::floorplan::set_section_tables_active),
+        )
         .route("/outlets/{id}/tables", post(routes::floorplan::create_table))
         .route("/outlets/{id}/tables/bulk", post(routes::floorplan::bulk_create_tables))
         .route(
@@ -320,26 +318,30 @@ fn build_router(state: AppState) -> Router {
             "/tables/{id}",
             patch(routes::floorplan::update_table).delete(routes::floorplan::delete_table),
         )
-        // Outlet Billing Settings, Tax Groups, Roles & Staff PINs
+        // Outlet Billing Settings, Permissions, Roles & Staff
         .route(
             "/outlets/{id}/settings",
             get(routes::outlet_config::get_outlet_settings)
                 .put(routes::outlet_config::update_outlet_settings),
         )
-        .route("/roles", get(routes::outlet_config::list_roles))
+        .route("/permissions", get(routes::staff_rbac::list_permissions))
         .route(
-            "/tax-groups",
-            get(routes::outlet_config::list_tax_groups)
-                .post(routes::outlet_config::create_tax_group),
+            "/roles",
+            get(routes::staff_rbac::list_roles).post(routes::staff_rbac::create_role),
         )
+        .route("/roles/reorder", put(routes::staff_rbac::reorder_roles))
+        .route(
+            "/roles/{id}",
+            patch(routes::staff_rbac::update_role).delete(routes::staff_rbac::delete_role),
+        )
+        .route("/config/rules", get(routes::config::get_public_rules))
         .route(
             "/staff",
-            get(routes::outlet_config::list_staff)
-                .post(routes::outlet_config::create_staff),
+            get(routes::staff_rbac::list_staff).post(routes::staff_rbac::create_staff),
         )
         .route(
             "/staff/{id}",
-            patch(routes::outlet_config::update_staff).delete(routes::outlet_config::delete_staff),
+            patch(routes::staff_rbac::update_staff).delete(routes::staff_rbac::delete_staff),
         )
         // Super-Admin Panel
         .route("/admin/overview", get(routes::admin::overview))
@@ -365,7 +367,17 @@ fn build_router(state: AppState) -> Router {
         .route("/admin/plans/{id}", patch(routes::admin::update_plan))
         .route("/admin/audit-logs", get(routes::admin::list_audit_logs))
         .route("/admin/sync/dead-letters", get(routes::admin::list_sync_dead_letters))
-        .route("/admin/sync/dead-letters/{id}", delete(routes::admin::dismiss_sync_dead_letter));
+        .route("/admin/sync/dead-letters/{id}", delete(routes::admin::dismiss_sync_dead_letter))
+        .route(
+            "/admin/tax-slabs",
+            get(routes::config::admin_list_tax_slabs).post(routes::config::admin_create_tax_slab),
+        )
+        .route(
+            "/admin/tax-slabs/{code}",
+            patch(routes::config::admin_update_tax_slab),
+        )
+        .route("/admin/rules", get(routes::config::admin_list_rules))
+        .route("/admin/rules/{key}", put(routes::config::admin_update_rule));
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -413,11 +425,14 @@ async fn main() -> Result<()> {
     let pool = create_pool(&config.database_url).await?;
     run_migrations(&pool).await?;
 
+    let loaded_rules = services::rules::PlatformRulesSnapshot::load_from_db(&pool).await
+        .map_err(|e| anyhow::anyhow!("Failed to load platform rules: {}", e.message))?;
     let (outlet_events, _) = tokio::sync::broadcast::channel(256);
     let state = AppState {
         db: pool,
         config: config.clone(),
         outlet_events,
+        rules: Arc::new(tokio::sync::RwLock::new(loaded_rules)),
     };
     bootstrap_super_admin(&state).await?;
 

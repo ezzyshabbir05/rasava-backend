@@ -47,7 +47,6 @@ pub struct OutletDto {
     pub legal_name: String,
     pub outlet_type: String,
     pub setup_completed_at: Option<DateTime<Utc>>,
-    pub setup_step: i16,
     pub gstin: Option<String>,
     pub gst_state_code: Option<String>,
     pub pan_number: Option<String>,
@@ -59,8 +58,6 @@ pub struct OutletDto {
     pub pincode: String,
     pub phone: String,
     pub email: Option<String>,
-    pub timezone: String,
-    pub fiscal_year_start_month: i16,
     pub day_cutoff_hour: i16,
     pub is_active: bool,
     pub master_station_code: String,
@@ -79,7 +76,6 @@ struct OutletRawRow {
     legal_name: String,
     outlet_type: String,
     setup_completed_at: Option<DateTime<Utc>>,
-    setup_step: i16,
     gstin: Option<String>,
     gst_state_code: Option<String>,
     pan_number: Option<String>,
@@ -91,8 +87,6 @@ struct OutletRawRow {
     pincode: String,
     phone: String,
     email: Option<String>,
-    timezone: String,
-    fiscal_year_start_month: i16,
     day_cutoff_hour: i16,
     is_active: bool,
     master_station_code: String,
@@ -158,21 +152,8 @@ pub struct CompleteOutletSetupRequest {
     pub rounding_mode: Option<String>,
     pub invoice_number_template: Option<String>,
     pub kot_prefix: Option<String>,
-    pub require_approval_for_cancel: Option<bool>,
-    pub require_approval_for_reprint: Option<bool>,
     // Optional enabled order channel codes (e.g. ["TAKEAWAY", "DELIVERY"])
     pub enabled_channels: Option<Vec<String>>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct HoOverviewDto {
-    pub total_outlets: i64,
-    pub active_licenses: i64,
-    pub setup_pending_outlets: i64,
-    pub live_master_stations: i64,
-    pub total_staff: i64,
-    pub total_menu_items: i64,
-    pub outlets: Vec<OutletDto>,
 }
 
 async fn load_outlet_dtos(
@@ -183,10 +164,10 @@ async fn load_outlet_dtos(
         SELECT
           o.id, o.tenant_id, o.outlet_code, o.trade_name, o.legal_name,
           o.outlet_type::text AS outlet_type,
-          o.setup_completed_at, o.setup_step,
+          o.setup_completed_at,
           o.gstin::text, o.gst_state_code::text, o.pan_number::text, o.fssai_number::text,
           o.address_line1, o.address_line2, o.city, o.state_name, o.pincode::text,
-          o.phone, o.email::text, o.timezone, o.fiscal_year_start_month, o.day_cutoff_hour,
+          o.phone, o.email::text, o.day_cutoff_hour,
           o.is_active, o.created_at,
           COALESCE(ms.station_code, 'MS-' || o.outlet_code) AS master_station_code,
           COALESCE(ms.status::text, 'UNPAIRED') AS master_station_status
@@ -211,7 +192,6 @@ async fn load_outlet_dtos(
             legal_name: r.legal_name,
             outlet_type: r.outlet_type,
             setup_completed_at: r.setup_completed_at,
-            setup_step: r.setup_step,
             gstin: r.gstin,
             gst_state_code: r.gst_state_code,
             pan_number: r.pan_number,
@@ -223,8 +203,6 @@ async fn load_outlet_dtos(
             pincode: r.pincode,
             phone: r.phone,
             email: r.email,
-            timezone: r.timezone,
-            fiscal_year_start_month: r.fiscal_year_start_month,
             day_cutoff_hour: r.day_cutoff_hour,
             is_active: r.is_active,
             master_station_code: r.master_station_code,
@@ -245,41 +223,6 @@ pub async fn list_outlets(
     let out = load_outlet_dtos(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(out))
-}
-
-pub async fn ho_overview(
-    State(state): State<AppState>,
-    user: TenantUser,
-) -> AppResult<Json<HoOverviewDto>> {
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let outlets = load_outlet_dtos(&mut tx).await?;
-    let total_staff: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM staff_members WHERE tenant_id = $1 AND is_active = TRUE",
-    )
-    .bind(user.tenant_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let total_menu_items: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM menu_items WHERE tenant_id = $1 AND is_active = TRUE",
-    )
-    .bind(user.tenant_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-
-    let active_licenses = outlets.iter().filter(|o| o.license.allows_pos_access).count() as i64;
-    let setup_pending_outlets = outlets.iter().filter(|o| o.setup_completed_at.is_none()).count() as i64;
-    let live_master_stations = outlets.iter().filter(|o| o.master_station_status == "ACTIVE").count() as i64;
-
-    Ok(Json(HoOverviewDto {
-        total_outlets: outlets.len() as i64,
-        active_licenses,
-        setup_pending_outlets,
-        live_master_stations,
-        total_staff,
-        total_menu_items,
-        outlets,
-    }))
 }
 
 pub async fn create_outlet(
@@ -376,15 +319,6 @@ pub async fn create_outlet(
 
     ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
     let (_, master_station_code) = ensure_master_station_tx(&mut tx, user.tenant_id, outlet_id, &raw_code).await?;
-    let _ = crate::services::provisioning::ensure_outlet_owner_staff_tx(
-        &mut tx,
-        user.tenant_id,
-        outlet_id,
-        req.trade_name.trim(),
-        Some(&phone),
-        None,
-    )
-    .await?;
 
     if let Some(source_id) = req.clone_from_outlet_id {
         let opts = req.clone_options.unwrap_or_default();
@@ -423,7 +357,6 @@ pub async fn create_outlet(
             legal_name: req.legal_name.trim().to_string(),
             outlet_type: outlet_type.to_string(),
             setup_completed_at: None,
-            setup_step: 0,
             gstin,
             gst_state_code,
             pan_number,
@@ -435,8 +368,6 @@ pub async fn create_outlet(
             pincode,
             phone,
             email: req.email.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-            timezone: "Asia/Kolkata".to_string(),
-            fiscal_year_start_month: 4,
             day_cutoff_hour: cutoff,
             is_active: true,
             master_station_code,
@@ -654,14 +585,16 @@ pub async fn complete_outlet_setup(
         Some(_) => return Err(AppError::bad_request("INVALID_TAX_MODE", "Invalid tax pricing mode.")),
         None => None,
     };
+    let rules_snap = state.rules.read().await.clone();
     let round_off = match req.rounding_mode.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
-        Some(v) if matches!(v.as_str(), "NEAREST_WHOLE" | "NEAREST_HALF" | "NONE") => Some(v),
-        Some(_) => return Err(AppError::bad_request("INVALID_ROUND_OFF", "Invalid round-off mode.")),
+        Some(v) if rules_snap.is_valid_rounding_mode(&v) => Some(v),
+        Some(_) => return Err(AppError::bad_request("INVALID_ROUND_OFF", "Unsupported rounding mode.")),
         None => None,
     };
+    let max_tpl_len = rules_snap.invoice_template_max_length();
     let invoice_tpl = match req.invoice_number_template.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(v) if (4..=24).contains(&v.chars().count()) => Some(v.to_string()),
-        Some(_) => return Err(AppError::bad_request("INVALID_TEMPLATE", "Invoice number template must be 4–24 characters.")),
+        Some(v) if (4..=max_tpl_len).contains(&v.chars().count()) => Some(v.to_string()),
+        Some(_) => return Err(AppError::bad_request("INVALID_TEMPLATE", format!("Invoice number template must be 4–{max_tpl_len} characters."))),
         None => None,
     };
     let kot_prefix = req.kot_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -696,8 +629,7 @@ pub async fn complete_outlet_setup(
               pincode            = $11,
               phone              = COALESCE($12, phone),
               day_cutoff_hour    = COALESCE($13, day_cutoff_hour),
-              setup_completed_at = now(),
-              setup_step         = 4
+              setup_completed_at = now()
             WHERE id = $1
             "#,
         )
@@ -728,8 +660,7 @@ pub async fn complete_outlet_setup(
               state_name      = $7,
               pincode         = $8,
               phone           = COALESCE($9, phone),
-              day_cutoff_hour = COALESCE($10, day_cutoff_hour),
-              setup_step      = 4
+              day_cutoff_hour = COALESCE($10, day_cutoff_hour)
             WHERE id = $1
             "#,
         )
@@ -755,8 +686,6 @@ pub async fn complete_outlet_setup(
           rounding_mode                       = COALESCE($4, rounding_mode),
           invoice_number_template              = COALESCE($5, invoice_number_template),
           kot_prefix                           = COALESCE($6, kot_prefix),
-          require_approval_for_cancel  = COALESCE($7, require_approval_for_cancel),
-          require_approval_for_reprint = COALESCE($8, require_approval_for_reprint),
           version                              = version + 1
         WHERE outlet_id = $1
         "#,
@@ -767,8 +696,6 @@ pub async fn complete_outlet_setup(
     .bind(round_off.as_deref())
     .bind(invoice_tpl.as_deref())
     .bind(kot_prefix)
-    .bind(req.require_approval_for_cancel)
-    .bind(req.require_approval_for_reprint)
     .execute(&mut *tx)
     .await?;
 
