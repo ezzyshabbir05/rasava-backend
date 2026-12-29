@@ -98,8 +98,8 @@ pub async fn ho_reports_summary(
 
     let cogs_rows: Vec<(Uuid, i64)> = sqlx::query_as(
         r#"
-        SELECT outlet_id, COALESCE(SUM(CASE WHEN movement_type = 'SALE_DEDUCTION' THEN cost_minor WHEN movement_type = 'REFUND_REVERSAL' THEN -cost_minor ELSE 0 END), 0)::bigint
-        FROM stock_movements
+        SELECT outlet_id, COALESCE(SUM(CASE WHEN movement_type = 'SALE_DEPLETION' THEN total_cost_minor WHEN movement_type = 'REFUND_RESTOCK' THEN -total_cost_minor ELSE 0 END), 0)::bigint
+        FROM stock_ledger
         WHERE created_at >= $1 AND created_at < $2
         GROUP BY outlet_id
         "#,
@@ -213,7 +213,7 @@ pub async fn ho_audit_feed(
         FROM pos_audit_logs l
         JOIN outlets o ON o.id = l.outlet_id
         WHERE l.created_at >= $1 AND l.created_at < $2
-          AND l.action IN ('VOID_ITEM', 'COMP_ITEM', 'ORDER_DISCOUNT', 'REPRINT', 'BILL_REPRINT', 'CANCEL_INVOICE', 'REOPEN_ORDER', 'REOPEN_TABLE', 'CHANGE_TENDER', 'CREDIT_NOTE', 'INVOICE_REFUNDED', 'MERGE_ORDER', 'TRANSFER_ITEMS')
+          AND l.action IN ('VOID_ITEM', 'COMP_ITEM', 'ORDER_DISCOUNT', 'CHARGE_WAIVED', 'ESTIMATE_REPRINTED', 'REPRINT', 'BILL_REPRINT', 'CANCEL_INVOICE', 'REOPEN_ORDER', 'REOPEN_TABLE', 'CHANGE_TENDER', 'CREDIT_NOTE', 'INVOICE_REFUNDED', 'MERGE_ORDER', 'TRANSFER_ITEMS')
         ORDER BY l.created_at DESC
         LIMIT 200
         "#,
@@ -301,6 +301,18 @@ pub async fn get_gstr1_report(
         let ist = FixedOffset::east_opt(5 * 3600 + 1800).expect("IST");
         let date_str = created_at.with_timezone(&ist).format("%d-%m-%Y").to_string();
 
+        if status == "CANCELLED" {
+            if inv_type != "CREDIT_NOTE" {
+                doc_total += 1;
+                if doc_min.is_none() {
+                    doc_min = Some(inv_no.clone());
+                }
+                doc_max = Some(inv_no.clone());
+                doc_cancelled += 1;
+            }
+            continue;
+        }
+
         if inv_type == "CREDIT_NOTE" {
             cn_count += 1;
             let entry = json!({
@@ -308,7 +320,7 @@ pub async fn get_gstr1_report(
                 "note_date": date_str,
                 "original_invoice_number": orig_no,
                 "buyer_gstin": buyer_gstin,
-                "taxable_minor": subtotal,
+                "taxable_minor": (grand - tax_total).max(0),
                 "tax_minor": tax_total,
                 "note_value_minor": grand,
             });
@@ -325,17 +337,32 @@ pub async fn get_gstr1_report(
             doc_min = Some(inv_no.clone());
         }
         doc_max = Some(inv_no.clone());
-        if status == "CANCELLED" {
-            doc_cancelled += 1;
-            continue;
-        }
 
-        // Compute combined rate bps for invoice
+        // Compute net taxable value (works accurately for both INCLUSIVE and EXCLUSIVE pricing modes).
+        let taxable_value = (grand - tax_total).max(0);
+        // Derive effective invoice rate (without summing CGST+SGST rate_bps twice per slab).
         let mut combined_rate_bps = 0i64;
         if let Some(arr) = breakdown.as_array() {
+            let mut seen_rates = std::collections::BTreeSet::new();
+            let mut cgst_sgst_total_bps = 0i64;
             for e in arr {
-                combined_rate_bps += e.get("rate_bps").and_then(|v| v.as_i64()).unwrap_or(0);
+                let code = e.get("code").or_else(|| e.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_ascii_uppercase();
+                let rb = e.get("rate_bps").and_then(|v| v.as_i64()).unwrap_or(0);
+                if rb <= 0 { continue; }
+                if code.contains("CGST") || code.contains("SGST") || code.contains("IGST") {
+                    if seen_rates.insert((code, rb)) {
+                        cgst_sgst_total_bps += rb;
+                    }
+                } else {
+                    combined_rate_bps = combined_rate_bps.max(rb);
+                }
             }
+            if combined_rate_bps == 0 {
+                combined_rate_bps = cgst_sgst_total_bps;
+            }
+        }
+        if combined_rate_bps == 0 && taxable_value > 0 && tax_total > 0 {
+            combined_rate_bps = ((tax_total as i128 * 10_000 + taxable_value as i128 / 2) / taxable_value as i128) as i64;
         }
 
         if supply == "B2B" && let Some(ref bg) = buyer_gstin {
@@ -345,20 +372,30 @@ pub async fn get_gstr1_report(
                 "buyer_gstin": bg,
                 "place_of_supply": bg.get(0..2).unwrap_or(&outlet_state),
                 "rate_pct": combined_rate_bps as f64 / 100.0,
-                "taxable_minor": subtotal,
+                "taxable_minor": taxable_value,
                 "tax_minor": tax_total,
                 "invoice_value_minor": grand,
             }));
         } else {
             let slot = b2cs_map.entry((outlet_state.clone(), combined_rate_bps)).or_insert((0, 0));
-            slot.0 += subtotal;
+            slot.0 += taxable_value;
             slot.1 += tax_total;
         }
 
         if let Some(lines) = line_items.as_array() {
             for ln in lines {
+                if ln.get("is_complimentary").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    continue;
+                }
                 let qty_th = ln.get("quantity_thousandths").and_then(|v| v.as_i64()).unwrap_or(0);
-                let amt = ln.get("amount_minor").and_then(|v| v.as_i64()).unwrap_or(0);
+                let amt = ln.get("taxable_minor")
+                    .or_else(|| ln.get("amount_minor"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let line_rate = ln.get("tax_rate_bps")
+                    .and_then(|v| v.as_i64())
+                    .filter(|&r| r >= 0)
+                    .unwrap_or(combined_rate_bps);
                 let item_name = ln.get("item_name").and_then(|v| v.as_str()).unwrap_or("Item");
                 let explicit_hsn = ln.get("menu_item_id")
                     .and_then(|v| v.as_str())
@@ -374,8 +411,8 @@ pub async fn get_gstr1_report(
                         "applied_code": hsn_code,
                     }));
                 }
-                let line_tax = (amt as i128 * combined_rate_bps as i128 / 10_000) as i64;
-                let slot = hsn_map.entry((hsn_code, combined_rate_bps)).or_insert((0, 0, 0, 0));
+                let line_tax = ((amt as i128 * line_rate as i128 + 5000) / 10_000) as i64;
+                let slot = hsn_map.entry((hsn_code, line_rate)).or_insert((0, 0, 0, 0));
                 slot.0 += qty_th;
                 slot.1 += amt;
                 slot.2 += line_tax;
@@ -470,7 +507,7 @@ pub async fn get_leakage_report(
         SELECT actor_name, action, COUNT(*)::bigint
         FROM pos_audit_logs
         WHERE outlet_id = $1 AND created_at >= $2 AND created_at < $3
-          AND action IN ('VOID_ITEM', 'COMP_ITEM', 'ORDER_DISCOUNT', 'REPRINT', 'BILL_REPRINT', 'CANCEL_INVOICE', 'REOPEN_ORDER', 'REOPEN_TABLE', 'CHANGE_TENDER', 'CREDIT_NOTE', 'INVOICE_REFUNDED')
+          AND action IN ('VOID_ITEM', 'COMP_ITEM', 'ORDER_DISCOUNT', 'CHARGE_WAIVED', 'ESTIMATE_REPRINTED', 'REPRINT', 'BILL_REPRINT', 'CANCEL_INVOICE', 'REOPEN_ORDER', 'REOPEN_TABLE', 'CHANGE_TENDER', 'CREDIT_NOTE', 'INVOICE_REFUNDED')
         GROUP BY actor_name, action
         ORDER BY COUNT(*) DESC
         LIMIT 100
@@ -551,18 +588,48 @@ pub async fn get_accounting_export(
     let (from_s, to_s, start, end) = parse_ist_date_range(q.from.as_deref(), q.to.as_deref(), Utc::now())?;
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
 
-    let sales_rows: Vec<(String, i64, i64, i64, i64, i64)> = sqlx::query_as(
+    let sales_rows: Vec<(String, i64, i64, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
         r#"
         SELECT
-          to_char(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS day_ist,
-          COALESCE(SUM(subtotal_minor), 0)::bigint,
-          COALESCE(SUM(discount_minor), 0)::bigint,
-          COALESCE(SUM(charges_minor), 0)::bigint,
-          COALESCE(SUM(tax_minor), 0)::bigint,
-          COALESCE(SUM(grand_total_minor), 0)::bigint
-        FROM invoices
-        WHERE outlet_id = $1 AND status <> 'CANCELLED' AND invoice_type <> 'CREDIT_NOTE'
-          AND created_at >= $2 AND created_at < $3
+          to_char(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS day_ist,
+          COALESCE(SUM(i.subtotal_minor), 0)::bigint,
+          COALESCE(SUM(i.discount_minor), 0)::bigint,
+          COALESCE(SUM(i.charges_minor), 0)::bigint,
+          COALESCE(SUM(COALESCE((
+            SELECT SUM(CASE WHEN (elem->>'amount_minor') ~ '^-?[0-9]+$' THEN (elem->>'amount_minor')::bigint ELSE 0 END)
+            FROM jsonb_array_elements(i.charges_breakdown) AS elem
+            WHERE COALESCE((elem->>'waived')::boolean, false) = false
+              AND COALESCE((elem->>'is_taxable')::boolean, false) = true
+          ), 0)), 0)::bigint,
+          COALESCE(SUM(COALESCE((
+            SELECT SUM(CASE WHEN (elem->>'amount_minor') ~ '^-?[0-9]+$' THEN (elem->>'amount_minor')::bigint ELSE 0 END)
+            FROM jsonb_array_elements(i.charges_breakdown) AS elem
+            WHERE COALESCE((elem->>'waived')::boolean, false) = false
+              AND COALESCE((elem->>'is_taxable')::boolean, false) = false
+          ), 0)), 0)::bigint,
+          COALESCE(SUM(i.tax_minor), 0)::bigint,
+          COALESCE(SUM(i.round_off_minor), 0)::bigint,
+          COALESCE(SUM(i.grand_total_minor), 0)::bigint
+        FROM invoices i
+        WHERE i.outlet_id = $1 AND i.status <> 'CANCELLED' AND i.invoice_type <> 'CREDIT_NOTE'
+          AND i.created_at >= $2 AND i.created_at < $3
+        GROUP BY day_ist
+        ORDER BY day_ist ASC
+        "#,
+    )
+    .bind(outlet_id).bind(start).bind(end).fetch_all(&mut *tx).await?;
+
+    let credit_note_rows: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
+        r#"
+        SELECT
+          to_char(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS day_ist,
+          COALESCE(SUM(i.subtotal_minor), 0)::bigint,
+          COALESCE(SUM(i.tax_minor), 0)::bigint,
+          COALESCE(SUM(i.round_off_minor), 0)::bigint,
+          COALESCE(SUM(i.grand_total_minor), 0)::bigint
+        FROM invoices i
+        WHERE i.outlet_id = $1 AND i.status <> 'CANCELLED' AND i.invoice_type = 'CREDIT_NOTE'
+          AND i.created_at >= $2 AND i.created_at < $3
         GROUP BY day_ist
         ORDER BY day_ist ASC
         "#,
@@ -572,9 +639,9 @@ pub async fn get_accounting_export(
     let purchase_rows: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(
         r#"
         SELECT to_char(g.received_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD'),
-               s.name, g.subtotal_minor, g.tax_minor, g.total_minor
+               COALESCE(s.name, 'Direct Market Purchase'), g.subtotal_minor, g.tax_minor, g.total_minor
         FROM goods_receipt_notes g
-        JOIN suppliers s ON s.id = g.supplier_id
+        LEFT JOIN suppliers s ON s.id = g.supplier_id
         WHERE g.outlet_id = $1 AND g.received_at >= $2 AND g.received_at < $3
         ORDER BY g.received_at ASC
         "#,
@@ -583,10 +650,9 @@ pub async fn get_accounting_export(
     tx.commit().await?;
 
     let mut journal_rows = Vec::new();
-    for (day, subtotal, discount, charges, tax, grand) in sales_rows {
+    for (day, subtotal, discount, charges, taxable_charges, non_taxable_charges, tax, round_off, grand) in sales_rows {
         let cgst = tax / 2;
         let sgst = tax - cgst;
-        let round_off = grand - (subtotal - discount + charges + tax);
         journal_rows.push(json!({
             "date": day,
             "voucher_type": "Sales",
@@ -594,10 +660,30 @@ pub async fn get_accounting_export(
             "subtotal_minor": subtotal,
             "discount_minor": discount,
             "charges_minor": charges,
+            "taxable_charges_minor": taxable_charges,
+            "non_taxable_charges_minor": non_taxable_charges,
             "cgst_minor": cgst,
             "sgst_minor": sgst,
             "round_off_minor": round_off,
             "total_minor": grand,
+        }));
+    }
+    for (day, subtotal, tax, round_off, grand) in credit_note_rows {
+        let cgst = tax / 2;
+        let sgst = tax - cgst;
+        journal_rows.push(json!({
+            "date": day,
+            "voucher_type": "Credit Note",
+            "ledger_name": "Sales Returns",
+            "subtotal_minor": -subtotal,
+            "discount_minor": 0,
+            "charges_minor": 0,
+            "taxable_charges_minor": 0,
+            "non_taxable_charges_minor": 0,
+            "cgst_minor": -cgst,
+            "sgst_minor": -sgst,
+            "round_off_minor": -round_off,
+            "total_minor": -grand,
         }));
     }
     for (day, supplier, subtotal, tax, total) in purchase_rows {
@@ -608,6 +694,8 @@ pub async fn get_accounting_export(
             "subtotal_minor": subtotal,
             "discount_minor": 0,
             "charges_minor": 0,
+            "taxable_charges_minor": 0,
+            "non_taxable_charges_minor": 0,
             "cgst_minor": tax / 2,
             "sgst_minor": tax - (tax / 2),
             "round_off_minor": 0,

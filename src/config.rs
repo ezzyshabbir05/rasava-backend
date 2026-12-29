@@ -23,10 +23,6 @@ pub struct AppConfig {
     pub license_public_key_b64: String,
     pub min_pos_app_version: String,
     pub latest_pos_app_version: String,
-    pub bootstrap_admin_email: Option<String>,
-    pub bootstrap_admin_password: Option<String>,
-    pub bootstrap_admin_name: String,
-    pub owner_email_domain: String,
 }
 
 impl AppConfig {
@@ -104,20 +100,6 @@ impl AppConfig {
         let latest_pos_app_version =
             env::var("LATEST_POS_APP_VERSION").unwrap_or_else(|_| "0.1.0".to_string()).trim().to_string();
 
-        let bootstrap_admin_email = env::var("BOOTSTRAP_ADMIN_EMAIL")
-            .ok()
-            .map(|s| s.trim().to_lowercase())
-            .filter(|s| !s.is_empty());
-        let bootstrap_admin_password = env::var("BOOTSTRAP_ADMIN_PASSWORD")
-            .ok()
-            .filter(|s| !s.is_empty());
-        let bootstrap_admin_name = env::var("BOOTSTRAP_ADMIN_NAME")
-            .unwrap_or_else(|_| "Rasava Super Admin".to_string());
-        let owner_email_domain = env::var("OWNER_EMAIL_DOMAIN")
-            .unwrap_or_else(|_| "rasava.in".to_string())
-            .trim()
-            .to_lowercase();
-
         Ok(Self {
             bind_addr,
             database_url,
@@ -135,10 +117,6 @@ impl AppConfig {
             license_public_key_b64,
             min_pos_app_version,
             latest_pos_app_version,
-            bootstrap_admin_email,
-            bootstrap_admin_password,
-            bootstrap_admin_name,
-            owner_email_domain,
         })
     }
 }

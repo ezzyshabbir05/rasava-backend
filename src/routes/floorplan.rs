@@ -32,8 +32,6 @@ pub struct FloorSectionDto {
     pub id: Uuid,
     pub outlet_id: Uuid,
     pub name: String,
-    pub service_charge_enabled: bool,
-    pub service_charge_bps: i32,
     pub display_order: i16,
     pub is_active: bool,
     pub version: i64,
@@ -77,7 +75,6 @@ pub struct FloorplanSummaryDto {
     pub active_tables: i64,
     pub total_seats: i64,
     pub active_seats: i64,
-    pub service_charge_sections: i64,
     pub tables_with_active_orders: i64,
 }
 
@@ -99,8 +96,6 @@ pub struct FloorplanResponse {
 #[derive(Debug, Deserialize)]
 pub struct CreateSectionRequest {
     pub name: String,
-    pub service_charge_enabled: Option<bool>,
-    pub service_charge_bps: Option<i32>,
     pub display_order: Option<i16>,
     pub is_active: Option<bool>,
 }
@@ -108,10 +103,19 @@ pub struct CreateSectionRequest {
 #[derive(Debug, Deserialize)]
 pub struct UpdateSectionRequest {
     pub name: Option<String>,
-    pub service_charge_enabled: Option<bool>,
-    pub service_charge_bps: Option<i32>,
     pub display_order: Option<i16>,
+    pub is_active: Option<bool>,
     pub expected_version: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetSectionTablesActiveRequest {
+    pub is_active: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SetSectionTablesActiveResponse {
+    pub affected: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,19 +216,6 @@ fn normalize_seat_capacity(raw: i16, max_cap: i16) -> AppResult<i16> {
         ));
     }
     Ok(raw)
-}
-
-fn normalize_service_charge(enabled: bool, bps: i32, max_bps: i32) -> AppResult<(bool, i32)> {
-    if !enabled {
-        return Ok((false, 0));
-    }
-    if !(0..=max_bps).contains(&bps) {
-        return Err(AppError::bad_request(
-            "INVALID_SERVICE_CHARGE",
-            format!("Service charge must be between 0% and {}%.", max_bps / 100),
-        ));
-    }
-    Ok((true, bps))
 }
 
 fn generate_bulk_codes(prefix_raw: &str, start_num: i16, end_num: i16, zero_pad: bool, max_batch: i16) -> AppResult<Vec<String>> {
@@ -441,7 +432,7 @@ pub async fn load_tables_bundle(
 ) -> AppResult<TablesBundle> {
     let sections = sqlx::query_as::<_, FloorSectionDto>(
         r#"
-        SELECT id, outlet_id, name, service_charge_enabled, service_charge_bps, display_order, is_active, version
+        SELECT id, outlet_id, name, display_order, is_active, version
         FROM floor_sections
         WHERE outlet_id = $1
         ORDER BY display_order ASC, lower(name) ASC
@@ -523,11 +514,6 @@ pub async fn get_floorplan(
     let mut summary = FloorplanSummaryDto {
         total_sections: bundle.sections.len() as i64,
         active_sections: bundle.sections.iter().filter(|s| s.is_active).count() as i64,
-        service_charge_sections: bundle
-            .sections
-            .iter()
-            .filter(|s| s.is_active && s.service_charge_enabled)
-            .count() as i64,
         ..FloorplanSummaryDto::default()
     };
 
@@ -582,12 +568,6 @@ pub async fn create_section(
         ));
     }
     let name = normalize_section_name(&req.name)?;
-    let limits = state.rules.read().await.floorplan_limits();
-    let (sc_enabled, sc_bps) = normalize_service_charge(
-        req.service_charge_enabled.unwrap_or(false),
-        req.service_charge_bps.unwrap_or(0),
-        limits.max_service_charge_bps,
-    )?;
 
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     ensure_outlet_exists(&mut tx, outlet_id).await?;
@@ -601,18 +581,16 @@ pub async fn create_section(
     let dto = sqlx::query_as::<_, FloorSectionDto>(
         r#"
         INSERT INTO floor_sections
-          (id, tenant_id, outlet_id, name, service_charge_enabled, service_charge_bps, display_order, is_active, version)
+          (id, tenant_id, outlet_id, name, display_order, is_active, version)
         VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, 1)
-        RETURNING id, outlet_id, name, service_charge_enabled, service_charge_bps, display_order, is_active, version
+          ($1, $2, $3, $4, $5, $6, 1)
+        RETURNING id, outlet_id, name, display_order, is_active, version
         "#,
     )
     .bind(new_id())
     .bind(user.tenant_id)
     .bind(outlet_id)
     .bind(&name)
-    .bind(sc_enabled)
-    .bind(sc_bps)
     .bind(display_order)
     .bind(req.is_active.unwrap_or(true))
     .fetch_one(&mut *tx)
@@ -637,7 +615,7 @@ pub async fn update_section(
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     let current = sqlx::query_as::<_, FloorSectionDto>(
         r#"
-        SELECT id, outlet_id, name, service_charge_enabled, service_charge_bps, display_order, is_active, version
+        SELECT id, outlet_id, name, display_order, is_active, version
         FROM floor_sections
         WHERE id = $1
         FOR UPDATE
@@ -668,17 +646,13 @@ pub async fn update_section(
         None => current.name.clone(),
     };
 
-    let next_sc_enabled = req.service_charge_enabled.unwrap_or(current.service_charge_enabled);
-    let raw_sc_bps = req.service_charge_bps.unwrap_or(current.service_charge_bps);
-    let limits = state.rules.read().await.floorplan_limits();
-    let (sc_enabled, sc_bps) = normalize_service_charge(next_sc_enabled, raw_sc_bps, limits.max_service_charge_bps)?;
     let next_order = req.display_order.unwrap_or(current.display_order).max(0);
+    let next_active = req.is_active.unwrap_or(current.is_active);
 
     // Avoid needless cursor bump when nothing changed
     if next_name == current.name
-        && sc_enabled == current.service_charge_enabled
-        && sc_bps == current.service_charge_bps
         && next_order == current.display_order
+        && next_active == current.is_active
     {
         tx.commit().await?;
         return Ok(Json(current));
@@ -687,20 +661,18 @@ pub async fn update_section(
     let dto = sqlx::query_as::<_, FloorSectionDto>(
         r#"
         UPDATE floor_sections SET
-          name                   = $2,
-          service_charge_enabled = $3,
-          service_charge_bps     = $4,
-          display_order          = $5,
-          version                = version + 1
+          name          = $2,
+          display_order = $3,
+          is_active     = $4,
+          version       = version + 1
         WHERE id = $1
-        RETURNING id, outlet_id, name, service_charge_enabled, service_charge_bps, display_order, is_active, version
+        RETURNING id, outlet_id, name, display_order, is_active, version
         "#,
     )
     .bind(section_id)
     .bind(&next_name)
-    .bind(sc_enabled)
-    .bind(sc_bps)
     .bind(next_order)
+    .bind(next_active)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -708,6 +680,66 @@ pub async fn update_section(
     tx.commit().await?;
     state.notify_outlet(dto.outlet_id, "TABLES_UPDATED");
     Ok(Json(dto))
+}
+
+pub async fn set_section_tables_active(
+    State(state): State<AppState>,
+    user: TenantUser,
+    Path(section_id): Path<Uuid>,
+    Json(req): Json<SetSectionTablesActiveRequest>,
+) -> AppResult<Json<SetSectionTablesActiveResponse>> {
+    if !user.role.can_manage_outlet_devices() {
+        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
+    }
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
+    let outlet_id: Uuid =
+        sqlx::query_scalar("SELECT outlet_id FROM floor_sections WHERE id = $1 FOR UPDATE")
+            .bind(section_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::not_found("SECTION_NOT_FOUND", "Floor area not found."))?;
+
+    if !req.is_active {
+        let table_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM dining_tables WHERE outlet_id = $1 AND section_id = $2 AND is_active = TRUE",
+        )
+        .bind(outlet_id)
+        .bind(section_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let active_orders = count_active_orders_for_tables(&mut tx, outlet_id, &table_ids).await?;
+        if active_orders > 0 {
+            return Err(AppError::conflict(
+                "TABLE_HAS_ACTIVE_ORDERS",
+                format!(
+                    "Cannot deactivate tables while {active_orders} active order(s) are open in this area."
+                ),
+            ));
+        }
+    }
+
+    let res = sqlx::query(
+        r#"
+        UPDATE dining_tables
+        SET is_active = $3, version = version + 1
+        WHERE outlet_id = $1 AND section_id = $2 AND is_active IS DISTINCT FROM $3
+        "#,
+    )
+    .bind(outlet_id)
+    .bind(section_id)
+    .bind(req.is_active)
+    .execute(&mut *tx)
+    .await?;
+
+    let affected = res.rows_affected();
+    if affected > 0 {
+        bump_tables_cursor(&mut tx, user.tenant_id, outlet_id).await?;
+    }
+    tx.commit().await?;
+    if affected > 0 {
+        state.notify_outlet(outlet_id, "TABLES_UPDATED");
+    }
+    Ok(Json(SetSectionTablesActiveResponse { affected }))
 }
 
 pub async fn delete_section(
@@ -976,6 +1008,18 @@ pub async fn update_table(
     };
 
     let next_active = req.is_active.unwrap_or(current.is_active);
+    if !next_active && current.is_active {
+        let active_orders =
+            count_active_orders_for_tables(&mut tx, current.outlet_id, &[table_id]).await?;
+        if active_orders > 0 {
+            return Err(AppError::conflict(
+                "TABLE_HAS_ACTIVE_ORDERS",
+                format!(
+                    "Cannot deactivate this table while {active_orders} active order(s) are open. Close the bill first."
+                ),
+            ));
+        }
+    }
 
     if next_section_id == current.section_id
         && next_code == current.table_code
@@ -1049,8 +1093,14 @@ pub async fn reorder_tables(
         ));
     }
 
-    for (idx, tid) in ordered_ids.iter().enumerate() {
-        let order = (idx + 1).min(i16::MAX as usize) as i16;
+    // Update in deterministic UUID order to prevent deadlocks under concurrent reorders.
+    let mut updates: Vec<(Uuid, i16)> = ordered_ids
+        .iter()
+        .enumerate()
+        .map(|(idx, tid)| (*tid, (idx + 1).min(i16::MAX as usize) as i16))
+        .collect();
+    updates.sort_by_key(|(tid, _)| *tid);
+    for (tid, order) in updates {
         sqlx::query(
             "UPDATE dining_tables SET display_order = $2, version = version + 1 WHERE id = $1 AND outlet_id = $3 AND section_id IS NOT DISTINCT FROM $4",
         )
@@ -1133,14 +1183,6 @@ mod tests {
         assert!(normalize_table_code("T 1").is_err());
         assert!(normalize_table_code("T@1").is_err());
         assert!(normalize_table_code(&"A".repeat(17)).is_err());
-    }
-
-    #[test]
-    fn enforces_service_charge_invariant() {
-        assert_eq!(normalize_service_charge(false, 500, DEFAULT_FLOORPLAN_LIMITS.max_service_charge_bps).unwrap(), (false, 0));
-        assert_eq!(normalize_service_charge(true, 500, DEFAULT_FLOORPLAN_LIMITS.max_service_charge_bps).unwrap(), (true, 500));
-        assert!(normalize_service_charge(true, 2600, DEFAULT_FLOORPLAN_LIMITS.max_service_charge_bps).is_err());
-        assert!(normalize_service_charge(true, -1, DEFAULT_FLOORPLAN_LIMITS.max_service_charge_bps).is_err());
     }
 
     #[test]

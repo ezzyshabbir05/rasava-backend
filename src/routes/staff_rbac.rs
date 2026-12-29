@@ -788,12 +788,14 @@ pub async fn update_staff(
         ensure_role_exists_tx(&mut tx, user.tenant_id, rid).await?;
     }
 
+    let clear_phone = matches!(req.phone.as_deref().map(str::trim), Some(""));
+    let phone_val = req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty());
     sqlx::query(
         r#"
         UPDATE staff_members SET
           role_id       = COALESCE($2, role_id),
           full_name     = COALESCE($3, full_name),
-          phone         = COALESCE($4, phone),
+          phone         = CASE WHEN $8 THEN NULL ELSE COALESCE($4, phone) END,
           password_hash = COALESCE($5, password_hash),
           is_active     = COALESCE($6, is_active),
           version       = version + 1
@@ -803,10 +805,11 @@ pub async fn update_staff(
     .bind(staff_id)
     .bind(req.role_id)
     .bind(req.full_name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(req.phone.as_deref().map(str::trim))
+    .bind(phone_val)
     .bind(password_hash.as_deref())
     .bind(req.is_active)
     .bind(user.tenant_id)
+    .bind(clear_phone)
     .execute(&mut *tx)
     .await?;
 

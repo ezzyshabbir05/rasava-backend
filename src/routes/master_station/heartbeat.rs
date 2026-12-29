@@ -78,24 +78,26 @@ pub async fn heartbeat(
 
     let outlet = load_outlet_snapshot(&mut tx, station.outlet_id).await?;
     let license = fetch_outlet_license(&mut tx, station.outlet_id).await?.into_summary(now);
-    let cursor_row: Option<(i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT settings_version, staff_version, catalog_version, tables_version FROM outlet_sync_cursors WHERE outlet_id = $1",
+    let cursor_row: Option<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT settings_version, staff_version, catalog_version, tables_version, inventory_version FROM outlet_sync_cursors WHERE outlet_id = $1",
     )
     .bind(station.outlet_id)
     .fetch_optional(&mut *tx)
     .await?;
     let sync_cursors = match cursor_row {
-        Some((s, st, c, t)) => HeartbeatSyncCursors {
+        Some((s, st, c, t, inv)) => HeartbeatSyncCursors {
             settings_version: s,
             staff_version: st,
             catalog_version: c,
             tables_version: t,
+            inventory_version: inv,
         },
         None => HeartbeatSyncCursors {
             settings_version: 0,
             staff_version: 0,
             catalog_version: 0,
             tables_version: 0,
+            inventory_version: 0,
         },
     };
     let lease_jwt = issue_signed_lease(

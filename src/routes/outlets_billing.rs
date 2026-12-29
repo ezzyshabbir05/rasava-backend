@@ -5,9 +5,9 @@ use serde::Serialize;
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use crate::auth::{AuthUser, TenantUser};
-use crate::db::{begin_admin_tx, begin_tenant_tx};
-use crate::error::{AppError, AppResult};
+use crate::auth::TenantUser;
+use crate::db::begin_tenant_tx;
+use crate::error::AppResult;
 use crate::services::licensing::fetch_outlet_license;
 use crate::state::AppState;
 
@@ -98,17 +98,10 @@ pub async fn get_outlet_license(
 
 pub async fn get_receipt(
     State(state): State<AppState>,
-    user: AuthUser,
+    user: TenantUser,
     Path(tx_id): Path<Uuid>,
 ) -> AppResult<Json<ReceiptDto>> {
-    let mut tx = if user.role.is_platform_admin() {
-        begin_admin_tx(&state.db).await?
-    } else {
-        let tid = user
-            .tenant_id
-            .ok_or_else(|| AppError::forbidden("FORBIDDEN", "Tenant context required"))?;
-        begin_tenant_tx(&state.db, tid).await?
-    };
+    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
 
     let row = sqlx::query_as::<_, ReceiptDto>(
         r#"

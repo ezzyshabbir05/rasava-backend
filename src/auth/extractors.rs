@@ -79,25 +79,6 @@ impl FromRequestParts<AppState> for AuthUser {
     }
 }
 
-/// Platform Admin (`SUPER_ADMIN` or `SUPPORT_ADMIN`) extractor.
-#[derive(Debug, Clone)]
-pub struct AdminUser(pub AuthUser);
-
-impl FromRequestParts<AppState> for AdminUser {
-    type Rejection = AppError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
-        let user = AuthUser::from_request_parts(parts, state).await?;
-        if !user.role.is_platform_admin() {
-            return Err(AppError::forbidden(
-                "ADMIN_REQUIRED",
-                "Platform administrator access is required",
-            ));
-        }
-        Ok(Self(user))
-    }
-}
-
 /// Tenant user extractor guaranteeing `tenant_id` is present.
 #[derive(Debug, Clone)]
 pub struct TenantUser {

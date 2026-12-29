@@ -40,6 +40,11 @@ pub struct OutletSettingsDto {
     pub print_upi_qr: bool,
     pub auto_print_kot: bool,
     pub auto_print_bill: bool,
+    pub custom_charges: serde_json::Value,
+    pub inventory_mode: String,
+    pub inventory_deduction_mode: String,
+    pub auto_86_on_zero_stock: bool,
+    pub price_alert_threshold_bps: i32,
     pub version: i64,
     pub updated_at: DateTime<Utc>,
 }
@@ -65,6 +70,7 @@ pub struct UpdateOutletSettingsRequest {
     pub print_upi_qr: Option<bool>,
     pub auto_print_kot: Option<bool>,
     pub auto_print_bill: Option<bool>,
+    pub custom_charges: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -160,6 +166,113 @@ pub(crate) fn is_valid_upi_vpa(raw: &str) -> bool {
 // Owner Web Routes
 // =====================================================================
 
+pub(crate) fn validate_custom_charges(raw: &serde_json::Value) -> AppResult<serde_json::Value> {
+    let arr = raw.as_array().ok_or_else(|| {
+        AppError::bad_request("INVALID_CUSTOM_CHARGES", "Charge templates must be a list.")
+    })?;
+    if arr.len() > 20 {
+        return Err(AppError::bad_request(
+            "TOO_MANY_CHARGES",
+            "Maximum 20 charge templates are allowed per outlet.",
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let obj = entry.as_object().ok_or_else(|| {
+            AppError::bad_request("INVALID_CUSTOM_CHARGES", "Each charge template must be an object.")
+        })?;
+        let label = obj
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if label.is_empty() || label.len() > 48 {
+            return Err(AppError::bad_request(
+                "INVALID_CHARGE_LABEL",
+                "Each charge template label must be between 1 and 48 characters.",
+            ));
+        }
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::new_id().to_string());
+        let rate_type = obj
+            .get("rate_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("FLAT_MINOR")
+            .trim()
+            .to_ascii_uppercase();
+        if !matches!(rate_type.as_str(), "PERCENT_BPS" | "FLAT_MINOR") {
+            return Err(AppError::bad_request(
+                "INVALID_CHARGE_RATE_TYPE",
+                "Charge rate type must be PERCENT_BPS or FLAT_MINOR.",
+            ));
+        }
+        let rate_value = obj.get("rate_value").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let max_val = if rate_type == "PERCENT_BPS" { 10_000 } else { 10_000_000 };
+        if !(0..=max_val).contains(&rate_value) {
+            return Err(AppError::bad_request(
+                "INVALID_CHARGE_RATE",
+                format!("Charge rate value for '{label}' is out of allowed range."),
+            ));
+        }
+        let is_voluntary = obj.get("is_voluntary").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_taxable = obj.get("is_taxable").and_then(|v| v.as_bool()).unwrap_or(false);
+        let default_applied = obj.get("default_applied").and_then(|v| v.as_bool()).unwrap_or(false);
+        if is_voluntary && default_applied {
+            return Err(AppError::bad_request(
+                "VOLUNTARY_CHARGE_AUTO_APPLY",
+                format!("Optional charge '{label}' cannot be enabled by default."),
+            ));
+        }
+        if is_voluntary && is_taxable {
+            return Err(AppError::bad_request(
+                "VOLUNTARY_CHARGE_TAXABLE",
+                format!("Optional charge '{label}' cannot be marked taxable."),
+            ));
+        }
+        let channels: Vec<String> = obj
+            .get("channels")
+            .and_then(|v| v.as_array())
+            .map(|cs| {
+                cs.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let section_ids: Vec<String> = obj
+            .get("section_ids")
+            .and_then(|v| v.as_array())
+            .map(|ss| {
+                ss.iter()
+                    .filter_map(|v| v.as_str())
+                    .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+                    .map(|u| u.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_active = obj.get("is_active").and_then(|v| v.as_bool()).unwrap_or(true);
+        out.push(serde_json::json!({
+            "id": id,
+            "label": label,
+            "rate_type": rate_type,
+            "rate_value": rate_value,
+            "channels": channels,
+            "section_ids": section_ids,
+            "is_voluntary": is_voluntary,
+            "is_taxable": is_taxable,
+            "default_applied": default_applied,
+            "is_active": is_active,
+        }));
+    }
+    Ok(serde_json::Value::Array(out))
+}
+
 pub async fn get_outlet_settings(
     State(state): State<AppState>,
     user: TenantUser,
@@ -174,7 +287,9 @@ pub async fn get_outlet_settings(
           invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
           kds_warning_minutes, kds_overdue_minutes, default_credit_term_days, block_overdue_credit,
           upi_vpa, upi_payee_name, receipt_header, receipt_footer,
-          print_upi_qr, auto_print_kot, auto_print_bill, version, updated_at
+          print_upi_qr, auto_print_kot, auto_print_bill, custom_charges,
+          inventory_mode, inventory_deduction_mode, auto_86_on_zero_stock, price_alert_threshold_bps,
+          version, updated_at
         FROM outlet_settings
         WHERE outlet_id = $1
         "#,
@@ -255,6 +370,10 @@ pub async fn update_outlet_settings(
             ),
         ));
     }
+    let validated_charges = match req.custom_charges.as_ref() {
+        Some(raw) => Some(validate_custom_charges(raw)?),
+        None => None,
+    };
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
     let next_ver = bump_outlet_cursor(&mut tx, outlet_id, "settings_version").await?;
@@ -281,6 +400,7 @@ pub async fn update_outlet_settings(
           print_upi_qr                 = COALESCE($21, print_upi_qr),
           auto_print_kot               = COALESCE($22, auto_print_kot),
           auto_print_bill              = COALESCE($23, auto_print_bill),
+          custom_charges               = COALESCE($24, custom_charges),
           version                      = $14
         WHERE outlet_id = $1
         RETURNING
@@ -288,7 +408,9 @@ pub async fn update_outlet_settings(
           invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
           kds_warning_minutes, kds_overdue_minutes, default_credit_term_days, block_overdue_credit,
           upi_vpa, upi_payee_name, receipt_header, receipt_footer,
-          print_upi_qr, auto_print_kot, auto_print_bill, version, updated_at
+          print_upi_qr, auto_print_kot, auto_print_bill, custom_charges,
+          inventory_mode, inventory_deduction_mode, auto_86_on_zero_stock, price_alert_threshold_bps,
+          version, updated_at
         "#,
     )
     .bind(outlet_id)
@@ -314,6 +436,7 @@ pub async fn update_outlet_settings(
     .bind(req.print_upi_qr)
     .bind(req.auto_print_kot)
     .bind(req.auto_print_bill)
+    .bind(validated_charges)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -548,7 +671,9 @@ pub async fn device_sync_pull(
               invoice_number_template, kot_prefix, kot_daily_reset, session_ttl_hours,
               kds_warning_minutes, kds_overdue_minutes, default_credit_term_days, block_overdue_credit,
               upi_vpa, upi_payee_name, receipt_header, receipt_footer,
-              print_upi_qr, auto_print_kot, auto_print_bill, version, updated_at
+              print_upi_qr, auto_print_kot, auto_print_bill, custom_charges,
+              inventory_mode, inventory_deduction_mode, auto_86_on_zero_stock, price_alert_threshold_bps,
+              version, updated_at
             FROM outlet_settings
             WHERE outlet_id = $1
             "#,
@@ -646,8 +771,9 @@ pub async fn device_sync_pull(
             .map_err(|e| AppError::internal(format!("tables serialize failed: {e}")))?;
     }
 
-    if cursors.4 > inventory_since {
-        let inventory_bundle = crate::routes::inventory::load_inventory_bundle(&mut tx, device.outlet_id).await?;
+    if cursors.4 > inventory_since
+        && let Some(inventory_bundle) = crate::routes::inventory::load_inventory_bundle(&mut tx, device.outlet_id).await?
+    {
         payload["inventory_bundle"] = inventory_bundle;
     }
 
@@ -669,4 +795,56 @@ pub async fn list_kitchen_stations(
     .await?;
     tx.commit().await?;
     Ok(Json(stations))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn custom_charges_validation_blocks_voluntary_auto_apply_and_taxable() {
+        let auto_vol = json!([{
+            "label": "Hospitality Contribution",
+            "rate_type": "PERCENT_BPS",
+            "rate_value": 500,
+            "is_voluntary": true,
+            "is_taxable": false,
+            "default_applied": true,
+            "channels": ["DINE_IN"],
+            "section_ids": []
+        }]);
+        assert!(validate_custom_charges(&auto_vol).is_err());
+
+        let taxable_vol = json!([{
+            "label": "Guest Tip Option",
+            "rate_type": "PERCENT_BPS",
+            "rate_value": 500,
+            "is_voluntary": true,
+            "is_taxable": true,
+            "default_applied": false,
+            "channels": ["DINE_IN"]
+        }]);
+        assert!(validate_custom_charges(&taxable_vol).is_err());
+
+        let sec_id = "01940000-0000-7000-8000-000000000001";
+        let valid = json!([{
+            "label": "Lounge Care",
+            "rate_type": "PERCENT_BPS",
+            "rate_value": 500,
+            "is_voluntary": true,
+            "is_taxable": false,
+            "default_applied": false,
+            "channels": ["dine_in"],
+            "section_ids": [sec_id],
+            "is_active": true
+        }]);
+        let cleaned = validate_custom_charges(&valid).unwrap();
+        let row = &cleaned.as_array().unwrap()[0];
+        assert_eq!(row["label"], "Lounge Care");
+        assert_eq!(row["channels"][0], "DINE_IN");
+        assert_eq!(row["section_ids"][0], sec_id);
+        assert_eq!(row["default_applied"], false);
+        assert_eq!(row["is_taxable"], false);
+    }
 }

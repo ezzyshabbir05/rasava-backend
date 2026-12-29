@@ -117,7 +117,7 @@ fn friendly_unique_violation(constraint: Option<&str>) -> (&'static str, &'stati
         Some("kitchen_order_tickets_outlet_id_kot_number_key") => ("KOT_NUMBER_CONFLICT", "A kitchen ticket with this number already exists."),
         Some("idx_menu_item_price_overrides_unique") => ("DUPLICATE_PRICE_OVERRIDE", "A price override for this combination already exists."),
         Some("idx_oms_active_pubkey") => ("TERMINAL_ALREADY_LINKED", "This computer is already linked to another outlet."),
-        Some("outlet_master_stations_outlet_id_key") => ("TERMINAL_EXISTS", "This outlet already has a linked Master Station."),
+        Some("outlet_master_stations_outlet_id_key") => ("TERMINAL_EXISTS", "This outlet already has a linked Host Terminal."),
         Some("license_plans_code_key") => ("PLAN_CODE_IN_USE", "A plan with this code already exists."),
         _ => ("DUPLICATE_RESOURCE", "A record with the same unique details already exists."),
     }

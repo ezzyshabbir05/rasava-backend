@@ -84,6 +84,7 @@ pub struct MenuItemDto {
     pub is_open_price: bool,
     pub is_available: bool,
     pub auto_turn_on_at: Option<DateTime<Utc>>,
+    pub direct_inventory_item_id: Option<Uuid>,
     pub display_order: i16,
     pub is_active: bool,
     pub version: i64,
@@ -317,6 +318,11 @@ async fn sync_item_relations_tx(
                 .execute(&mut **tx)
                 .await?;
         } else {
+            // Clear existing default flags first so swapping default variation A -> B won't hit unique index 23505.
+            sqlx::query("UPDATE menu_item_variations SET is_default = FALSE WHERE menu_item_id = $1 AND is_default = TRUE")
+                .bind(item_id)
+                .execute(&mut **tx)
+                .await?;
             let mut keep_var_ids = Vec::<Uuid>::new();
             let mut active_var_count = 0usize;
             let mut default_assigned = false;
@@ -717,7 +723,7 @@ pub async fn load_catalog_bundle(
           mi.packing_charge_minor, mi.packing_charge_mode, mi.gst_rate_bps, mi.is_tax_inclusive,
           mi.hsn_sac_code, mi.kitchen_station, mi.availability_schedule, mi.has_variations,
           mi.has_variation_addons, mi.is_favorite, mi.is_discountable, mi.is_open_price, mi.is_available, mi.auto_turn_on_at,
-          mi.display_order, mi.is_active, mi.version
+          mi.direct_inventory_item_id, mi.display_order, mi.is_active, mi.version
         FROM menu_items mi
         JOIN menu_categories mc ON mc.id = mi.category_id
         WHERE mi.tenant_id = $1 AND mi.outlet_id = $2
@@ -979,7 +985,7 @@ async fn fetch_item_dto(tx: &mut Transaction<'_, Postgres>, item_id: Uuid) -> Ap
           mi.packing_charge_minor, mi.packing_charge_mode, mi.gst_rate_bps, mi.is_tax_inclusive,
           mi.hsn_sac_code, mi.kitchen_station, mi.availability_schedule, mi.has_variations,
           mi.has_variation_addons, mi.is_favorite, mi.is_discountable, mi.is_open_price, mi.is_available, mi.auto_turn_on_at,
-          mi.display_order, mi.is_active, mi.version
+          mi.direct_inventory_item_id, mi.display_order, mi.is_active, mi.version
         FROM menu_items mi
         JOIN menu_categories mc ON mc.id = mi.category_id
         WHERE mi.id = $1
@@ -1503,7 +1509,7 @@ pub async fn device_set_item_availability(
                 .await?
                 .rows_affected()
         }
-        _ => {
+        "ITEM" => {
             sqlx::query("UPDATE menu_items SET is_available = $3, auto_turn_on_at = $4, version = version + 1 WHERE id = $1 AND outlet_id = $2 AND tenant_id = $5")
                 .bind(target_id)
                 .bind(device.outlet_id)
@@ -1513,6 +1519,12 @@ pub async fn device_set_item_availability(
                 .execute(&mut *tx)
                 .await?
                 .rows_affected()
+        }
+        other => {
+            return Err(AppError::bad_request(
+                "INVALID_TARGET_TYPE",
+                format!("Unsupported target_type '{other}'. Expected ITEM, VARIATION, or ADDON_ITEM."),
+            ));
         }
     };
 

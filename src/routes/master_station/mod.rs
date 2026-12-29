@@ -3,7 +3,6 @@ mod heartbeat;
 mod pairing;
 
 pub use dashboard::{
-    admin_approve_pairing, admin_get_station, admin_lookup_pairing, admin_revoke_station,
     approve_pairing_code, get_outlet_station, lookup_pairing_code, reject_pairing_code,
     revoke_outlet_station,
 };
@@ -128,6 +127,7 @@ pub struct HeartbeatSyncCursors {
     pub staff_version: i64,
     pub catalog_version: i64,
     pub tables_version: i64,
+    pub inventory_version: i64,
 }
 
 #[derive(Debug, Serialize)]

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::auth::{AdminUser, TenantUser};
-use crate::db::{begin_admin_tx, begin_tenant_tx};
+use crate::auth::TenantUser;
+use crate::db::begin_tenant_tx;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -168,12 +168,12 @@ async fn load_sales_summary_tx(
     let totals: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         r#"
         SELECT
-          COUNT(*) FILTER (WHERE status <> 'CANCELLED')::bigint,
-          COUNT(*) FILTER (WHERE status = 'CANCELLED')::bigint,
-          COALESCE(SUM(grand_total_minor) FILTER (WHERE status <> 'CANCELLED'), 0)::bigint,
-          COALESCE(SUM(tax_minor) FILTER (WHERE status <> 'CANCELLED'), 0)::bigint,
-          COALESCE(SUM(discount_minor) FILTER (WHERE status <> 'CANCELLED'), 0)::bigint,
-          COALESCE(SUM(charges_minor) FILTER (WHERE status <> 'CANCELLED'), 0)::bigint
+          COUNT(*) FILTER (WHERE status <> 'CANCELLED' AND invoice_type <> 'CREDIT_NOTE')::bigint,
+          COUNT(*) FILTER (WHERE status = 'CANCELLED' AND invoice_type <> 'CREDIT_NOTE')::bigint,
+          COALESCE(SUM(CASE WHEN invoice_type = 'CREDIT_NOTE' THEN -grand_total_minor ELSE grand_total_minor END) FILTER (WHERE status <> 'CANCELLED'), 0)::bigint,
+          COALESCE(SUM(CASE WHEN invoice_type = 'CREDIT_NOTE' THEN -tax_minor ELSE tax_minor END) FILTER (WHERE status <> 'CANCELLED'), 0)::bigint,
+          COALESCE(SUM(CASE WHEN invoice_type = 'CREDIT_NOTE' THEN -discount_minor ELSE discount_minor END) FILTER (WHERE status <> 'CANCELLED'), 0)::bigint,
+          COALESCE(SUM(CASE WHEN invoice_type = 'CREDIT_NOTE' THEN -charges_minor ELSE charges_minor END) FILTER (WHERE status <> 'CANCELLED'), 0)::bigint
         FROM invoices
         WHERE outlet_id = $1 AND created_at >= $2 AND created_at < $3
         "#,
@@ -201,8 +201,8 @@ async fn load_sales_summary_tx(
         r#"
         SELECT
           o.order_channel_code AS channel_code,
-          COUNT(DISTINCT i.id)::bigint AS order_count,
-          COALESCE(SUM(i.grand_total_minor), 0)::bigint AS gross_sales_minor
+          COUNT(DISTINCT i.id) FILTER (WHERE i.invoice_type <> 'CREDIT_NOTE')::bigint AS order_count,
+          COALESCE(SUM(CASE WHEN i.invoice_type = 'CREDIT_NOTE' THEN -i.grand_total_minor ELSE i.grand_total_minor END), 0)::bigint AS gross_sales_minor
         FROM invoices i
         JOIN orders o ON o.id = i.order_id
         WHERE i.outlet_id = $1
@@ -223,9 +223,9 @@ async fn load_sales_summary_tx(
         r#"
         SELECT
           to_char(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS day_ist,
-          COUNT(*)::bigint,
-          COALESCE(SUM(grand_total_minor), 0)::bigint,
-          COALESCE(SUM(tax_minor), 0)::bigint
+          COUNT(*) FILTER (WHERE invoice_type <> 'CREDIT_NOTE')::bigint,
+          COALESCE(SUM(CASE WHEN invoice_type = 'CREDIT_NOTE' THEN -grand_total_minor ELSE grand_total_minor END), 0)::bigint,
+          COALESCE(SUM(CASE WHEN invoice_type = 'CREDIT_NOTE' THEN -tax_minor ELSE tax_minor END), 0)::bigint
         FROM invoices
         WHERE outlet_id = $1
           AND status <> 'CANCELLED'
@@ -285,19 +285,6 @@ pub async fn get_sales_summary(
     Ok(Json(out))
 }
 
-pub async fn admin_get_sales_summary(
-    State(state): State<AppState>,
-    _admin: AdminUser,
-    Path(outlet_id): Path<Uuid>,
-    Query(q): Query<ReportQuery>,
-) -> AppResult<Json<SalesSummaryResponse>> {
-    let (from_s, to_s, start, end) = parse_ist_date_range(q.from.as_deref(), q.to.as_deref(), Utc::now())?;
-    let mut tx = begin_admin_tx(&state.db).await?;
-    let out = load_sales_summary_tx(&mut tx, outlet_id, from_s, to_s, start, end).await?;
-    tx.commit().await?;
-    Ok(Json(out))
-}
-
 pub async fn get_item_mix(
     State(state): State<AppState>,
     user: TenantUser,
@@ -314,12 +301,12 @@ pub async fn get_item_mix(
           oi.category_name,
           oi.dietary_type,
           COALESCE(SUM(oi.quantity_thousandths) FILTER (WHERE oi.kitchen_status <> 'VOID' AND NOT oi.is_complimentary), 0)::bigint AS quantity_thousandths,
-          COALESCE(SUM((oi.unit_price_minor * oi.quantity_thousandths) / 1000) FILTER (WHERE oi.kitchen_status <> 'VOID' AND NOT oi.is_complimentary), 0)::bigint AS gross_minor,
+          COALESCE(SUM((oi.unit_price_minor::numeric * oi.quantity_thousandths::numeric + 500) / 1000) FILTER (WHERE oi.kitchen_status <> 'VOID' AND NOT oi.is_complimentary), 0)::bigint AS gross_minor,
           COUNT(*) FILTER (WHERE oi.kitchen_status = 'VOID')::bigint AS void_count
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
         WHERE oi.outlet_id = $1
-          AND o.status <> 'CANCELLED'
+          AND o.status IN ('BILLED', 'CLOSED')
           AND oi.created_at >= $2
           AND oi.created_at < $3
         GROUP BY oi.item_name, oi.category_name, oi.dietary_type
@@ -345,9 +332,9 @@ pub async fn get_tax_report(
 ) -> AppResult<Json<TaxReportResponse>> {
     let (from_s, to_s, start, end) = parse_ist_date_range(q.from.as_deref(), q.to.as_deref(), Utc::now())?;
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let rows: Vec<(String, i64, i64, serde_json::Value)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64, i64, serde_json::Value)> = sqlx::query_as(
         r#"
-        SELECT supply_type, grand_total_minor, tax_minor, tax_breakdown
+        SELECT invoice_type, supply_type, grand_total_minor, tax_minor, tax_breakdown
         FROM invoices
         WHERE outlet_id = $1
           AND status <> 'CANCELLED'
@@ -369,15 +356,16 @@ pub async fn get_tax_report(
     let mut total_tax = 0i64;
     let mut slabs_map: std::collections::BTreeMap<(String, i64), (i64, i64)> = std::collections::BTreeMap::new();
 
-    for (supply, grand, tax, breakdown) in rows {
+    for (inv_type, supply, grand, tax, breakdown) in rows {
+        let sign: i64 = if inv_type == "CREDIT_NOTE" { -1 } else { 1 };
         if supply == "B2B" {
-            b2b_cnt += 1;
-            b2b_sum += grand;
+            if sign > 0 { b2b_cnt += 1; }
+            b2b_sum += sign * grand;
         } else {
-            b2c_cnt += 1;
-            b2c_sum += grand;
+            if sign > 0 { b2c_cnt += 1; }
+            b2c_sum += sign * grand;
         }
-        total_tax += tax;
+        total_tax += sign * tax;
         if let Some(arr) = breakdown.as_array() {
             for entry in arr {
                 let label = entry
@@ -394,8 +382,8 @@ pub async fn get_tax_report(
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
                 let slot = slabs_map.entry((label, rate_bps)).or_insert((0, 0));
-                slot.0 += taxable;
-                slot.1 += amt;
+                slot.0 += sign * taxable;
+                slot.1 += sign * amt;
             }
         }
     }
@@ -437,10 +425,11 @@ pub async fn get_tender_breakdown(
           payment_type,
           COUNT(*)::bigint AS tx_count,
           COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor,
-          COALESCE(SUM(tip_minor), 0)::bigint AS tip_minor
-        FROM payments
-        WHERE outlet_id = $1 AND created_at >= $2 AND created_at < $3
-        GROUP BY tender_type, payment_type
+          COALESCE(SUM(p.tip_minor), 0)::bigint AS tip_minor
+        FROM payments p
+        JOIN invoices i ON i.id = p.invoice_id
+        WHERE p.outlet_id = $1 AND i.status <> 'CANCELLED' AND p.created_at >= $2 AND p.created_at < $3
+        GROUP BY p.tender_type, p.payment_type
         ORDER BY amount_minor DESC
         "#,
     )

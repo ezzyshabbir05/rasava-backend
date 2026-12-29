@@ -425,14 +425,14 @@ pub async fn approve_pairing_request_tx(
     if !readiness.license_active {
         return Err(AppError::forbidden(
             "LICENSE_NOT_ACTIVE",
-            "Activate the outlet license before linking a Master Billing Station.",
+            "Activate outlet licensing before linking a Host Terminal.",
         ));
     }
     if !readiness.ready_for_pairing {
         return Err(AppError::bad_request(
             "SETUP_INCOMPLETE",
             format!(
-                "Complete outlet setup before linking a Master Station: {}.",
+                "Complete outlet profile setup before linking a Host Terminal: {}.",
                 readiness.missing_requirements.join(", ")
             ),
         ));
@@ -479,7 +479,7 @@ pub async fn approve_pairing_request_tx(
     if replaces_active && !replace_existing {
         return Err(AppError::conflict(
             "MASTER_ALREADY_ACTIVE",
-            format!("Master Station {station_code} is already active. Confirm replacement to link this PC."),
+            format!("Host Terminal {station_code} is already active. Confirm replacement to link this PC."),
         ));
     }
 
@@ -563,7 +563,7 @@ pub async fn revoke_station_tx(
     .fetch_optional(&mut **tx)
     .await?;
     let Some((station_id, tenant_id, station_code, hw_hash, hostname)) = row else {
-        return Err(AppError::not_found("STATION_NOT_ACTIVE", "No active Master Billing Station to revoke."));
+        return Err(AppError::not_found("STATION_NOT_ACTIVE", "No active Host Terminal to revoke."));
     };
 
     sqlx::query(

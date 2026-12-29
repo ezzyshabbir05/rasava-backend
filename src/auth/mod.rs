@@ -10,7 +10,7 @@ use axum_extra::extract::cookie::{Cookie, SameSite};
 use crate::config::AppConfig;
 use crate::domain::UserRole;
 
-pub use extractors::{AdminUser, AuthUser, StationAuth, TenantUser};
+pub use extractors::{AuthUser, StationAuth, TenantUser};
 pub use jwt::sign_access_token;
 pub use password::{
     generate_device_token, generate_opaque_token, hash_json_payload, hash_password, hash_token,
@@ -21,8 +21,6 @@ pub const REFRESH_COOKIE: &str = "rasava_rt";
 
 pub fn parse_user_role(s: &str) -> UserRole {
     match s {
-        "SUPER_ADMIN" => UserRole::SuperAdmin,
-        "SUPPORT_ADMIN" => UserRole::SupportAdmin,
         "TENANT_OWNER" => UserRole::TenantOwner,
         "TENANT_MANAGER" => UserRole::TenantManager,
         "OUTLET_MANAGER" => UserRole::OutletManager,

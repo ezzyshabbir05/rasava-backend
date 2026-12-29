@@ -13,8 +13,6 @@ pub const DEFAULT_API_BASE_URL: &str = "https://api.rasava.in";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UserRole {
-    SuperAdmin,
-    SupportAdmin,
     TenantOwner,
     TenantManager,
     OutletManager,
@@ -24,8 +22,6 @@ pub enum UserRole {
 impl UserRole {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::SuperAdmin => "SUPER_ADMIN",
-            Self::SupportAdmin => "SUPPORT_ADMIN",
             Self::TenantOwner => "TENANT_OWNER",
             Self::TenantManager => "TENANT_MANAGER",
             Self::OutletManager => "OUTLET_MANAGER",
@@ -33,30 +29,15 @@ impl UserRole {
         }
     }
 
-    pub fn is_platform_admin(&self) -> bool {
-        matches!(self, Self::SuperAdmin | Self::SupportAdmin)
-    }
-
-    pub fn is_super_admin(&self) -> bool {
-        matches!(self, Self::SuperAdmin)
-    }
-
     pub fn can_manage_outlet_devices(&self) -> bool {
         matches!(
             self,
-            Self::SuperAdmin
-                | Self::SupportAdmin
-                | Self::TenantOwner
-                | Self::TenantManager
-                | Self::OutletManager
+            Self::TenantOwner | Self::TenantManager | Self::OutletManager
         )
     }
 
     pub fn can_manage_staff(&self) -> bool {
-        matches!(
-            self,
-            Self::SuperAdmin | Self::SupportAdmin | Self::TenantOwner | Self::TenantManager
-        )
+        matches!(self, Self::TenantOwner | Self::TenantManager)
     }
 }
 

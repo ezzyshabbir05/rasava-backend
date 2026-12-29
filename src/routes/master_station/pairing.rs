@@ -222,7 +222,7 @@ pub async fn pairing_poll(
         tx.commit().await?;
         return Ok(Json(PairingPollResponse {
             status: "REJECTED",
-            reason: rejected_reason.or_else(|| Some("Pairing was rejected from Rasava Cloud.".into())),
+            reason: rejected_reason.or_else(|| Some("Link request was declined from Rasava Meridian.".into())),
             station_id: None,
             station_code: None,
             station_token: None,

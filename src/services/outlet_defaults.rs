@@ -207,6 +207,7 @@ pub async fn ensure_outlet_defaults(
                 "pos.reprint",
                 "pos.reopen",
                 "pos.discount",
+                "pos.waive_charge",
                 "pos.comp",
                 "pos.void_item",
                 "pos.cancel_bill",

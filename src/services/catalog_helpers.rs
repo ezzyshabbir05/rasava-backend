@@ -183,7 +183,16 @@ pub async fn auto_restore_86_tx(
     .await?
     .rows_affected();
 
-    Ok(r1 + r2 + r3)
+    let total = r1 + r2 + r3;
+    if total > 0 {
+        sqlx::query(
+            "UPDATE outlet_sync_cursors SET catalog_version = catalog_version + 1 WHERE outlet_id = $1",
+        )
+        .bind(outlet_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(total)
 }
 
 

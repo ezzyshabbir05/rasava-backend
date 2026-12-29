@@ -23,9 +23,10 @@ use tower_http::cors::CorsLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
+use tracing::Instrument;
 use tracing_subscriber::EnvFilter;
 
-use crate::auth::{generate_opaque_token, hash_password};
+use crate::auth::generate_opaque_token;
 use crate::config::AppConfig;
 use crate::db::{create_pool, run_migrations};
 use crate::state::AppState;
@@ -48,8 +49,7 @@ async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let uri = req.uri().path().to_string();
     let span = tracing::info_span!("http_req", request_id = %req_id, %method, path = %uri);
-    let _enter = span.enter();
-    let mut resp = next.run(req).await;
+    let mut resp = next.run(req).instrument(span).await;
     if let Ok(hv) = HeaderValue::from_str(&req_id) {
         resp.headers_mut()
             .insert(HeaderName::from_static("x-request-id"), hv);
@@ -79,37 +79,6 @@ async fn readyz(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
             )
         }
     }
-}
-
-async fn bootstrap_super_admin(state: &AppState) -> Result<()> {
-    let (Some(email), Some(password)) = (
-        state.config.bootstrap_admin_email.as_deref(),
-        state.config.bootstrap_admin_password.as_deref(),
-    ) else {
-        return Ok(());
-    };
-
-    let existing: Option<(uuid::Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE email = $1")
-        .bind(email)
-        .fetch_optional(&state.db)
-        .await?;
-    if existing.is_some() {
-        return Ok(());
-    }
-
-    let hash = hash_password(password).map_err(|e| anyhow::anyhow!(e.message))?;
-    sqlx::query(
-        "INSERT INTO users (id, tenant_id, email, full_name, password_hash, role, is_active) VALUES ($1, NULL, $2, $3, $4, 'SUPER_ADMIN', TRUE)",
-    )
-    .bind(new_id())
-    .bind(email)
-    .bind(&state.config.bootstrap_admin_name)
-    .bind(hash)
-    .execute(&state.db)
-    .await?;
-
-    tracing::info!("bootstrapped initial SUPER_ADMIN account: {email}");
-    Ok(())
 }
 
 fn build_router(state: AppState) -> Router {
@@ -148,14 +117,25 @@ fn build_router(state: AppState) -> Router {
         .route("/auth/change-password", post(routes::auth::change_password))
         .route("/auth/complete-account-setup", post(routes::auth::complete_account_setup))
         .route("/auth/me", get(routes::auth::me))
-        // Public plans & server time (used by clock-skewed billing PCs to diagnose PoP drift)
-        .route("/plans", get(routes::plans::list_plans))
+        // Public server time (used by clock-skewed billing PCs to diagnose PoP drift)
         .route("/time", get(routes::master_station::server_time))
         // Tenant owner outlets & single Master Billing Station (RFC 8628)
         .route("/outlets", get(routes::outlets::list_outlets).post(routes::outlets::create_outlet))
         .route("/outlets/{id}", patch(routes::outlets::update_outlet))
         .route("/outlets/{id}/license", get(routes::outlets_billing::get_outlet_license))
         .route("/outlets/{id}/readiness", get(routes::outlets::get_outlet_readiness))
+        // Synced POS Operations, CRM & Audit Read Endpoints
+        .route("/outlets/{id}/orders", get(routes::operations::list_orders))
+        .route("/outlets/{id}/kots", get(routes::operations::list_kots))
+        .route("/outlets/{id}/invoices", get(routes::operations::list_invoices))
+        .route("/outlets/{id}/customers", get(routes::operations::list_customers))
+        .route(
+            "/outlets/{id}/customers/{customer_id}/ledger",
+            get(routes::operations::list_customer_ledger),
+        )
+        .route("/outlets/{id}/reservations", get(routes::operations::list_reservations))
+        .route("/outlets/{id}/waitlist", get(routes::operations::list_waitlist))
+        .route("/outlets/{id}/audit-logs", get(routes::operations::list_outlet_audit_logs))
         .route("/outlets/{id}/reports/summary", get(routes::reports::get_sales_summary))
         .route("/outlets/{id}/reports/items", get(routes::reports::get_item_mix))
         .route("/outlets/{id}/reports/taxes", get(routes::reports::get_tax_report))
@@ -171,17 +151,25 @@ fn build_router(state: AppState) -> Router {
         .route("/outlets/{id}/reports/accounting-export", get(routes::analytics::get_accounting_export))
         // Track 2: Inventory, Recipes (BOM), Procurement & COGS
         .route(
-            "/outlets/{id}/inventory/materials",
-            get(routes::inventory::list_raw_materials).post(routes::inventory::upsert_raw_material),
+            "/outlets/{id}/inventory/settings",
+            get(routes::inventory::get_inventory_settings).put(routes::inventory::update_inventory_settings),
         )
         .route(
-            "/outlets/{id}/inventory/materials/{mat_id}/adjust",
-            post(routes::inventory::adjust_raw_material_stock),
+            "/outlets/{id}/inventory/items",
+            get(routes::inventory::list_inventory_items).post(routes::inventory::upsert_inventory_item),
         )
-        .route("/outlets/{id}/inventory/movements", get(routes::inventory::list_stock_movements))
+        .route(
+            "/outlets/{id}/inventory/items/{item_id}/adjust",
+            post(routes::inventory::adjust_inventory_item_stock),
+        )
+        .route("/outlets/{id}/inventory/ledger", get(routes::inventory::list_stock_ledger))
         .route(
             "/outlets/{id}/inventory/recipes",
             get(routes::inventory::list_recipes).post(routes::inventory::upsert_recipe),
+        )
+        .route(
+            "/outlets/{id}/inventory/production-batches",
+            get(routes::inventory::list_production_batches).post(routes::inventory::create_production_batch),
         )
         .route(
             "/outlets/{id}/inventory/wastage",
@@ -191,6 +179,7 @@ fn build_router(state: AppState) -> Router {
             "/outlets/{id}/inventory/stock-counts",
             get(routes::inventory::list_stock_counts).post(routes::inventory::create_stock_count),
         )
+        .route("/outlets/{id}/reports/avt-variance", get(routes::inventory::get_avt_variance_report))
         .route("/outlets/{id}/reports/cogs", get(routes::inventory::get_cogs_report))
         .route("/outlets/{id}/reports/stock-valuation", get(routes::inventory::get_stock_valuation))
         .route(
@@ -202,8 +191,32 @@ fn build_router(state: AppState) -> Router {
             get(routes::procurement::list_purchase_orders).post(routes::procurement::create_purchase_order),
         )
         .route(
+            "/outlets/{id}/procurement/purchase-orders/auto-suggest",
+            post(routes::procurement::suggest_auto_pos),
+        )
+        .route(
             "/outlets/{id}/procurement/grns",
             get(routes::procurement::list_grns).post(routes::procurement::create_grn),
+        )
+        .route(
+            "/outlets/{id}/procurement/returns",
+            get(routes::procurement::list_purchase_returns).post(routes::procurement::create_purchase_return),
+        )
+        .route(
+            "/outlets/{id}/procurement/payments",
+            get(routes::procurement::list_supplier_payments).post(routes::procurement::create_supplier_payment),
+        )
+        .route(
+            "/outlets/{id}/procurement/indents",
+            get(routes::procurement::list_indents).post(routes::procurement::create_indent),
+        )
+        .route(
+            "/outlets/{id}/procurement/transfers",
+            get(routes::procurement::list_transfers).post(routes::procurement::dispatch_transfer),
+        )
+        .route(
+            "/outlets/{id}/procurement/transfers/{transfer_id}/receive",
+            post(routes::procurement::receive_transfer),
         )
         .route("/receipts/{id}", get(routes::outlets_billing::get_receipt))
         .route(
@@ -288,6 +301,10 @@ fn build_router(state: AppState) -> Router {
             "/sections/{id}",
             patch(routes::floorplan::update_section).delete(routes::floorplan::delete_section),
         )
+        .route(
+            "/sections/{id}/tables-active",
+            post(routes::floorplan::set_section_tables_active),
+        )
         .route("/outlets/{id}/tables", post(routes::floorplan::create_table))
         .route("/outlets/{id}/tables/bulk", post(routes::floorplan::bulk_create_tables))
         .route(
@@ -321,42 +338,7 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/staff/{id}",
             patch(routes::staff_rbac::update_staff).delete(routes::staff_rbac::delete_staff),
-        )
-        // Super-Admin Panel
-        .route("/admin/overview", get(routes::admin::overview))
-        .route("/admin/restaurants", post(routes::admin::create_restaurant))
-        .route("/admin/tenants", get(routes::admin::list_tenants))
-        .route("/admin/outlets", get(routes::admin::list_outlets))
-        .route("/admin/outlets/bulk-license", post(routes::admin_licenses::bulk_license))
-        .route("/admin/outlets/{id}", get(routes::admin::get_outlet_detail))
-        .route("/admin/outlets/{id}/compliance", patch(routes::admin::update_outlet_compliance))
-        .route("/admin/outlets/{id}/license/activate", post(routes::admin_licenses::activate_license))
-        .route("/admin/outlets/{id}/license/renew", post(routes::admin_licenses::renew_license))
-        .route("/admin/outlets/{id}/license/extend", post(routes::admin_licenses::extend_license_days))
-        .route("/admin/outlets/{id}/license/suspend", post(routes::admin_licenses::suspend_license))
-        .route("/admin/outlets/{id}/license/reactivate", post(routes::admin_licenses::reactivate_license))
-        .route("/admin/outlets/{id}/master-station", get(routes::master_station::admin_get_station))
-        .route("/admin/outlets/{id}/master-station/approve", post(routes::master_station::admin_approve_pairing))
-        .route("/admin/outlets/{id}/master-station/revoke", post(routes::master_station::admin_revoke_station))
-        .route("/admin/outlets/{id}/reports/summary", get(routes::reports::admin_get_sales_summary))
-        .route("/admin/pairing-requests/lookup", post(routes::master_station::admin_lookup_pairing))
-        .route("/admin/outlets/{id}/pairing-attempts", get(routes::admin::list_pairing_attempts))
-        .route("/admin/outlets/{id}/audit-logs", get(routes::admin::list_outlet_audit_logs))
-        .route("/admin/license-transactions/{id}/void", post(routes::admin_licenses::void_license_transaction))
-        .route("/admin/plans/{id}", patch(routes::admin::update_plan))
-        .route("/admin/audit-logs", get(routes::admin::list_audit_logs))
-        .route("/admin/sync/dead-letters", get(routes::admin::list_sync_dead_letters))
-        .route("/admin/sync/dead-letters/{id}", delete(routes::admin::dismiss_sync_dead_letter))
-        .route(
-            "/admin/tax-slabs",
-            get(routes::config::admin_list_tax_slabs).post(routes::config::admin_create_tax_slab),
-        )
-        .route(
-            "/admin/tax-slabs/{code}",
-            patch(routes::config::admin_update_tax_slab),
-        )
-        .route("/admin/rules", get(routes::config::admin_list_rules))
-        .route("/admin/rules/{key}", put(routes::config::admin_update_rule));
+        );
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -385,7 +367,7 @@ async fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("keygen") {
         let (priv_b64, pub_b64) = generate_ed25519_keypair_b64();
         let jwt_secret = generate_opaque_token();
-        println!("# Generated secrets for Rasava Cloud API — keep PRIVATE keys secret!");
+        println!("# Generated secrets for Rasava Core API — keep PRIVATE keys secret!");
         println!("JWT_SECRET={jwt_secret}");
         println!("LICENSE_SIGNING_KID=rasava-ed25519-v1");
         println!("LICENSE_SIGNING_KEY_B64={priv_b64}");
@@ -413,7 +395,6 @@ async fn main() -> Result<()> {
         outlet_events,
         rules: Arc::new(tokio::sync::RwLock::new(loaded_rules)),
     };
-    bootstrap_super_admin(&state).await?;
 
     // Daily hygiene job: prune expired idempotency keys, old rate-limit logs & revoked sessions
     let cleanup_db = state.db.clone();
