@@ -574,20 +574,16 @@ CREATE TABLE staff_roles (
   tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   name             TEXT NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 64),
   description      TEXT NOT NULL DEFAULT '',
-  position         INTEGER NOT NULL DEFAULT 100 CHECK (position BETWEEN 0 AND 1000),
   is_owner_role    BOOLEAN NOT NULL DEFAULT FALSE,
   max_discount_bps INTEGER NOT NULL DEFAULT 0 CHECK (max_discount_bps BETWEEN 0 AND 10000),
   max_void_minor   BIGINT NOT NULL DEFAULT 0 CHECK (max_void_minor >= 0),
   version          BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, name),
-  UNIQUE (id, tenant_id),
-  CHECK (NOT is_owner_role OR position = 1000)
+  UNIQUE (id, tenant_id)
 );
 CREATE UNIQUE INDEX idx_staff_roles_one_owner_per_tenant
   ON staff_roles(tenant_id) WHERE is_owner_role = TRUE;
-CREATE INDEX idx_staff_roles_tenant_position
-  ON staff_roles(tenant_id, position DESC);
 CREATE TRIGGER trg_staff_roles_updated_at
   BEFORE UPDATE ON staff_roles FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 

@@ -229,15 +229,7 @@ fn build_router(state: AppState) -> Router {
         .route("/master-station/unlink", post(routes::master_station::unlink_self))
         // Outlet-Owned Menu, Variations, Add-ons, Combos & Floorplan
         .route("/outlets/{id}/complete-setup", post(routes::outlets::complete_outlet_setup))
-        .route(
-            "/outlets/{id}/clone-from/{source_id}",
-            post(routes::outlets::clone_outlet),
-        )
         .route("/outlets/{id}/menu", get(routes::catalog::get_outlet_menu))
-        .route(
-            "/outlets/{id}/menu/copy-from/{source_id}",
-            post(routes::catalog::copy_menu_from_outlet),
-        )
         .route(
             "/outlets/{id}/menu/visibility",
             axum::routing::put(routes::catalog::set_outlet_menu_visibility),
@@ -329,7 +321,6 @@ fn build_router(state: AppState) -> Router {
             "/roles",
             get(routes::staff_rbac::list_roles).post(routes::staff_rbac::create_role),
         )
-        .route("/roles/reorder", put(routes::staff_rbac::reorder_roles))
         .route(
             "/roles/{id}",
             patch(routes::staff_rbac::update_role).delete(routes::staff_rbac::delete_role),

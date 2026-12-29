@@ -15,7 +15,6 @@ use crate::domain::india::{
 use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
 use crate::services::licensing::{fetch_outlet_license, LicenseSummary};
-use crate::services::outlet_clone::{clone_outlet_config_tx, CloneOutletOptions, CloneOutletSummary};
 use crate::services::outlet_defaults::ensure_outlet_defaults;
 use crate::services::station_ops::{
     ensure_master_station_tx, fetch_outlet_readiness, OutletReadiness,
@@ -100,8 +99,6 @@ pub struct CreateOutletRequest {
     pub legal_name: String,
     pub outlet_code: Option<String>,
     pub outlet_type: Option<String>,
-    pub clone_from_outlet_id: Option<Uuid>,
-    pub clone_options: Option<CloneOutletOptions>,
     pub gstin: Option<String>,
     pub pan_number: Option<String>,
     pub fssai_number: Option<String>,
@@ -320,11 +317,6 @@ pub async fn create_outlet(
     ensure_outlet_defaults(&mut tx, user.tenant_id, outlet_id).await?;
     let (_, master_station_code) = ensure_master_station_tx(&mut tx, user.tenant_id, outlet_id, &raw_code).await?;
 
-    if let Some(source_id) = req.clone_from_outlet_id {
-        let opts = req.clone_options.unwrap_or_default();
-        let _ = clone_outlet_config_tx(&mut tx, user.tenant_id, source_id, outlet_id, &opts).await?;
-    }
-
     record_audit(
         &mut tx,
         Some(user.tenant_id),
@@ -337,7 +329,6 @@ pub async fn create_outlet(
         serde_json::json!({
             "outlet_code": raw_code,
             "outlet_type": outlet_type,
-            "cloned_from": req.clone_from_outlet_id,
         }),
         ip.as_deref(),
     )
@@ -748,43 +739,6 @@ pub async fn complete_outlet_setup(
     state.notify_outlet(outlet_id, "SETTINGS_UPDATED");
     state.notify_outlet(outlet_id, "CATALOG_UPDATED");
     Ok(Json(dto))
-}
-
-pub async fn clone_outlet(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path((target_id, source_id)): Path<(Uuid, Uuid)>,
-    Json(opts): Json<CloneOutletOptions>,
-) -> AppResult<Json<CloneOutletSummary>> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can clone outlet settings."));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let summary = clone_outlet_config_tx(&mut tx, user.tenant_id, source_id, target_id, &opts).await?;
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        Some(target_id),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "OUTLET_CLONE",
-        "outlet",
-        Some(target_id),
-        serde_json::json!({ "source_outlet_id": source_id }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-
-    state.notify_outlet(target_id, "SETTINGS_UPDATED");
-    if opts.copy_menu {
-        state.notify_outlet(target_id, "CATALOG_UPDATED");
-    }
-    if opts.copy_floorplan {
-        state.notify_outlet(target_id, "TABLES_UPDATED");
-    }
-    Ok(Json(summary))
 }
 
 pub async fn get_outlet_readiness(

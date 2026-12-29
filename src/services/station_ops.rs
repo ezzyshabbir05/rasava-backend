@@ -109,7 +109,7 @@ pub async fn fetch_outlet_readiness(
         .fetch_one(&mut **tx)
         .await?;
     let setup_completed = setup_completed_at.is_some();
-    let tables_recommended = crate::services::outlet_clone::outlet_type_recommends_tables(&outlet_type);
+    let tables_recommended = matches!(outlet_type.as_str(), "DINE_IN" | "CAFE");
 
     let lic = fetch_outlet_license(tx, outlet_id).await?.into_summary(Utc::now());
     let license_active = lic.allows_pos_access;

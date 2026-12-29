@@ -16,7 +16,7 @@ use crate::routes::catalog_addons::{
 };
 use crate::routes::master_station::verify_station_pop;
 use crate::services::catalog_clone::{
-    auto_restore_86_tx, clone_outlet_menu_tx, duplicate_item_tx, normalize_dietary_type,
+    auto_restore_86_tx, duplicate_item_tx, normalize_dietary_type,
     normalize_order_types_against, normalize_tags_against, normalize_unit_label_against,
     validate_schedule_json,
 };
@@ -794,7 +794,7 @@ pub async fn load_catalog_bundle(
 }
 
 // =====================================================================
-// Outlet Menu Bundle & Copy From Another Outlet
+// Outlet Menu Bundle
 // =====================================================================
 
 pub async fn get_outlet_menu(
@@ -806,41 +806,6 @@ pub async fn get_outlet_menu(
     let bundle = load_catalog_bundle(&mut tx, user.tenant_id, outlet_id).await?;
     tx.commit().await?;
     Ok(Json(bundle))
-}
-
-pub async fn copy_menu_from_outlet(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Path((target_outlet_id, source_outlet_id)): Path<(Uuid, Uuid)>,
-) -> AppResult<Json<serde_json::Value>> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let (copied_items, copied_prices) =
-        clone_outlet_menu_tx(&mut tx, user.tenant_id, source_outlet_id, target_outlet_id).await?;
-    let ver = bump_outlet_catalog(&mut tx, user.tenant_id, target_outlet_id).await?;
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        Some(target_outlet_id),
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "MENU_CLONE_FROM_OUTLET",
-        "outlet",
-        Some(target_outlet_id),
-        serde_json::json!({ "source_outlet_id": source_outlet_id, "copied_items": copied_items }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-    state.notify_outlet(target_outlet_id, "CATALOG_UPDATED");
-    Ok(Json(serde_json::json!({
-        "copied_items": copied_items,
-        "copied_price_overrides": copied_prices,
-        "catalog_version": ver,
-    })))
 }
 
 // =====================================================================

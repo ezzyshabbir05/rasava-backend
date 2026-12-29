@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -17,18 +17,11 @@ use crate::error::{AppError, AppResult};
 use crate::services::outlet_defaults::ensure_outlet_defaults;
 use crate::state::AppState;
 
-const MAX_CUSTOM_POSITION: i32 = 999;
-
-// =====================================================================
-// DTOs
-// =====================================================================
-
 #[derive(Debug, Serialize)]
 pub struct RoleDto {
     pub id: Uuid,
     pub name: String,
     pub description: String,
-    pub position: i32,
     pub is_owner_role: bool,
     pub permissions: Vec<String>,
     pub max_discount_bps: i32,
@@ -57,12 +50,6 @@ pub struct UpdateRoleRequest {
     pub permissions: Option<Vec<String>>,
     pub max_discount_bps: Option<i32>,
     pub max_void_minor: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ReorderRolesRequest {
-    /// Non-owner role IDs ordered from highest rank (first) to lowest rank (last).
-    pub role_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,7 +89,6 @@ pub struct RoleSyncRecord {
     pub id: Uuid,
     pub name: String,
     pub description: String,
-    pub position: i32,
     pub is_owner_role: bool,
     pub permissions: Vec<String>,
     pub max_discount_bps: i32,
@@ -139,18 +125,18 @@ async fn load_roles_internal(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
 ) -> AppResult<Vec<RoleDto>> {
-    type RoleRow = (Uuid, String, String, i32, bool, i32, i64, i64, i64);
+    type RoleRow = (Uuid, String, String, bool, i32, i64, i64, i64);
     let rows: Vec<RoleRow> = sqlx::query_as(
         r#"
         SELECT
-          r.id, r.name, r.description, r.position, r.is_owner_role,
+          r.id, r.name, r.description, r.is_owner_role,
           r.max_discount_bps, r.max_void_minor, r.version,
           COUNT(s.id)::bigint AS member_count
         FROM staff_roles r
         LEFT JOIN staff_members s ON s.role_id = r.id AND s.tenant_id = r.tenant_id
         WHERE r.tenant_id = $1
         GROUP BY r.id
-        ORDER BY r.is_owner_role DESC, r.position DESC, r.name ASC
+        ORDER BY r.is_owner_role DESC, r.name ASC
         "#,
     )
     .bind(tenant_id)
@@ -172,7 +158,7 @@ async fn load_roles_internal(
     Ok(rows
         .into_iter()
         .map(|r| {
-            let is_owner = r.4;
+            let is_owner = r.3;
             let permissions = if is_owner {
                 ALL_PERMISSION_CODES.iter().map(|s| (*s).to_string()).collect()
             } else {
@@ -182,13 +168,12 @@ async fn load_roles_internal(
                 id: r.0,
                 name: r.1,
                 description: r.2,
-                position: r.3,
                 is_owner_role: is_owner,
                 permissions,
-                max_discount_bps: r.5,
-                max_void_minor: r.6,
-                member_count: r.8,
-                version: r.7,
+                max_discount_bps: r.4,
+                max_void_minor: r.5,
+                member_count: r.7,
+                version: r.6,
             }
         })
         .collect())
@@ -324,7 +309,6 @@ pub async fn load_staff_sync_bundle(
             id: r.id,
             name: r.name,
             description: r.description,
-            position: r.position,
             is_owner_role: r.is_owner_role,
             permissions: r.permissions,
             max_discount_bps: r.max_discount_bps,
@@ -413,27 +397,18 @@ pub async fn create_role(
     let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
     ensure_tenant_roles_seeded(&mut tx, user.tenant_id).await?;
 
-    let max_non_owner: Option<i32> = sqlx::query_scalar(
-        "SELECT MAX(position) FROM staff_roles WHERE tenant_id = $1 AND is_owner_role = FALSE",
-    )
-    .bind(user.tenant_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let next_position = (max_non_owner.unwrap_or(0) + 10).min(MAX_CUSTOM_POSITION);
-
     let role_id = new_id();
     sqlx::query(
         r#"
         INSERT INTO staff_roles
-          (id, tenant_id, name, description, position, is_owner_role, max_discount_bps, max_void_minor)
-        VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7)
+          (id, tenant_id, name, description, is_owner_role, max_discount_bps, max_void_minor)
+        VALUES ($1, $2, $3, $4, FALSE, $5, $6)
         "#,
     )
     .bind(role_id)
     .bind(user.tenant_id)
     .bind(name)
     .bind(req.description.trim())
-    .bind(next_position)
     .bind(req.max_discount_bps)
     .bind(req.max_void_minor)
     .execute(&mut *tx)
@@ -594,79 +569,6 @@ pub async fn update_role(
         state.notify_outlet(oid, "STAFF_UPDATED");
     }
     Ok(Json(dto))
-}
-
-pub async fn reorder_roles(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    user: TenantUser,
-    Json(req): Json<ReorderRolesRequest>,
-) -> AppResult<Json<Vec<RoleDto>>> {
-    if !user.role.can_manage_staff() {
-        return Err(AppError::forbidden("FORBIDDEN", "Only owner or manager can reorder roles."));
-    }
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let non_owner_ids: HashSet<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM staff_roles WHERE tenant_id = $1 AND is_owner_role = FALSE",
-    )
-    .bind(user.tenant_id)
-    .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .collect();
-
-    if req.role_ids.len() != non_owner_ids.len()
-        || req.role_ids.iter().collect::<HashSet<_>>().len() != non_owner_ids.len()
-        || !req.role_ids.iter().all(|id| non_owner_ids.contains(id))
-    {
-        return Err(AppError::bad_request(
-            "INVALID_ROLE_ORDER",
-            "Provide every non-owner role exactly once when reordering.",
-        ));
-    }
-
-    let total = req.role_ids.len() as i32;
-    for (idx, rid) in req.role_ids.iter().enumerate() {
-        let pos = ((total - idx as i32) * 10).clamp(10, MAX_CUSTOM_POSITION);
-        sqlx::query(
-            "UPDATE staff_roles SET position = $2, version = version + 1 WHERE id = $1 AND tenant_id = $3 AND is_owner_role = FALSE",
-        )
-        .bind(rid)
-        .bind(pos)
-        .bind(user.tenant_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    let affected_outlets: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT outlet_id FROM staff_members WHERE tenant_id = $1",
-    )
-    .bind(user.tenant_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    for oid in &affected_outlets {
-        let _ = bump_staff_cursor(&mut tx, *oid).await?;
-    }
-
-    let roles = load_roles_internal(&mut tx, user.tenant_id).await?;
-    record_audit(
-        &mut tx,
-        Some(user.tenant_id),
-        None,
-        Some(user.user_id),
-        Some(user.role.as_str()),
-        "ROLE_REORDER",
-        "staff_role",
-        None,
-        serde_json::json!({ "count": req.role_ids.len() }),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await?;
-    tx.commit().await?;
-    for oid in affected_outlets {
-        state.notify_outlet(oid, "STAFF_UPDATED");
-    }
-    Ok(Json(roles))
 }
 
 pub async fn delete_role(

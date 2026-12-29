@@ -188,11 +188,10 @@ pub async fn ensure_outlet_defaults(
         }
     }
 
-    for (name, desc, position, is_owner, perms, max_disc, max_void) in [
+    for (name, desc, is_owner, perms, max_disc, max_void) in [
         (
             "Owner",
             "Full control across every outlet action",
-            1000_i32,
             true,
             &[][..],
             10_000_i32,
@@ -201,7 +200,6 @@ pub async fn ensure_outlet_defaults(
         (
             "Manager",
             "Daily ops, discounts, voids, refunds & reports",
-            300_i32,
             false,
             &[
                 "pos.order",
@@ -227,7 +225,6 @@ pub async fn ensure_outlet_defaults(
         (
             "Biller",
             "Order punching, billing & payments",
-            200_i32,
             false,
             &[
                 "pos.order",
@@ -243,7 +240,6 @@ pub async fn ensure_outlet_defaults(
         (
             "Captain",
             "Table orders & KOT punching",
-            100_i32,
             false,
             &["pos.order", "kds.manage", "reservations.manage"][..],
             0_i32,
@@ -252,7 +248,6 @@ pub async fn ensure_outlet_defaults(
         (
             "Chef",
             "Kitchen Display (KDS) only",
-            50_i32,
             false,
             &["kds.manage"][..],
             0_i32,
@@ -262,8 +257,8 @@ pub async fn ensure_outlet_defaults(
         let inserted_id: Option<Uuid> = sqlx::query_scalar(
             r#"
             INSERT INTO staff_roles
-              (id, tenant_id, name, description, position, is_owner_role, max_discount_bps, max_void_minor)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+              (id, tenant_id, name, description, is_owner_role, max_discount_bps, max_void_minor)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             ON CONFLICT (tenant_id, name) DO NOTHING
             RETURNING id
             "#,
@@ -272,7 +267,6 @@ pub async fn ensure_outlet_defaults(
         .bind(tenant_id)
         .bind(name)
         .bind(desc)
-        .bind(position)
         .bind(is_owner)
         .bind(max_disc)
         .bind(max_void)
