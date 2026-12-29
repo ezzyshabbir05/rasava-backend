@@ -115,11 +115,6 @@ pub struct UpdateSectionRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SetSectionTablesActiveRequest {
-    pub is_active: bool,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct CreateTableRequest {
     pub section_id: Option<Uuid>,
     pub table_code: String,
@@ -170,27 +165,6 @@ pub struct BulkCreateTablesResponse {
 pub struct ReorderTablesRequest {
     pub section_id: Option<Uuid>,
     pub ordered_ids: Vec<Uuid>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "action", rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum BulkTableActionRequest {
-    Move {
-        table_ids: Vec<Uuid>,
-        target_section_id: Option<Uuid>,
-    },
-    SetCapacity {
-        table_ids: Vec<Uuid>,
-        #[serde(alias = "capacity")]
-        seat_capacity: Option<i16>,
-    },
-    SetActive {
-        table_ids: Vec<Uuid>,
-        is_active: bool,
-    },
-    Delete {
-        table_ids: Vec<Uuid>,
-    },
 }
 
 // =====================================================================
@@ -736,50 +710,6 @@ pub async fn update_section(
     Ok(Json(dto))
 }
 
-pub async fn set_section_tables_active(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(section_id): Path<Uuid>,
-    Json(req): Json<SetSectionTablesActiveRequest>,
-) -> AppResult<Json<serde_json::Value>> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
-    }
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    let outlet_id: Uuid =
-        sqlx::query_scalar("SELECT outlet_id FROM floor_sections WHERE id = $1 FOR UPDATE")
-            .bind(section_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| AppError::not_found("SECTION_NOT_FOUND", "Floor area not found."))?;
-
-    let affected = sqlx::query(
-        r#"
-        UPDATE dining_tables
-        SET is_active = $3, version = version + 1
-        WHERE outlet_id = $1 AND section_id = $2 AND is_active <> $3
-        "#,
-    )
-    .bind(outlet_id)
-    .bind(section_id)
-    .bind(req.is_active)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-
-    if affected > 0 {
-        bump_tables_cursor(&mut tx, user.tenant_id, outlet_id).await?;
-    }
-    tx.commit().await?;
-
-    if affected > 0 {
-        state.notify_outlet(outlet_id, "TABLES_UPDATED");
-    }
-
-    Ok(Json(serde_json::json!({ "affected": affected })))
-}
-
 pub async fn delete_section(
     State(state): State<AppState>,
     user: TenantUser,
@@ -1136,128 +1066,6 @@ pub async fn reorder_tables(
     tx.commit().await?;
     state.notify_outlet(outlet_id, "TABLES_UPDATED");
     Ok(StatusCode::NO_CONTENT)
-}
-
-pub async fn bulk_table_action(
-    State(state): State<AppState>,
-    user: TenantUser,
-    Path(outlet_id): Path<Uuid>,
-    Json(req): Json<BulkTableActionRequest>,
-) -> AppResult<Json<serde_json::Value>> {
-    if !user.role.can_manage_outlet_devices() {
-        return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions."));
-    }
-
-    let mut tx = begin_tenant_tx(&state.db, user.tenant_id).await?;
-    ensure_outlet_exists(&mut tx, outlet_id).await?;
-
-    let affected: u64 = match req {
-        BulkTableActionRequest::Move {
-            table_ids,
-            target_section_id,
-        } => {
-            let ids = dedupe_ids(table_ids, state.rules.read().await.floorplan_limits().max_bulk_action_ids)?;
-            if let Some(sid) = target_section_id {
-                ensure_section_belongs_to_outlet(&mut tx, sid, outlet_id).await?;
-            }
-            let mut next_order = next_table_display_order(&mut tx, outlet_id, target_section_id).await?;
-            let mut moved = 0u64;
-            for tid in ids {
-                let res = sqlx::query(
-                    r#"
-                    UPDATE dining_tables
-                    SET section_id = $3, display_order = $4, version = version + 1
-                    WHERE id = $1 AND outlet_id = $2 AND section_id IS DISTINCT FROM $3
-                    "#,
-                )
-                .bind(tid)
-                .bind(outlet_id)
-                .bind(target_section_id)
-                .bind(next_order)
-                .execute(&mut *tx)
-                .await?;
-                if res.rows_affected() > 0 {
-                    next_order = next_order.saturating_add(1);
-                    moved += res.rows_affected();
-                }
-            }
-            moved
-        }
-        BulkTableActionRequest::SetCapacity {
-            table_ids,
-            seat_capacity,
-        } => {
-            let ids = dedupe_ids(table_ids, state.rules.read().await.floorplan_limits().max_bulk_action_ids)?;
-            let cap = match seat_capacity {
-                Some(c) => Some(normalize_seat_capacity(
-                    c,
-                    state.rules.read().await.floorplan_limits().max_seat_capacity,
-                )?),
-                None => None,
-            };
-            sqlx::query(
-                r#"
-                UPDATE dining_tables
-                SET seat_capacity = $3, version = version + 1
-                WHERE outlet_id = $1 AND id = ANY($2) AND seat_capacity IS DISTINCT FROM $3
-                "#,
-            )
-            .bind(outlet_id)
-            .bind(&ids)
-            .bind(cap)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-        }
-        BulkTableActionRequest::SetActive {
-            table_ids,
-            is_active,
-        } => {
-            let ids = dedupe_ids(table_ids, state.rules.read().await.floorplan_limits().max_bulk_action_ids)?;
-            sqlx::query(
-                r#"
-                UPDATE dining_tables
-                SET is_active = $3, version = version + 1
-                WHERE outlet_id = $1 AND id = ANY($2) AND is_active <> $3
-                "#,
-            )
-            .bind(outlet_id)
-            .bind(&ids)
-            .bind(is_active)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-        }
-        BulkTableActionRequest::Delete { table_ids } => {
-            let ids = dedupe_ids(table_ids, state.rules.read().await.floorplan_limits().max_bulk_action_ids)?;
-            let active_orders = count_active_orders_for_tables(&mut tx, outlet_id, &ids).await?;
-            if active_orders > 0 {
-                return Err(AppError::conflict(
-                    "TABLES_IN_USE",
-                    format!(
-                        "Cannot delete selected tables while {active_orders} active order(s) are open. Close open orders first."
-                    ),
-                ));
-            }
-            sqlx::query("DELETE FROM dining_tables WHERE outlet_id = $1 AND id = ANY($2)")
-                .bind(outlet_id)
-                .bind(&ids)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-        }
-    };
-
-    if affected > 0 {
-        bump_tables_cursor(&mut tx, user.tenant_id, outlet_id).await?;
-    }
-    tx.commit().await?;
-
-    if affected > 0 {
-        state.notify_outlet(outlet_id, "TABLES_UPDATED");
-    }
-
-    Ok(Json(serde_json::json!({ "affected": affected })))
 }
 
 pub async fn delete_table(

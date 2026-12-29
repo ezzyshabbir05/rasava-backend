@@ -11,7 +11,7 @@ use crate::auth::TenantUser;
 use crate::db::begin_tenant_tx;
 use crate::domain::new_id;
 use crate::error::{AppError, AppResult};
-use crate::services::catalog_clone::normalize_dietary_type;
+use crate::services::catalog_helpers::normalize_dietary_type;
 use crate::services::outlet_defaults::ensure_outlet_defaults;
 use crate::state::AppState;
 

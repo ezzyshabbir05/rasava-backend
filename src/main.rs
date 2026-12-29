@@ -288,16 +288,8 @@ fn build_router(state: AppState) -> Router {
             "/sections/{id}",
             patch(routes::floorplan::update_section).delete(routes::floorplan::delete_section),
         )
-        .route(
-            "/sections/{id}/tables-active",
-            post(routes::floorplan::set_section_tables_active),
-        )
         .route("/outlets/{id}/tables", post(routes::floorplan::create_table))
         .route("/outlets/{id}/tables/bulk", post(routes::floorplan::bulk_create_tables))
-        .route(
-            "/outlets/{id}/tables/bulk-action",
-            post(routes::floorplan::bulk_table_action),
-        )
         .route(
             "/outlets/{id}/tables/reorder",
             put(routes::floorplan::reorder_tables),

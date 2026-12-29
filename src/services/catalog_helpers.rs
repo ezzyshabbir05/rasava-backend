@@ -18,8 +18,6 @@ pub const ALLOWED_TAGS: &[&str] = &[
 ];
 
 pub const ALLOWED_ORDER_TYPES: &[&str] = &["DINE_IN", "TAKEAWAY", "DELIVERY"];
-#[cfg(test)]
-pub const ALLOWED_UNIT_LABELS: &[&str] = &["pcs", "plate", "kg", "g", "l", "ml", "portion", "box"];
 
 pub fn normalize_dietary_type(raw: Option<&str>) -> AppResult<&'static str> {
     match raw.unwrap_or("VEG").trim().to_ascii_uppercase().as_str() {
@@ -108,16 +106,6 @@ pub fn normalize_unit_label_against(raw: Option<&str>, allowed: &[String]) -> Ap
     Ok(norm)
 }
 
-#[cfg(test)]
-pub fn normalize_unit_label(raw: Option<&str>) -> AppResult<&'static str> {
-    let norm = raw.unwrap_or("pcs").trim().to_ascii_lowercase();
-    ALLOWED_UNIT_LABELS
-        .iter()
-        .copied()
-        .find(|u| *u == norm)
-        .ok_or_else(|| AppError::bad_request("INVALID_UNIT", format!("Unsupported unit label '{norm}'.")))
-}
-
 pub fn validate_schedule_json(val: Option<&serde_json::Value>) -> AppResult<()> {
     let Some(v) = val else { return Ok(()) };
     if v.is_null() {
@@ -199,7 +187,7 @@ pub async fn auto_restore_86_tx(
 }
 
 
-async fn clone_inline_addon_groups_tx(
+async fn copy_inline_addon_groups_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     target_outlet_id: Uuid,
@@ -343,7 +331,7 @@ pub async fn duplicate_item_tx(
         return Err(AppError::not_found("ITEM_NOT_FOUND", "Menu item not found."));
     };
 
-    clone_inline_addon_groups_tx(tx, tenant_id, outlet_id, item_id, None, new_item_id, None).await?;
+    copy_inline_addon_groups_tx(tx, tenant_id, outlet_id, item_id, None, new_item_id, None).await?;
 
     #[derive(FromRow)]
     struct DupVarRow {
@@ -390,7 +378,7 @@ pub async fn duplicate_item_tx(
         .bind(v.display_order)
         .execute(&mut **tx)
         .await?;
-        clone_inline_addon_groups_tx(tx, tenant_id, outlet_id, item_id, Some(v.id), new_item_id, Some(new_vid)).await?;
+        copy_inline_addon_groups_tx(tx, tenant_id, outlet_id, item_id, Some(v.id), new_item_id, Some(new_vid)).await?;
     }
 
     let cgs: Vec<(Uuid, String, i16, i16, i16)> = sqlx::query_as(
