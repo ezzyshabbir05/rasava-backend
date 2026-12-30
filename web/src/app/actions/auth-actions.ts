@@ -76,10 +76,10 @@ export async function completeAccountSetupAction(
     );
     await client.query(
       `INSERT INTO auth_accounts (user_id, account_id, provider_id, password)
-       VALUES ($1, $1::text, 'credential', $2)
+       VALUES ($1, $2, 'credential', $3)
        ON CONFLICT (provider_id, account_id)
        DO UPDATE SET password = EXCLUDED.password, updated_at = now()`,
-      [ctx.userId, newHash],
+      [ctx.userId, ctx.userId, newHash],
     );
     // Revoke other active sessions after password change
     await client.query(

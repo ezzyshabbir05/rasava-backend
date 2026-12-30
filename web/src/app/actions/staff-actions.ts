@@ -113,8 +113,8 @@ export async function createUniversalUserAction(
 
     await client.query(
       `INSERT INTO auth_accounts (user_id, account_id, provider_id, password)
-       VALUES ($1, $1::text, 'credential', $2)`,
-      [userId, passwordHash],
+       VALUES ($1, $2, 'credential', $3)`,
+      [userId, userId, passwordHash],
     );
     await client.query('COMMIT');
   } catch (err) {

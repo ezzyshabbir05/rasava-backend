@@ -136,9 +136,9 @@ async function main() {
     const ownerId = ownerUserRes.rows[0]!.id;
     await client.query(
       `INSERT INTO auth_accounts (user_id, account_id, provider_id, password)
-       VALUES ($1, $1::text, 'credential', $2)
+       VALUES ($1, $2, 'credential', $3)
        ON CONFLICT (provider_id, account_id) DO UPDATE SET password = EXCLUDED.password`,
-      [ownerId, ownerHash],
+      [ownerId, ownerId, ownerHash],
     );
     await client.query(
       `INSERT INTO user_outlet_assignments (tenant_id, user_id, outlet_id, role_id, is_active)
@@ -159,9 +159,9 @@ async function main() {
     const billerId = billerRes.rows[0]!.id;
     await client.query(
       `INSERT INTO auth_accounts (user_id, account_id, provider_id, password)
-       VALUES ($1, $1::text, 'credential', $2)
+       VALUES ($1, $2, 'credential', $3)
        ON CONFLICT (provider_id, account_id) DO UPDATE SET password = EXCLUDED.password`,
-      [billerId, billerHash],
+      [billerId, billerId, billerHash],
     );
     await client.query(
       `INSERT INTO user_outlet_assignments (tenant_id, user_id, outlet_id, role_id, is_active)
