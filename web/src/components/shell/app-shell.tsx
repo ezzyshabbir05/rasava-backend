@@ -221,7 +221,7 @@ export function AppShell({
   const initials = getInitials(userName);
 
   const sidebarInner = (
-    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
+    <div className="flex h-full flex-col">
       {/* Brand Logo */}
       <div className="flex h-14 shrink-0 items-center border-b border-sidebar-border px-4">
         <Link href="/" className="flex items-center" onClick={() => setMobileOpen(false)}>
@@ -281,7 +281,7 @@ export function AppShell({
               <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
             </Button>
           ) : (
-            <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border bg-muted px-1.5 py-0.5 font-mono text-xs leading-none text-muted-foreground">
               /
             </kbd>
           )}
@@ -298,7 +298,7 @@ export function AppShell({
             transition={{ duration: 0.14 }}
             className="space-y-1"
           >
-            <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <div className="px-2 pb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
               Results ({searchResults.length})
             </div>
             {searchResults.length === 0 ? (
@@ -369,7 +369,7 @@ export function AppShell({
 
                 {groupedSections.map(({ group, items }) => (
                   <div key={group} className="space-y-0.5">
-                    <div className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    <div className="px-3 pb-1 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                       {group}
                     </div>
                     {items.map((sec) => {
@@ -390,7 +390,7 @@ export function AppShell({
                           </span>
                           <HugeiconsIcon
                             icon={ArrowRight01Icon}
-                            className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
+                            className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5"
                           />
                         </Button>
                       );
@@ -451,9 +451,9 @@ export function AppShell({
   );
 
   return (
-    <div className="flex min-h-dvh w-full bg-background">
+    <div className="flex min-h-dvh w-full">
       {/* Non-collapsible fixed desktop sidebar (application-shell-01 frame) */}
-      <aside className="hidden w-[272px] shrink-0 border-r border-sidebar-border bg-sidebar lg:block">
+      <aside className="hidden w-[272px] shrink-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:block">
         <div className="sticky top-0 h-dvh">{sidebarInner}</div>
       </aside>
 
@@ -474,7 +474,7 @@ export function AppShell({
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
               transition={SLIDE_SPRING}
-              className="relative z-10 h-dvh w-[272px] border-r bg-sidebar shadow-xl"
+              className="relative z-10 h-dvh w-[272px] border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-xl"
             >
               {sidebarInner}
             </motion.aside>
@@ -545,7 +545,7 @@ export function AppShell({
                     <Avatar>
                       <AvatarFallback>{initials}</AvatarFallback>
                     </Avatar>
-                    <span className="ring-background absolute right-0 bottom-0 block size-2 rounded-full bg-emerald-500 ring-2" />
+                    <span className="absolute right-0 bottom-0 block size-2 rounded-full bg-success ring-2 ring-background" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-64">
@@ -555,12 +555,10 @@ export function AppShell({
                         <Avatar>
                           <AvatarFallback>{initials}</AvatarFallback>
                         </Avatar>
-                        <span className="ring-popover absolute right-0 bottom-0 block size-2 rounded-full bg-emerald-500 ring-2" />
+                        <span className="absolute right-0 bottom-0 block size-2 rounded-full bg-success ring-2 ring-popover" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-semibold text-foreground">
-                          {userName}
-                        </div>
+                        <div className="truncate font-semibold">{userName}</div>
                         <div className="truncate text-xs text-muted-foreground">
                           @{userHandle} · {activeOutlet.roleName}
                         </div>
