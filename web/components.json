@@ -16,5 +16,8 @@
     "ui": "@/components/ui",
     "lib": "@/lib",
     "hooks": "@/hooks"
+  },
+  "registries": {
+    "@ss-blocks": "https://shadcnstudio.com/r/new-york-v4/{name}.json"
   }
 }

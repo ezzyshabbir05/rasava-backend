@@ -76,11 +76,13 @@ export function StaffClient({
   actorIsOwner,
   members,
   roles,
+  defaultTab = 'members',
 }: {
   outletId: string;
   actorIsOwner: boolean;
   members: MemberView[];
   roles: RoleView[];
+  defaultTab?: 'members' | 'roles';
 }) {
   const router = useRouter();
   const [addOpen, setAddOpen] = useState(false);
@@ -194,7 +196,7 @@ export function StaffClient({
   }
 
   return (
-    <Tabs defaultValue="members">
+    <Tabs defaultValue={defaultTab}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <TabsList>
           <TabsTrigger value="members">Team Roster ({members.length})</TabsTrigger>
