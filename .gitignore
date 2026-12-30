@@ -1,9 +1,24 @@
-target/
+# Dependencies & build outputs
+api/target/
+web/node_modules/
+web/.next/
+web/out/
+web/tsconfig.tsbuildinfo
+web/next-env.d.ts
+
+# Secrets & environment files
 .env
 .env.local
 .env.production
+.env.*.local
+*.env
+!.env.example
+
+# Keys, certs & backups
 *.pem
 *.key
 backups/
+
+# OS / editor noise
 .DS_Store
 Thumbs.db

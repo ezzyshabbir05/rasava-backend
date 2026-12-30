@@ -1,10 +1,8 @@
-# Rasava POS Backend — VPS Stack (ONLY 2 containers: PostgreSQL 19 + Rust API)
-# Frontend (frontend/) deploys separately to Cloudflare Pages / Vercel.
-#
+# Rasava VPS Stack — 3 Containers: PostgreSQL 19 + Rust Station API + Next.js 16 SSR
 # Ports 80/443 are owned by your standalone `/opt/edge-proxy` (`edge-caddy`),
 # so this stack publishes ZERO host ports.
 #
-# Run from backend/:
+# Run from vps/:
 #   docker compose up -d --build
 
 name: rasava
@@ -20,7 +18,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       TZ: UTC
     volumes:
-      # PostgreSQL 18+ requires mounting /var/lib/postgresql
       - pg19_data:/var/lib/postgresql
     networks:
       - internal_net
@@ -32,7 +29,7 @@ services:
 
   api:
     build:
-      context: .
+      context: ./api
       dockerfile: Dockerfile
     container_name: rasava-api
     restart: unless-stopped
@@ -42,25 +39,65 @@ services:
     environment:
       API_HOST: 0.0.0.0
       API_PORT: 8080
-      DATABASE_URL: postgres://${POSTGRES_USER:-rasava}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rasava_pos}
+      # Use non-superuser role (rasava_app) so PostgreSQL FORCE RLS is enforced.
+      DATABASE_URL: ${APP_DATABASE_URL:-postgres://${POSTGRES_USER:-rasava}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rasava_pos}}
       PUBLIC_API_URL: ${PUBLIC_API_URL:-https://api.rasava.in}
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.rasava.in}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
-      JWT_ACCESS_TTL_SECS: ${JWT_ACCESS_TTL_SECS:-900}
-      REFRESH_TTL_DAYS: ${REFRESH_TTL_DAYS:-30}
-      COOKIE_SECURE: "true"
-      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-none}
-      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-https://app.rasava.in}
       LICENSE_SIGNING_KID: ${LICENSE_SIGNING_KID:-rasava-ed25519-v1}
       LICENSE_SIGNING_KEY_B64: ${LICENSE_SIGNING_KEY_B64:?LICENSE_SIGNING_KEY_B64 is required}
+      LICENSE_PREV_SIGNING_KID: ${LICENSE_PREV_SIGNING_KID:-}
+      LICENSE_PREV_SIGNING_PUBKEY_B64: ${LICENSE_PREV_SIGNING_PUBKEY_B64:-}
       MIN_POS_APP_VERSION: ${MIN_POS_APP_VERSION:-0.1.0}
       LATEST_POS_APP_VERSION: ${LATEST_POS_APP_VERSION:-0.1.0}
+      POS_DOWNLOAD_URL: ${POS_DOWNLOAD_URL:-https://downloads.rasava.in/pos/}
+      ALLOW_MIGRATE_ON_BOOT: ${ALLOW_MIGRATE_ON_BOOT:-false}
       RUST_LOG: ${RUST_LOG:-info,rasava_api=info}
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
     networks:
       - internal_net
       - edge_net
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/readyz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: rasava-web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NODE_OPTIONS: "--max-old-space-size=1024"
+      DATABASE_URL: ${APP_DATABASE_URL:-postgres://${POSTGRES_USER:-rasava}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rasava_pos}}
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-https://app.rasava.in}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://app.rasava.in}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+    networks:
+      - internal_net
+      - edge_net
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 15s
       timeout: 5s
       retries: 6
