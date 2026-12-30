@@ -33,7 +33,7 @@ export default async function OrdersPage() {
     <div className="space-y-6">
       <PageHeader title="Orders" description="Open and completed guest checks synced from the Master Station." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Order #</TableHead><TableHead>Channel</TableHead><TableHead>Table</TableHead>

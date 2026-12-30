@@ -3,7 +3,14 @@ import { withTenantTx } from '@/db/rls';
 import { formatINR, formatISTDate, licenseStatusLabel } from '@/lib/format';
 import { PageHeader } from '@/components/shell/page-header';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import {
   Table,
   TableBody,
@@ -65,39 +72,39 @@ export default async function LicensePage() {
       />
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle>{data.license?.plan_name ?? 'No plan assigned'}</CardTitle>
-              <CardDescription>License version #{data.license?.license_version ?? '1'}</CardDescription>
-            </div>
+          <CardTitle>{data.license?.plan_name ?? 'No plan assigned'}</CardTitle>
+          <CardDescription>License version #{data.license?.license_version ?? '1'}</CardDescription>
+          <CardAction>
             <Badge variant={data.license?.status === 'ACTIVE' ? 'success' : 'warning'}>
               {licenseStatusLabel(data.license?.status ?? 'PENDING_ACTIVATION')}
             </Badge>
-          </div>
+          </CardAction>
         </CardHeader>
-        <CardContent className="grid gap-4 text-sm sm:grid-cols-3">
-          <div>
-            <div className="text-xs text-muted-foreground">Valid Until</div>
-            <div className="font-medium">{formatISTDate(data.license?.valid_until)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Grace Until</div>
-            <div className="font-medium">{formatISTDate(data.license?.grace_until)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Plan Price</div>
-            <div className="font-medium">
-              {data.license?.price_minor ? formatINR(Number(data.license.price_minor)) : '—'}
+        <CardContent>
+          <dl className="grid gap-4 text-sm sm:grid-cols-3">
+            <div>
+              <dt className="text-xs text-muted-foreground">Valid Until</dt>
+              <dd className="font-medium">{formatISTDate(data.license?.valid_until)}</dd>
             </div>
-          </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Grace Until</dt>
+              <dd className="font-medium">{formatISTDate(data.license?.grace_until)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Plan Price</dt>
+              <dd className="font-medium">
+                {data.license?.price_minor ? formatINR(Number(data.license.price_minor)) : '—'}
+              </dd>
+            </div>
+          </dl>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Billing History</CardTitle>
+          <CardTitle>Billing History</CardTitle>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader>
               <TableRow>
@@ -112,7 +119,7 @@ export default async function LicensePage() {
             <TableBody>
               {data.transactions.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
                     No billing transactions yet.
                   </TableCell>
                 </TableRow>

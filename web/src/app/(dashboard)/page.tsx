@@ -3,7 +3,14 @@ import { requireWebAccess, canSee } from '@/lib/authz';
 import { withTenantTx } from '@/db/rls';
 import { formatINR, formatISTDateTime, licenseStatusLabel } from '@/lib/format';
 import { PageHeader } from '@/components/shell/page-header';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
@@ -104,44 +111,52 @@ export default async function DashboardOverviewPage() {
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
-          <CardHeader className="pb-2">
+          <CardHeader>
             <CardDescription>Today&apos;s Revenue</CardDescription>
             <CardTitle className="text-2xl tabular-nums">
               {formatINR(Number(stats.sales.revenue))}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {stats.sales.bills} invoice(s) · Tax {formatINR(Number(stats.sales.tax))}
+          <CardContent>
+            <p className="text-xs text-muted-foreground">
+              {stats.sales.bills} invoice(s) · Tax {formatINR(Number(stats.sales.tax))}
+            </p>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
+          <CardHeader>
             <CardDescription>Open Checks</CardDescription>
             <CardTitle className="text-2xl tabular-nums">{stats.openOrders}</CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Active on floor &amp; takeaway queue
+          <CardContent>
+            <p className="text-xs text-muted-foreground">
+              Active on floor &amp; takeaway queue
+            </p>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
+          <CardHeader>
             <CardDescription>Active Menu Items</CardDescription>
             <CardTitle className="text-2xl tabular-nums">{stats.menuItems}</CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {stats.tables} active table(s) configured
+          <CardContent>
+            <p className="text-xs text-muted-foreground">
+              {stats.tables} active table(s) configured
+            </p>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
+          <CardHeader>
             <CardDescription>Assigned Team</CardDescription>
             <CardTitle className="text-2xl tabular-nums">{stats.team}</CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Universal accounts assigned to this outlet
+          <CardContent>
+            <p className="text-xs text-muted-foreground">
+              Universal accounts assigned to this outlet
+            </p>
           </CardContent>
         </Card>
       </div>
@@ -149,61 +164,61 @@ export default async function DashboardOverviewPage() {
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
-              <CardTitle className="text-base">Master Billing Station</CardTitle>
-              <Badge
-                variant={stats.station?.status === 'ACTIVE' ? 'success' : 'secondary'}
-              >
-                {stats.station?.status ?? 'UNPAIRED'}
-              </Badge>
-            </div>
+            <CardTitle>Master Billing Station</CardTitle>
             <CardDescription>
               {stats.station?.station_code ?? 'Not initialized'}
             </CardDescription>
+            <CardAction>
+              <Badge variant={stats.station?.status === 'ACTIVE' ? 'success' : 'secondary'}>
+                {stats.station?.status ?? 'UNPAIRED'}
+              </Badge>
+            </CardAction>
           </CardHeader>
-          <CardContent className="space-y-1 text-sm">
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Hostname</span>
-              <span>{stats.station?.hostname ?? '—'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">App version</span>
-              <span>{stats.station?.app_version ?? '—'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Last heartbeat</span>
-              <span>{formatISTDateTime(stats.station?.last_seen_at)}</span>
-            </div>
+          <CardContent>
+            <dl className="space-y-1 text-sm">
+              <div className="flex justify-between">
+                <dt className="text-muted-foreground">Hostname</dt>
+                <dd>{stats.station?.hostname ?? '—'}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-muted-foreground">App version</dt>
+                <dd>{stats.station?.app_version ?? '—'}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-muted-foreground">Last heartbeat</dt>
+                <dd>{formatISTDateTime(stats.station?.last_seen_at)}</dd>
+              </div>
+            </dl>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
-              <CardTitle className="text-base">Outlet License</CardTitle>
-              <Badge
-                variant={stats.license?.status === 'ACTIVE' ? 'success' : 'warning'}
-              >
-                {licenseStatusLabel(stats.license?.status ?? 'PENDING_ACTIVATION')}
-              </Badge>
-            </div>
+            <CardTitle>Outlet License</CardTitle>
             <CardDescription>
               {stats.license?.plan_name ?? 'No plan assigned'}
             </CardDescription>
+            <CardAction>
+              <Badge variant={stats.license?.status === 'ACTIVE' ? 'success' : 'warning'}>
+                {licenseStatusLabel(stats.license?.status ?? 'PENDING_ACTIVATION')}
+              </Badge>
+            </CardAction>
           </CardHeader>
-          <CardContent className="space-y-1 text-sm">
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Valid until</span>
-              <span>{formatISTDateTime(stats.license?.valid_until)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Setup complete</span>
-              <span>{ctx.activeOutlet.setupCompleted ? 'Yes' : 'Pending'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Discounts today</span>
-              <span>{formatINR(Number(stats.sales.discounts))}</span>
-            </div>
+          <CardContent>
+            <dl className="space-y-1 text-sm">
+              <div className="flex justify-between">
+                <dt className="text-muted-foreground">Valid until</dt>
+                <dd>{formatISTDateTime(stats.license?.valid_until)}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-muted-foreground">Setup complete</dt>
+                <dd>{ctx.activeOutlet.setupCompleted ? 'Yes' : 'Pending'}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-muted-foreground">Discounts today</dt>
+                <dd>{formatINR(Number(stats.sales.discounts))}</dd>
+              </div>
+            </dl>
           </CardContent>
         </Card>
       </div>

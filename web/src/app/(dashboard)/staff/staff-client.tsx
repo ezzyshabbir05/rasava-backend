@@ -41,7 +41,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 
 export interface RoleView {
   id: string;
@@ -288,7 +295,7 @@ export function StaffClient({
 
       <TabsContent value="members">
         <Card>
-          <CardContent className="p-0">
+          <CardContent>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -341,40 +348,40 @@ export function StaffClient({
           {roles.map((r) => (
             <Card key={r.id}>
               <CardHeader>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <CardTitle className="text-base">{r.name}</CardTitle>
-                    <CardDescription>{r.description || 'Custom role'}</CardDescription>
-                  </div>
+                <CardTitle>{r.name}</CardTitle>
+                <CardDescription>{r.description || 'Custom role'}</CardDescription>
+                <CardAction>
                   <Badge variant="secondary">{r.memberCount} user(s)</Badge>
-                </div>
+                </CardAction>
               </CardHeader>
-              <CardContent className="space-y-3 text-xs">
-                <div className="flex flex-wrap gap-1.5">
-                  {(r.isOwnerRole || r.permissions.includes('web.access')) && (
-                    <Badge variant="success">Web Access</Badge>
+              <CardContent>
+                <div className="space-y-3 text-xs">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(r.isOwnerRole || r.permissions.includes('web.access')) && (
+                      <Badge variant="success">Web Access</Badge>
+                    )}
+                    {(r.isOwnerRole || r.permissions.includes('pos.access')) && (
+                      <Badge variant="outline">POS Access</Badge>
+                    )}
+                  </div>
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Max Discount</span>
+                    <span className="font-medium text-foreground">
+                      {r.isOwnerRole ? '100%' : `${r.maxDiscountBps / 100}%`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Max Void</span>
+                    <span className="font-medium text-foreground">
+                      {r.isOwnerRole ? 'Unlimited' : formatINR(r.maxVoidMinor)}
+                    </span>
+                  </div>
+                  {!r.isOwnerRole && (
+                    <Button variant="outline" size="sm" className="w-full" onClick={() => openEditRole(r)}>
+                      Edit permissions
+                    </Button>
                   )}
-                  {(r.isOwnerRole || r.permissions.includes('pos.access')) && (
-                    <Badge variant="outline">POS Access</Badge>
-                  )}
                 </div>
-                <div className="flex justify-between text-muted-foreground">
-                  <span>Max Discount</span>
-                  <span className="font-medium text-foreground">
-                    {r.isOwnerRole ? '100%' : `${r.maxDiscountBps / 100}%`}
-                  </span>
-                </div>
-                <div className="flex justify-between text-muted-foreground">
-                  <span>Max Void</span>
-                  <span className="font-medium text-foreground">
-                    {r.isOwnerRole ? 'Unlimited' : formatINR(r.maxVoidMinor)}
-                  </span>
-                </div>
-                {!r.isOwnerRole && (
-                  <Button variant="outline" size="sm" className="w-full" onClick={() => openEditRole(r)}>
-                    Edit permissions
-                  </Button>
-                )}
               </CardContent>
             </Card>
           ))}

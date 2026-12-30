@@ -32,7 +32,7 @@ export default async function KotsPage() {
     <div className="space-y-6">
       <PageHeader title="Kitchen (KOTs)" description="Prep tickets fired across kitchen stations." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>KOT #</TableHead><TableHead>Station</TableHead><TableHead>Type</TableHead>

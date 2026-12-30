@@ -25,7 +25,7 @@ export default async function ReportsTendersPage() {
     <div className="space-y-6">
       <PageHeader title="Tender Breakdown" description="Totals split across Cash, UPI, Card, and Khata payments." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow><TableHead>Tender</TableHead><TableHead>Transactions</TableHead><TableHead>Total Collected</TableHead></TableRow></TableHeader>
             <TableBody>

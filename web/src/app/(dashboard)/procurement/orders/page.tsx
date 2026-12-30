@@ -25,7 +25,7 @@ export default async function PurchaseOrdersPage() {
     <div className="space-y-6">
       <PageHeader title="Purchase Orders" description="Draft, sent, and fulfilled supplier purchase orders." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>PO #</TableHead><TableHead>Status</TableHead><TableHead>Total</TableHead><TableHead>Created</TableHead>

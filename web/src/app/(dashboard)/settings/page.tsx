@@ -33,28 +33,30 @@ export default async function SettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Profile</CardTitle>
+          <CardTitle>Profile</CardTitle>
         </CardHeader>
-        <CardContent className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <div className="text-xs text-muted-foreground">Full Name</div>
-            <div className="font-medium">{ctx.fullName}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Username</div>
-            <div className="font-mono font-medium">@{ctx.username}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Email</div>
-            <div className="flex items-center gap-2 font-medium">
-              <span className="truncate">{ctx.hasRealEmail ? ctx.email : 'Internal (POS-only)'}</span>
-              {!ctx.hasRealEmail && <Badge variant="secondary">Synthetic</Badge>}
+        <CardContent>
+          <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">Full Name</dt>
+              <dd className="font-medium">{ctx.fullName}</dd>
             </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Active Role</div>
-            <div className="font-medium">{ctx.activeOutlet.roleName}</div>
-          </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Username</dt>
+              <dd className="font-mono font-medium">@{ctx.username}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Email</dt>
+              <dd className="flex items-center gap-2 font-medium">
+                <span className="truncate">{ctx.hasRealEmail ? ctx.email : 'Internal (POS-only)'}</span>
+                {!ctx.hasRealEmail && <Badge variant="secondary">Synthetic</Badge>}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Active Role</dt>
+              <dd className="font-medium">{ctx.activeOutlet.roleName}</dd>
+            </div>
+          </dl>
         </CardContent>
       </Card>
 

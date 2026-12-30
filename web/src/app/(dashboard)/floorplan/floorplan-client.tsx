@@ -10,9 +10,15 @@ import {
 } from '@/app/actions/floorplan-actions';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import {
   Select,
@@ -85,7 +91,7 @@ export function FloorplanClient({
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Add Section</CardTitle>
+            <CardTitle>Add Section</CardTitle>
             <CardDescription>e.g. Main Hall, Rooftop, AC Lounge</CardDescription>
           </CardHeader>
           <CardContent>
@@ -103,7 +109,7 @@ export function FloorplanClient({
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Add Table</CardTitle>
+            <CardTitle>Add Table</CardTitle>
             <CardDescription>Codes normalize to uppercase (e.g. T1, A2).</CardDescription>
           </CardHeader>
           <CardContent>
@@ -148,11 +154,11 @@ export function FloorplanClient({
           if (sec.id === 'none' && secTables.length === 0) return null;
           return (
             <Card key={sec.id}>
-              <CardHeader className="pb-3">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-base">{sec.name}</CardTitle>
+              <CardHeader>
+                <CardTitle>{sec.name}</CardTitle>
+                <CardAction>
                   <Badge variant="secondary">{secTables.length} table(s)</Badge>
-                </div>
+                </CardAction>
               </CardHeader>
               <CardContent className="space-y-2">
                 {secTables.length === 0 ? (
@@ -169,9 +175,11 @@ export function FloorplanClient({
                           {t.seatCapacity ?? 0} seats
                         </span>
                       </div>
-                      <Label className="flex items-center gap-2 text-xs font-normal">
-                        <Switch checked={t.isActive} onCheckedChange={() => void onToggle(t)} />
-                      </Label>
+                      <Switch
+                        aria-label={`Toggle table ${t.tableCode}`}
+                        checked={t.isActive}
+                        onCheckedChange={() => void onToggle(t)}
+                      />
                     </div>
                   ))
                 )}

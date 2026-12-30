@@ -52,9 +52,10 @@ export function BillingClient({ initial }: { initial: BillingSettingsView }) {
     <form onSubmit={onSubmit} className="space-y-6">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">GST &amp; Calculation</CardTitle>
+          <CardTitle>GST &amp; Calculation</CardTitle>
         </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
+        <CardContent>
+          <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label>GST Registration</Label>
             <Select
@@ -124,12 +125,13 @@ export function BillingClient({ initial }: { initial: BillingSettingsView }) {
               onChange={(e) => setForm({ ...form, upiPayeeName: e.target.value })}
             />
           </div>
+          </div>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Receipts &amp; Printing</CardTitle>
+          <CardTitle>Receipts &amp; Printing</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">

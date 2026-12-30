@@ -30,7 +30,7 @@ export default async function InventoryItemsPage() {
     <div className="space-y-6">
       <PageHeader title="Stock Items" description="All tracked raw materials, semi-finished prep, and reorder levels." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Item</TableHead><TableHead>Category</TableHead><TableHead>Class</TableHead>

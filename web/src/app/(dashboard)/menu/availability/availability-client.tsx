@@ -26,7 +26,7 @@ export function AvailabilityBoardClient({
 
   return (
     <Card>
-      <CardContent className="p-0">
+      <CardContent>
         <Table>
           <TableHeader><TableRow>
             <TableHead>Dish</TableHead><TableHead>Category</TableHead><TableHead>Status</TableHead><TableHead>In Stock</TableHead>

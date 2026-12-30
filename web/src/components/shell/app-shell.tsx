@@ -21,7 +21,6 @@ import {
   Sun03Icon,
   Award01Icon,
 } from '@hugeicons/core-free-icons';
-import { cn } from '@/lib/utils';
 import { switchActiveOutlet, signOutAction } from '@/app/actions/auth-actions';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -241,7 +240,7 @@ export function AppShell({
       {assignments.length > 1 && (
         <div className="shrink-0 px-3 pt-3">
           <Select value={activeOutlet.outletId} onValueChange={onOutletChange}>
-            <SelectTrigger className="h-9 w-full bg-background text-xs font-medium">
+            <SelectTrigger>
               <SelectValue placeholder="Select outlet" />
             </SelectTrigger>
             <SelectContent>
@@ -260,7 +259,7 @@ export function AppShell({
         <div className="relative">
           <HugeiconsIcon
             icon={Search01Icon}
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
             ref={searchInputRef}
@@ -268,19 +267,21 @@ export function AppShell({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search pages…"
             aria-label="Search navigation"
-            className="h-8 bg-background pr-10 pl-8 text-xs"
+            className="pr-9 pl-9"
           />
           {query ? (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-sm"
               onClick={() => setQuery('')}
               aria-label="Clear search"
-              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+              className="absolute top-1/2 right-1 -translate-y-1/2"
             >
               <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-            </button>
+            </Button>
           ) : (
-            <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
               /
             </kbd>
           )}
@@ -311,32 +312,30 @@ export function AppShell({
                     ? pathname === '/'
                     : pathname === item.href || pathname.startsWith(`${item.href}/`);
                 return (
-                  <Link
+                  <Button
                     key={item.id}
-                    href={item.href}
-                    onClick={() => {
-                      setQuery('');
-                      setMobileOpen(false);
-                    }}
-                    className={cn(
-                      'flex items-start gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors',
-                      active
-                        ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                        : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground',
-                    )}
+                    asChild
+                    variant={active ? 'secondary' : 'ghost'}
+                    className="h-auto w-full justify-start py-2 text-left"
                   >
-                    <NavIcon iconKey={item.iconKey} className="mt-0.5 size-4 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="truncate text-[13px] font-medium leading-tight">
-                        {item.label}
+                    <Link
+                      href={item.href}
+                      onClick={() => {
+                        setQuery('');
+                        setMobileOpen(false);
+                      }}
+                    >
+                      <NavIcon iconKey={item.iconKey} className="mt-0.5 size-4 shrink-0 self-start" />
+                      <div className="min-w-0">
+                        <div className="truncate leading-tight">{item.label}</div>
+                        {parentLabel && (
+                          <div className="truncate text-xs font-normal text-muted-foreground">
+                            {parentLabel}
+                          </div>
+                        )}
                       </div>
-                      {parentLabel && (
-                        <div className="truncate text-[11px] text-muted-foreground">
-                          {parentLabel}
-                        </div>
-                      )}
-                    </div>
-                  </Link>
+                    </Link>
+                  </Button>
                 );
               })
             )}
@@ -355,25 +354,22 @@ export function AppShell({
               >
                 {showHome && (
                   <div className="space-y-0.5">
-                    <Link
-                      href="/"
-                      onClick={() => setMobileOpen(false)}
-                      className={cn(
-                        'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
-                        pathname === '/'
-                          ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-2xs'
-                          : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground',
-                      )}
+                    <Button
+                      asChild
+                      variant={pathname === '/' ? 'secondary' : 'ghost'}
+                      className="w-full justify-start"
                     >
-                      <NavIcon iconKey="home" />
-                      <span className="truncate">Dashboard</span>
-                    </Link>
+                      <Link href="/" onClick={() => setMobileOpen(false)}>
+                        <NavIcon iconKey="home" />
+                        <span className="truncate">Dashboard</span>
+                      </Link>
+                    </Button>
                   </div>
                 )}
 
                 {groupedSections.map(({ group, items }) => (
                   <div key={group} className="space-y-0.5">
-                    <div className="px-2.5 pb-1 text-[10px] font-semibold tracking-wider text-muted-foreground/80 uppercase">
+                    <div className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                       {group}
                     </div>
                     {items.map((sec) => {
@@ -381,18 +377,14 @@ export function AppShell({
                         (c) => pathname === c.href || pathname.startsWith(`${c.href}/`),
                       );
                       return (
-                        <button
+                        <Button
                           key={sec.id}
                           type="button"
+                          variant={containsActive ? 'secondary' : 'ghost'}
+                          className="group w-full justify-between"
                           onClick={() => drillInto(sec.id)}
-                          className={cn(
-                            'group flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-[13px] font-medium transition-colors',
-                            containsActive
-                              ? 'bg-sidebar-accent/80 text-sidebar-accent-foreground'
-                              : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground',
-                          )}
                         >
-                          <span className="flex min-w-0 items-center gap-2.5">
+                          <span className="flex min-w-0 items-center gap-2">
                             <NavIcon iconKey={sec.iconKey} />
                             <span className="truncate">{sec.label}</span>
                           </span>
@@ -400,7 +392,7 @@ export function AppShell({
                             icon={ArrowRight01Icon}
                             className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
                           />
-                        </button>
+                        </Button>
                       );
                     })}
                   </div>
@@ -417,17 +409,18 @@ export function AppShell({
                 className="space-y-2"
               >
                 {/* Cloudflare-style Back button */}
-                <button
+                <Button
                   type="button"
+                  variant="default"
+                  className="group w-full justify-start"
                   onClick={goBack}
-                  className="group flex w-full items-center gap-2.5 rounded-md bg-primary px-2.5 py-2 text-left text-[13px] font-medium text-primary-foreground shadow-2xs transition-colors hover:bg-primary/90"
                 >
                   <HugeiconsIcon
                     icon={ArrowLeft01Icon}
                     className="size-4 shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5"
                   />
                   <span className="truncate">Back to home</span>
-                </button>
+                </Button>
 
                 {/* Child Links */}
                 <div className="space-y-0.5">
@@ -435,20 +428,17 @@ export function AppShell({
                     const active =
                       pathname === child.href || pathname.startsWith(`${child.href}/`);
                     return (
-                      <Link
+                      <Button
                         key={child.id}
-                        href={child.href}
-                        onClick={() => setMobileOpen(false)}
-                        className={cn(
-                          'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
-                          active
-                            ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-2xs'
-                            : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground',
-                        )}
+                        asChild
+                        variant={active ? 'secondary' : 'ghost'}
+                        className="w-full justify-start"
                       >
-                        <NavIcon iconKey={child.iconKey} />
-                        <span className="truncate">{child.label}</span>
-                      </Link>
+                        <Link href={child.href} onClick={() => setMobileOpen(false)}>
+                          <NavIcon iconKey={child.iconKey} />
+                          <span className="truncate">{child.label}</span>
+                        </Link>
+                      </Button>
                     );
                   })}
                 </div>
@@ -494,7 +484,7 @@ export function AppShell({
 
       {/* Right Column: Sticky Header + Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 border-b bg-card/95 backdrop-blur">
+        <header className="sticky top-0 z-30 border-b bg-background/95 backdrop-blur">
           <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
             <div className="flex min-w-0 items-center gap-3">
               <Button
@@ -506,7 +496,10 @@ export function AppShell({
               >
                 <HugeiconsIcon icon={Menu01Icon} className="size-5" />
               </Button>
-              <Separator orientation="vertical" className="hidden !h-4 sm:block lg:hidden" />
+              <Separator
+                orientation="vertical"
+                className="hidden data-[orientation=vertical]:h-4 sm:block lg:hidden"
+              />
               <Breadcrumb className="min-w-0">
                 <BreadcrumbList className="flex-nowrap overflow-hidden">
                   {breadcrumbs.map((crumb, idx) => {
@@ -549,30 +542,28 @@ export function AppShell({
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon-sm" className="relative rounded-full">
-                    <Avatar className="size-8">
-                      <AvatarFallback className="text-[11px] font-semibold">
-                        {initials}
-                      </AvatarFallback>
+                    <Avatar>
+                      <AvatarFallback>{initials}</AvatarFallback>
                     </Avatar>
-                    <span className="ring-card absolute right-0 bottom-0 block size-2 rounded-full bg-emerald-500 ring-2" />
+                    <span className="ring-background absolute right-0 bottom-0 block size-2 rounded-full bg-emerald-500 ring-2" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-64">
-                  <DropdownMenuLabel className="flex items-center gap-3 px-3 py-2.5 font-normal">
-                    <div className="relative shrink-0">
-                      <Avatar className="size-9">
-                        <AvatarFallback className="text-xs font-semibold">
-                          {initials}
-                        </AvatarFallback>
-                      </Avatar>
-                      <span className="ring-popover absolute right-0 bottom-0 block size-2 rounded-full bg-emerald-500 ring-2" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-foreground">
-                        {userName}
+                  <DropdownMenuLabel className="p-0 font-normal">
+                    <div className="flex items-center gap-2.5 px-2 py-1.5 text-left text-sm">
+                      <div className="relative shrink-0">
+                        <Avatar>
+                          <AvatarFallback>{initials}</AvatarFallback>
+                        </Avatar>
+                        <span className="ring-popover absolute right-0 bottom-0 block size-2 rounded-full bg-emerald-500 ring-2" />
                       </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        @{userHandle} · {activeOutlet.roleName}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-semibold text-foreground">
+                          {userName}
+                        </div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          @{userHandle} · {activeOutlet.roleName}
+                        </div>
                       </div>
                     </div>
                   </DropdownMenuLabel>

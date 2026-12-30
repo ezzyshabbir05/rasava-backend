@@ -32,7 +32,7 @@ export function CategoriesClient({
   return (
     <div className="space-y-6">
       <Card className="max-w-lg">
-        <CardHeader><CardTitle className="text-base">Add Category</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Add Category</CardTitle></CardHeader>
         <CardContent>
           <form onSubmit={onSubmit} className="flex gap-2">
             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Starters, Beverages…" required />
@@ -42,7 +42,7 @@ export function CategoriesClient({
       </Card>
 
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow><TableHead>Category</TableHead><TableHead>Active Dishes</TableHead></TableRow></TableHeader>
             <TableBody>

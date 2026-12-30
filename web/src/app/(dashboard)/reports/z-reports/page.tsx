@@ -29,7 +29,7 @@ export default async function ReportsZPage() {
     <div className="space-y-6">
       <PageHeader title="Day-End (Z) Reports" description="Closed fiscal days and cash drawer variances." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Business Date</TableHead><TableHead>Bills</TableHead><TableHead>Sales</TableHead>

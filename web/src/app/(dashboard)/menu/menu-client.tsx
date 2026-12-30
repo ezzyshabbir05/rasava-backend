@@ -100,7 +100,7 @@ export function MenuClient({
       <div className="grid gap-4 lg:grid-cols-3">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Add Category</CardTitle>
+            <CardTitle>Add Category</CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={onAddCategory} className="flex gap-2">
@@ -117,7 +117,7 @@ export function MenuClient({
 
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle className="text-base">Add Dish</CardTitle>
+            <CardTitle>Add Dish</CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={onAddItem} className="grid gap-2 sm:grid-cols-6">
@@ -169,7 +169,7 @@ export function MenuClient({
       </div>
 
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader>
               <TableRow>
@@ -184,7 +184,7 @@ export function MenuClient({
             <TableBody>
               {items.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
                     No dishes configured yet.
                   </TableCell>
                 </TableRow>

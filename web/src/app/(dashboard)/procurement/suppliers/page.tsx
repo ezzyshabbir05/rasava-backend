@@ -21,7 +21,7 @@ export default async function SuppliersPage() {
     <div className="space-y-6">
       <PageHeader title="Suppliers" description="Vendor directory and default payment terms." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Supplier</TableHead><TableHead>Contact</TableHead><TableHead>Phone</TableHead><TableHead>Terms (days)</TableHead>

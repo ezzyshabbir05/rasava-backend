@@ -34,7 +34,7 @@ export default async function CrmGuestsPage() {
     <div className="space-y-6">
       <PageHeader title="Guest Directory" description="All synced guest profiles for this outlet." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Guest</TableHead><TableHead>Phone</TableHead><TableHead>Khata Balance</TableHead>

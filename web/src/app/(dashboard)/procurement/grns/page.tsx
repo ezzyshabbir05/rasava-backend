@@ -25,7 +25,7 @@ export default async function GrnsPage() {
     <div className="space-y-6">
       <PageHeader title="Goods Receipts (GRN)" description="Received stock invoices and payment status." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>GRN #</TableHead><TableHead>Payment</TableHead><TableHead>Total</TableHead><TableHead>Received</TableHead>

@@ -31,7 +31,7 @@ export default async function InventoryLowStockPage() {
     <div className="space-y-6">
       <PageHeader title="Low Stock Alerts" description="Items currently at or below their reorder level." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Item</TableHead><TableHead>Category</TableHead><TableHead>On Hand</TableHead>

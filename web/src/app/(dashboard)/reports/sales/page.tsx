@@ -26,10 +26,10 @@ export default async function ReportsSalesPage() {
     <div className="space-y-6">
       <PageHeader title="Sales Summary" description="All-time billed revenue, taxes, and discounts for this outlet." />
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card><CardHeader className="pb-2"><CardDescription>All-time Revenue</CardDescription><CardTitle className="text-2xl tabular-nums">{formatINR(Number(summary.revenue))}</CardTitle></CardHeader></Card>
-        <Card><CardHeader className="pb-2"><CardDescription>Bills Issued</CardDescription><CardTitle className="text-2xl tabular-nums">{summary.bills}</CardTitle></CardHeader></Card>
-        <Card><CardHeader className="pb-2"><CardDescription>Total Tax</CardDescription><CardTitle className="text-2xl tabular-nums">{formatINR(Number(summary.tax))}</CardTitle></CardHeader></Card>
-        <Card><CardHeader className="pb-2"><CardDescription>Discounts Given</CardDescription><CardTitle className="text-2xl tabular-nums">{formatINR(Number(summary.discount))}</CardTitle></CardHeader></Card>
+        <Card><CardHeader><CardDescription>All-time Revenue</CardDescription><CardTitle className="text-2xl tabular-nums">{formatINR(Number(summary.revenue))}</CardTitle></CardHeader></Card>
+        <Card><CardHeader><CardDescription>Bills Issued</CardDescription><CardTitle className="text-2xl tabular-nums">{summary.bills}</CardTitle></CardHeader></Card>
+        <Card><CardHeader><CardDescription>Total Tax</CardDescription><CardTitle className="text-2xl tabular-nums">{formatINR(Number(summary.tax))}</CardTitle></CardHeader></Card>
+        <Card><CardHeader><CardDescription>Discounts Given</CardDescription><CardTitle className="text-2xl tabular-nums">{formatINR(Number(summary.discount))}</CardTitle></CardHeader></Card>
       </div>
     </div>
   );

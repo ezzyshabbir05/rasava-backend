@@ -34,7 +34,7 @@ export default async function InvoicesPage() {
     <div className="space-y-6">
       <PageHeader title="Invoices" description="Issued GST tax invoices, bills of supply, and credit notes." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Invoice #</TableHead><TableHead>Type</TableHead><TableHead>Tax</TableHead>

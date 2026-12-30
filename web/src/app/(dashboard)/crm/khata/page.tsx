@@ -34,7 +34,7 @@ export default async function CrmKhataPage() {
     <div className="space-y-6">
       <PageHeader title="Khata Balances" description="Guests with house credit enabled or outstanding dues." />
       <Card>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Guest</TableHead><TableHead>Phone</TableHead><TableHead>Outstanding</TableHead>

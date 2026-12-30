@@ -5,7 +5,14 @@ import { formatISTDateTime } from '@/lib/format';
 import { PageHeader } from '@/components/shell/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import {
   Table,
   TableBody,
@@ -72,11 +79,9 @@ export default async function DevicesPage() {
 
       <Card>
         <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle>{data.station?.station_code ?? 'Unassigned'}</CardTitle>
-              <CardDescription>{outlet.tradeName}</CardDescription>
-            </div>
+          <CardTitle>{data.station?.station_code ?? 'Unassigned'}</CardTitle>
+          <CardDescription>{outlet.tradeName}</CardDescription>
+          <CardAction>
             <div className="flex items-center gap-2">
               <Badge variant={data.station?.status === 'ACTIVE' ? 'success' : 'secondary'}>
                 {data.station?.status ?? 'UNPAIRED'}
@@ -85,35 +90,37 @@ export default async function DevicesPage() {
                 <RevokeStationButton outletId={outlet.outletId} />
               )}
             </div>
-          </div>
+          </CardAction>
         </CardHeader>
-        <CardContent className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <div className="text-xs text-muted-foreground">Hostname</div>
-            <div className="font-medium">{data.station?.hostname ?? '—'}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">OS / App Version</div>
-            <div className="font-medium">
-              {data.station?.os_info ?? '—'} · {data.station?.app_version ?? '—'}
+        <CardContent>
+          <dl className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">Hostname</dt>
+              <dd className="font-medium">{data.station?.hostname ?? '—'}</dd>
             </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Last IP</div>
-            <div className="font-mono text-xs font-medium">{data.station?.last_ip ?? '—'}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Last Heartbeat</div>
-            <div className="font-medium">{formatISTDateTime(data.station?.last_seen_at)}</div>
-          </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">OS / App Version</dt>
+              <dd className="font-medium">
+                {data.station?.os_info ?? '—'} · {data.station?.app_version ?? '—'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Last IP</dt>
+              <dd className="font-mono text-xs font-medium">{data.station?.last_ip ?? '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Last Heartbeat</dt>
+              <dd className="font-medium">{formatISTDateTime(data.station?.last_seen_at)}</dd>
+            </div>
+          </dl>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Station Audit History</CardTitle>
+          <CardTitle>Station Audit History</CardTitle>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent>
           <Table>
             <TableHeader>
               <TableRow>
@@ -127,7 +134,7 @@ export default async function DevicesPage() {
             <TableBody>
               {data.events.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="text-center text-muted-foreground">
+                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
                     No station events recorded yet.
                   </TableCell>
                 </TableRow>
