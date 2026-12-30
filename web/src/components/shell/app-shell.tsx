@@ -315,8 +315,9 @@ export function AppShell({
                   <Button
                     key={item.id}
                     asChild
+                    size="sm"
                     variant={active ? 'secondary' : 'ghost'}
-                    className="h-auto w-full justify-start py-2 text-left"
+                    className="h-auto w-full justify-start py-1.5 text-left"
                   >
                     <Link
                       href={item.href}
@@ -356,6 +357,7 @@ export function AppShell({
                   <div className="space-y-0.5">
                     <Button
                       asChild
+                      size="sm"
                       variant={pathname === '/' ? 'secondary' : 'ghost'}
                       className="w-full justify-start"
                     >
@@ -380,6 +382,7 @@ export function AppShell({
                         <Button
                           key={sec.id}
                           type="button"
+                          size="sm"
                           variant={containsActive ? 'secondary' : 'ghost'}
                           className="group w-full justify-between"
                           onClick={() => drillInto(sec.id)}
@@ -411,6 +414,7 @@ export function AppShell({
                 {/* Cloudflare-style Back button */}
                 <Button
                   type="button"
+                  size="sm"
                   variant="default"
                   className="group w-full justify-start"
                   onClick={goBack}
@@ -431,6 +435,7 @@ export function AppShell({
                       <Button
                         key={child.id}
                         asChild
+                        size="sm"
                         variant={active ? 'secondary' : 'ghost'}
                         className="w-full justify-start"
                       >
