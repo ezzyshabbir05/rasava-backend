@@ -64,61 +64,25 @@ export const auth = betterAuth({
   }),
   user: {
     modelName: 'users',
-    fields: {
-      name: 'full_name',
-      emailVerified: 'email_verified',
-      createdAt: 'created_at',
-      updatedAt: 'updated_at',
-    },
     additionalFields: {
-      tenantId: { type: 'string', required: false, input: false, fieldName: 'tenant_id' },
+      tenantId: { type: 'string', required: false, input: false },
       phone: { type: 'string', required: false, input: false },
-      platformRole: { type: 'string', required: false, input: false, fieldName: 'platform_role' },
-      hasRealEmail: { type: 'boolean', required: false, input: false, fieldName: 'has_real_email' },
-      mustChangePassword: {
-        type: 'boolean',
-        required: false,
-        input: false,
-        fieldName: 'must_change_password',
-      },
-      isActive: { type: 'boolean', required: false, input: false, fieldName: 'is_active' },
+      platformRole: { type: 'string', required: false, input: false },
+      hasRealEmail: { type: 'boolean', required: false, input: false },
+      mustChangePassword: { type: 'boolean', required: false, input: false },
+      isActive: { type: 'boolean', required: false, input: false },
     },
   },
   session: {
     modelName: 'auth_sessions',
     expiresIn: 60 * 60 * 24 * 30, // 30 days
     updateAge: 60 * 60 * 24, // refresh sliding window daily
-    fields: {
-      userId: 'user_id',
-      expiresAt: 'expires_at',
-      ipAddress: 'ip_address',
-      userAgent: 'user_agent',
-      createdAt: 'created_at',
-      updatedAt: 'updated_at',
-    },
   },
   account: {
     modelName: 'auth_accounts',
-    fields: {
-      userId: 'user_id',
-      accountId: 'account_id',
-      providerId: 'provider_id',
-      accessToken: 'access_token',
-      refreshToken: 'refresh_token',
-      idToken: 'id_token',
-      accessTokenExpiresAt: 'access_token_expires_at',
-      refreshTokenExpiresAt: 'refresh_token_expires_at',
-      createdAt: 'created_at',
-      updatedAt: 'updated_at',
-    },
   },
   verification: {
     modelName: 'auth_verifications',
-    fields: {
-      expiresAt: 'expires_at',
-      createdAt: 'created_at',
-      updatedAt: 'updated_at',
-    },
   },
   emailAndPassword: {
     enabled: true,

@@ -332,10 +332,10 @@ export const menuItems = pgTable('menu_items', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-// Drizzle adapter schema export expected by Better Auth
+// Drizzle adapter schema export keyed by Better Auth modelName values
 export const authSchema = {
-  user: users,
-  account: authAccounts,
-  session: authSessions,
-  verification: authVerifications,
+  users,
+  auth_accounts: authAccounts,
+  auth_sessions: authSessions,
+  auth_verifications: authVerifications,
 };
