@@ -24,7 +24,6 @@ import {
 import { cn } from '@/lib/utils';
 import { switchActiveOutlet, signOutAction } from '@/app/actions/auth-actions';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
@@ -224,20 +223,23 @@ export function AppShell({
 
   const sidebarInner = (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      {/* Brand Header */}
-      <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-sidebar-border px-4">
-        <Image src="/Rasava_Logo_Circle.svg" alt="Rasava" width={28} height={28} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-serif text-sm font-semibold leading-tight">
-            {tenantName}
-          </div>
-          <div className="truncate text-[11px] text-muted-foreground">Rasava Meridian</div>
-        </div>
+      {/* Brand Logo */}
+      <div className="flex h-14 shrink-0 items-center border-b border-sidebar-border px-4">
+        <Link href="/" className="flex items-center" onClick={() => setMobileOpen(false)}>
+          <Image
+            src="/Logo.svg"
+            alt={tenantName}
+            width={479}
+            height={135}
+            priority
+            className="h-6 w-auto dark:invert"
+          />
+        </Link>
       </div>
 
-      {/* Outlet Switcher */}
-      <div className="shrink-0 px-3 pt-3">
-        {assignments.length > 1 ? (
+      {/* Outlet Switcher (shown only when user has multiple outlets) */}
+      {assignments.length > 1 && (
+        <div className="shrink-0 px-3 pt-3">
           <Select value={activeOutlet.outletId} onValueChange={onOutletChange}>
             <SelectTrigger className="h-9 w-full bg-background text-xs font-medium">
               <SelectValue placeholder="Select outlet" />
@@ -250,23 +252,11 @@ export function AppShell({
               ))}
             </SelectContent>
           </Select>
-        ) : (
-          <div className="flex items-center justify-between gap-2 rounded-lg border bg-background px-3 py-2 text-xs">
-            <div className="min-w-0">
-              <div className="truncate font-medium">{activeOutlet.tradeName}</div>
-              <div className="truncate text-[11px] text-muted-foreground">
-                {activeOutlet.outletCode} · {activeOutlet.city}
-              </div>
-            </div>
-            <Badge variant="secondary" className="shrink-0 text-[10px]">
-              {activeOutlet.roleName}
-            </Badge>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Sidebar Search Bar */}
-      <div className="shrink-0 px-3 pt-3 pb-2">
+      <div className="shrink-0 px-3 pt-3 pb-1">
         <div className="relative">
           <HugeiconsIcon
             icon={Search01Icon}
@@ -296,8 +286,6 @@ export function AppShell({
           )}
         </div>
       </div>
-
-      <Separator className="bg-sidebar-border" />
 
       {/* Navigation Body (Search results OR Animated Cloudflare drill-down) */}
       <div className="relative flex-1 overflow-x-hidden overflow-y-auto px-3 py-3">
@@ -483,23 +471,6 @@ export function AppShell({
             )}
           </AnimatePresence>
         )}
-      </div>
-
-      {/* Footer Utility Link */}
-      <div className="shrink-0 border-t border-sidebar-border p-3">
-        <Link
-          href={NAV_ACCOUNT.href}
-          onClick={() => setMobileOpen(false)}
-          className={cn(
-            'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
-            pathname === NAV_ACCOUNT.href
-              ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-              : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground',
-          )}
-        >
-          <NavIcon iconKey="settings" />
-          <span className="truncate">{NAV_ACCOUNT.label}</span>
-        </Link>
       </div>
     </div>
   );

@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
-import { Montserrat, Space_Mono } from 'next/font/google';
-import '@fontsource/absans/400.css';
+import { Merriweather, Montserrat, Space_Mono } from 'next/font/google';
 import { ThemeProvider } from '@/components/theme-provider';
 import { Toaster } from '@/components/ui/sonner';
 import './globals.css';
@@ -9,6 +8,13 @@ const montserrat = Montserrat({
   subsets: ['latin'],
   weight: ['400', '500', '600', '700'],
   variable: '--font-montserrat',
+  display: 'swap',
+});
+
+const merriweather = Merriweather({
+  subsets: ['latin'],
+  weight: ['400', '700'],
+  variable: '--font-merriweather',
   display: 'swap',
 });
 
@@ -24,7 +30,8 @@ export const metadata: Metadata = {
     default: 'Rasava Meridian',
     template: '%s · Rasava Meridian',
   },
-  description: 'Multi-outlet restaurant operations, menu, inventory, GST reporting, and terminal control plane.',
+  description:
+    'Multi-outlet restaurant operations, menu, inventory, GST reporting, and terminal control plane.',
   icons: {
     icon: '/Rasava_Logo_Circle.svg',
   },
@@ -35,7 +42,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${montserrat.variable} ${spaceMono.variable}`}
+      className={`${montserrat.variable} ${merriweather.variable} ${spaceMono.variable}`}
     >
       <body className="min-h-screen bg-background font-sans text-foreground antialiased">
         <ThemeProvider

@@ -22,11 +22,15 @@ export default async function LoginPage({
           priority
           className="object-cover opacity-55"
         />
-        <div className="relative z-10 flex items-center gap-3">
-          <Image src="/Rasava_Logo_Circle.svg" alt="Rasava" width={36} height={36} />
-          <span className="font-serif text-xl font-semibold tracking-tight text-white">
-            Rasava Meridian
-          </span>
+        <div className="relative z-10 flex items-center">
+          <Image
+            src="/Logo.svg"
+            alt="Rasava"
+            width={479}
+            height={135}
+            priority
+            className="h-8 w-auto invert"
+          />
         </div>
         <div className="relative z-10 max-w-md space-y-3 text-white">
           <h2 className="font-serif text-3xl leading-tight font-semibold">
@@ -42,9 +46,15 @@ export default async function LoginPage({
       <div className="flex flex-col items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-sm space-y-6">
           <div className="space-y-2 text-center lg:text-left">
-            <div className="mb-4 flex items-center justify-center gap-2 lg:hidden">
-              <Image src="/Rasava_Logo_Circle.svg" alt="Rasava" width={32} height={32} />
-              <span className="font-serif text-lg font-semibold">Rasava Meridian</span>
+            <div className="mb-4 flex items-center justify-center lg:hidden">
+              <Image
+                src="/Logo.svg"
+                alt="Rasava"
+                width={479}
+                height={135}
+                priority
+                className="h-7 w-auto dark:invert"
+              />
             </div>
             <h1 className="text-2xl font-semibold tracking-tight">Welcome back</h1>
             <p className="text-sm text-muted-foreground">
