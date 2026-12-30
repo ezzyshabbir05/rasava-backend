@@ -414,35 +414,20 @@ export function AppShell({
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: direction > 0 ? -22 : 22 }}
                 transition={SLIDE_SPRING}
-                className="space-y-3"
+                className="space-y-2"
               >
                 {/* Cloudflare-style Back button */}
                 <button
                   type="button"
                   onClick={goBack}
-                  className="group flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+                  className="group flex w-full items-center gap-2.5 rounded-md bg-primary px-2.5 py-2 text-left text-[13px] font-medium text-primary-foreground shadow-2xs transition-colors hover:bg-primary/90"
                 >
                   <HugeiconsIcon
                     icon={ArrowLeft01Icon}
-                    className="size-3.5 transition-transform duration-150 group-hover:-translate-x-0.5"
+                    className="size-4 shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5"
                   />
-                  <span>Back to home</span>
+                  <span className="truncate">Back to home</span>
                 </button>
-
-                {/* Active Section Heading */}
-                <div className="flex items-start gap-2.5 rounded-lg border bg-background px-3 py-2.5">
-                  <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-sidebar-accent text-sidebar-accent-foreground">
-                    <NavIcon iconKey={currentSection.iconKey} className="size-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-[13px] font-semibold leading-tight">
-                      {currentSection.label}
-                    </div>
-                    <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                      {currentSection.description}
-                    </div>
-                  </div>
-                </div>
 
                 {/* Child Links */}
                 <div className="space-y-0.5">
