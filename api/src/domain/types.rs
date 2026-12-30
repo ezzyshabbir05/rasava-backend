@@ -8,7 +8,7 @@ pub fn new_id() -> Uuid {
 }
 
 /// Default production API endpoint.
-pub const DEFAULT_API_BASE_URL: &str = "https://api.rasava.in";
+pub const DEFAULT_API_BASE_URL: &str = "https://app.rasava.in";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

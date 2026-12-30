@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "next lint",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "keygen": "node --experimental-strip-types scripts/keygen.ts",
+    "db:migrate": "node --experimental-strip-types src/db/migrate.ts",
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {

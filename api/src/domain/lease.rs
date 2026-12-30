@@ -19,7 +19,7 @@ pub struct LeaseHeader {
 /// Electron / Rust local-bridge verifies this completely offline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LicenseLeaseClaims {
-    pub iss: String, // "https://api.rasava.in"
+    pub iss: String, // "https://app.rasava.in"
     pub station_id: Uuid,
     pub station_code: String,
     pub tenant_id: Uuid,
@@ -146,7 +146,7 @@ mod tests {
         let vk = verifying_key_from_b64(&pub_b64).unwrap();
 
         let claims = LicenseLeaseClaims {
-            iss: "https://api.rasava.in".into(),
+            iss: "https://app.rasava.in".into(),
             station_id: new_id(),
             station_code: "MS-OUT001".into(),
             tenant_id: new_id(),
@@ -190,7 +190,7 @@ mod tests {
         let sk1 = signing_key_from_b64(&priv1).unwrap();
 
         let claims = LicenseLeaseClaims {
-            iss: "https://api.rasava.in".into(),
+            iss: "https://app.rasava.in".into(),
             station_id: new_id(),
             station_code: "MS-OUT001".into(),
             tenant_id: new_id(),

@@ -10,6 +10,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::db::begin_admin_tx;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -102,6 +103,7 @@ impl FromRequestParts<AppState> for StationAuth {
             used_prev: bool,
         }
 
+        let mut tx = begin_admin_tx(&state.db).await?;
         let row = sqlx::query_as::<_, StationAuthRow>(
             r#"
             SELECT
@@ -115,7 +117,7 @@ impl FromRequestParts<AppState> for StationAuth {
             "#,
         )
         .bind(&tok_hash)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *tx)
         .await?;
 
         let Some(r) = row else {
@@ -136,9 +138,10 @@ impl FromRequestParts<AppState> for StationAuth {
                 "UPDATE master_station_tokens SET prev_token_hash = NULL, prev_token_grace_until = NULL WHERE station_id = $1 AND prev_token_hash IS NOT NULL",
             )
             .bind(r.id)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await;
         }
+        tx.commit().await?;
 
         Ok(Self {
             station_id: r.id,

@@ -1,8 +1,8 @@
-# Rasava VPS Stack — 3 Containers: PostgreSQL 19 + Rust Station API + Next.js 16 SSR
+# Rasava VPS Stack — 2 Containers: PostgreSQL 19 + Next.js 16 SSR (Dashboard + Station API)
 # Ports 80/443 are owned by your standalone `/opt/edge-proxy` (`edge-caddy`),
 # so this stack publishes ZERO host ports.
 #
-# Run from vps/:
+# Run from /opt/rasava:
 #   docker compose up -d --build
 
 name: rasava
@@ -27,47 +27,6 @@ services:
       timeout: 5s
       retries: 12
 
-  api:
-    build:
-      context: ./api
-      dockerfile: Dockerfile
-    container_name: rasava-api
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      API_HOST: 0.0.0.0
-      API_PORT: 8080
-      # Use non-superuser role (rasava_app) so PostgreSQL FORCE RLS is enforced.
-      DATABASE_URL: ${APP_DATABASE_URL:-postgres://${POSTGRES_USER:-rasava}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rasava_pos}}
-      PUBLIC_API_URL: ${PUBLIC_API_URL:-https://api.rasava.in}
-      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-https://app.rasava.in}
-      LICENSE_SIGNING_KID: ${LICENSE_SIGNING_KID:-rasava-ed25519-v1}
-      LICENSE_SIGNING_KEY_B64: ${LICENSE_SIGNING_KEY_B64:?LICENSE_SIGNING_KEY_B64 is required}
-      LICENSE_PREV_SIGNING_KID: ${LICENSE_PREV_SIGNING_KID:-}
-      LICENSE_PREV_SIGNING_PUBKEY_B64: ${LICENSE_PREV_SIGNING_PUBKEY_B64:-}
-      MIN_POS_APP_VERSION: ${MIN_POS_APP_VERSION:-0.1.0}
-      LATEST_POS_APP_VERSION: ${LATEST_POS_APP_VERSION:-0.1.0}
-      POS_DOWNLOAD_URL: ${POS_DOWNLOAD_URL:-https://downloads.rasava.in/pos/}
-      ALLOW_MIGRATE_ON_BOOT: ${ALLOW_MIGRATE_ON_BOOT:-false}
-      RUST_LOG: ${RUST_LOG:-info,rasava_api=info}
-    security_opt:
-      - no-new-privileges:true
-    logging:
-      driver: json-file
-      options:
-        max-size: "25m"
-        max-file: "5"
-    networks:
-      - internal_net
-      - edge_net
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/readyz || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 6
-
   web:
     build:
       context: ./web
@@ -82,10 +41,18 @@ services:
       PORT: 3000
       HOSTNAME: 0.0.0.0
       NODE_OPTIONS: "--max-old-space-size=1024"
+      # Use non-superuser role (rasava_app) so PostgreSQL FORCE RLS is enforced.
       DATABASE_URL: ${APP_DATABASE_URL:-postgres://${POSTGRES_USER:-rasava}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rasava_pos}}
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-https://app.rasava.in}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://app.rasava.in}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
+      LICENSE_SIGNING_KID: ${LICENSE_SIGNING_KID:-rasava-ed25519-v1}
+      LICENSE_SIGNING_KEY_B64: ${LICENSE_SIGNING_KEY_B64:?LICENSE_SIGNING_KEY_B64 is required}
+      LICENSE_PREV_SIGNING_KID: ${LICENSE_PREV_SIGNING_KID:-}
+      LICENSE_PREV_SIGNING_PUBKEY_B64: ${LICENSE_PREV_SIGNING_PUBKEY_B64:-}
+      MIN_POS_APP_VERSION: ${MIN_POS_APP_VERSION:-0.1.0}
+      LATEST_POS_APP_VERSION: ${LATEST_POS_APP_VERSION:-0.1.0}
+      POS_DOWNLOAD_URL: ${POS_DOWNLOAD_URL:-https://downloads.rasava.in/pos/}
     security_opt:
       - no-new-privileges:true
     logging:

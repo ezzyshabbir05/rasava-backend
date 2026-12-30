@@ -2,10 +2,10 @@
 # Rasava Cloud API — Live Integration Smoke Test
 # Usage:
 #   TENANT_A_EMAIL=... TENANT_A_PASSWORD=... TENANT_B_EMAIL=... TENANT_B_PASSWORD=... \
-#     bash backend/scripts/smoke-test.sh [https://api.rasava.in]
+#     bash scripts/smoke-test.sh [https://app.rasava.in]
 set -euo pipefail
 
-API="${1:-https://api.rasava.in}"
+API="${1:-https://app.rasava.in}"
 JAR_A="$(mktemp /tmp/rasava_a.XXXXXX)"
 JAR_B="$(mktemp /tmp/rasava_b.XXXXXX)"
 cleanup() {
