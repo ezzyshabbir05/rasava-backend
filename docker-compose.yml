@@ -29,7 +29,7 @@ services:
 
   web:
     build:
-      context: ./web
+      context: .
       dockerfile: Dockerfile
     container_name: rasava-web
     restart: unless-stopped

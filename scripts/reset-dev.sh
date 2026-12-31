@@ -50,7 +50,7 @@ docker compose build web
 echo "Applying clean baseline migration (0001_baseline_schema.sql)..."
 docker compose run --rm \
   -e DATABASE_URL="$SUPER_DB_URL" \
-  -v "${VPS_DIR}/web/src/db:/app/db:ro" \
+  -v "${VPS_DIR}/src/db:/app/db:ro" \
   web \
   node --experimental-strip-types /app/db/migrate.ts
 
@@ -78,7 +78,7 @@ fi
 echo "Seeding tenant, 2 outlets (IND1, KOR1), defaults, floorplan, menu & universal accounts..."
 docker compose run --rm \
   -e DATABASE_URL="$SUPER_DB_URL" \
-  -v "${VPS_DIR}/web/src:/app/src:ro" \
+  -v "${VPS_DIR}/src:/app/src:ro" \
   web \
   node --experimental-strip-types /app/src/db/seed.ts
 
