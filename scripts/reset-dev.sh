@@ -54,13 +54,25 @@ docker compose run --rm \
   web \
   node --experimental-strip-types /app/db/migrate.ts
 
+# Derive rasava_app password from APP_DATABASE_URL if APP_DB_PASSWORD is not set in .env
+if [[ -z "${APP_DB_PASSWORD:-}" && "${APP_DATABASE_URL:-}" == *"://rasava_app:"* ]]; then
+  _app_url_rest="${APP_DATABASE_URL#*://rasava_app:}"
+  _app_url_raw_pw="${_app_url_rest%%@*}"
+  APP_DB_PASSWORD="$(docker compose run --rm --no-deps -T -e RAW_PW="$_app_url_raw_pw" web node -e "console.log(decodeURIComponent(process.env.RAW_PW || ''))")"
+fi
+
 if [[ -n "${APP_DB_PASSWORD:-}" ]]; then
   echo "Provisioning non-superuser rasava_app role (FORCE RLS)..."
+  _sql_pw="${APP_DB_PASSWORD//"'"/"''"}"
   docker compose exec -T postgres psql -U "$PG_USER" -d "$PG_DB" \
-    -v app_password="'${APP_DB_PASSWORD}'" \
+    -v ON_ERROR_STOP=1 \
+    -v app_password="'${_sql_pw}'" \
     < scripts/init-app-role.sql
+elif [[ "${APP_DATABASE_URL:-}" == *"://rasava_app:"* ]]; then
+  echo "ERROR: APP_DATABASE_URL uses rasava_app, but could not determine APP_DB_PASSWORD." >&2
+  exit 1
 else
-  echo "NOTE: Set APP_DB_PASSWORD in .env to auto-provision rasava_app via init-app-role.sql."
+  echo "NOTE: Set APP_DATABASE_URL (or APP_DB_PASSWORD) in .env to auto-provision rasava_app via init-app-role.sql."
 fi
 
 echo "Seeding tenant, 2 outlets (IND1, KOR1), defaults, floorplan, menu & universal accounts..."

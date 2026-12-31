@@ -41,13 +41,18 @@ export function LoginForm({
 
     setLoading(true);
     try {
-      const isEmail = id.includes('@');
+      const normalized = id.toLowerCase();
+      const isEmail = normalized.includes('@') && !normalized.startsWith('@');
       const res = isEmail
-        ? await authClient.signIn.email({ email: id.toLowerCase(), password })
-        : await authClient.signIn.username({ username: id.toLowerCase(), password });
+        ? await authClient.signIn.email({ email: normalized, password })
+        : await authClient.signIn.username({ username: normalized.replace(/^@/, ''), password });
 
       if (res.error) {
-        setError(res.error.message || 'Invalid credentials.');
+        const fallback =
+          res.error.status === 401
+            ? 'Invalid credentials.'
+            : `Sign-in request failed (${res.error.status}${res.error.statusText ? ` ${res.error.statusText}` : ''}).`;
+        setError(res.error.message || fallback);
         setLoading(false);
         return;
       }
