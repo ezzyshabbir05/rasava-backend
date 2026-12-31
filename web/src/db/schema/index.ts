@@ -139,24 +139,20 @@ export const outlets = pgTable('outlets', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const userOutletAccess = pgTable(
-  'user_outlet_access',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    tenantId: uuid('tenant_id').notNull(),
-    userId: uuid('user_id').notNull(),
-    outletId: uuid('outlet_id').notNull(),
-    title: text('title').notNull().default('Staff'),
-    maxDiscountBps: integer('max_discount_bps').notNull().default(0),
-    maxVoidMinor: bigint('max_void_minor', { mode: 'number' }).notNull().default(0),
-    isActive: boolean('is_active').notNull().default(true),
-    updatedByUserId: uuid('updated_by_user_id'),
-    version: bigint('version', { mode: 'number' }).notNull().default(1),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [primaryKey({ columns: [t.userId, t.outletId] })],
-);
+export const userOutletAccess = pgTable('user_outlet_access', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  outletId: uuid('outlet_id').notNull(),
+  title: text('title').notNull().default('Staff'),
+  maxDiscountBps: integer('max_discount_bps').notNull().default(0),
+  maxVoidMinor: bigint('max_void_minor', { mode: 'number' }).notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  updatedByUserId: uuid('updated_by_user_id'),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const userOutletPermissions = pgTable(
   'user_outlet_permissions',

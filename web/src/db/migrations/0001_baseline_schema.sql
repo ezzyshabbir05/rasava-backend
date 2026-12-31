@@ -691,7 +691,7 @@ CREATE TABLE user_outlet_access (
   version            BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (user_id, outlet_id),
+  UNIQUE (user_id, outlet_id),
   UNIQUE (user_id, outlet_id, tenant_id),
   UNIQUE (id, tenant_id),
   FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
