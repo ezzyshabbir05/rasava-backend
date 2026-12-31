@@ -41,6 +41,9 @@ export const users = pgTable('users', {
   name: text('full_name').notNull(),
   image: text('image'),
   platformRole: text('platform_role').notNull().default('USER'),
+  isOwner: boolean('is_owner').notNull().default(false),
+  canAccessMultipleOutlets: boolean('can_access_multiple_outlets').notNull().default(false),
+  primaryOutletId: uuid('primary_outlet_id'),
   mustChangePassword: boolean('must_change_password').notNull().default(false),
   setupCompletedAt: timestamp('setup_completed_at', { withTimezone: true }),
   isActive: boolean('is_active').notNull().default(true),
@@ -136,39 +139,35 @@ export const outlets = pgTable('outlets', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const staffRoles = pgTable('staff_roles', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull(),
-  name: text('name').notNull(),
-  description: text('description').notNull().default(''),
-  isOwnerRole: boolean('is_owner_role').notNull().default(false),
-  maxDiscountBps: integer('max_discount_bps').notNull().default(0),
-  maxVoidMinor: bigint('max_void_minor', { mode: 'number' }).notNull().default(0),
-  version: bigint('version', { mode: 'number' }).notNull().default(1),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
-
-export const staffRolePermissions = pgTable(
-  'staff_role_permissions',
+export const userOutletAccess = pgTable(
+  'user_outlet_access',
   {
-    roleId: uuid('role_id').notNull(),
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    outletId: uuid('outlet_id').notNull(),
+    title: text('title').notNull().default('Staff'),
+    maxDiscountBps: integer('max_discount_bps').notNull().default(0),
+    maxVoidMinor: bigint('max_void_minor', { mode: 'number' }).notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    updatedByUserId: uuid('updated_by_user_id'),
+    version: bigint('version', { mode: 'number' }).notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.outletId] })],
+);
+
+export const userOutletPermissions = pgTable(
+  'user_outlet_permissions',
+  {
+    userId: uuid('user_id').notNull(),
+    outletId: uuid('outlet_id').notNull(),
     permissionCode: text('permission_code').notNull(),
     tenantId: uuid('tenant_id').notNull(),
   },
-  (t) => [primaryKey({ columns: [t.roleId, t.permissionCode] })],
+  (t) => [primaryKey({ columns: [t.userId, t.outletId, t.permissionCode] })],
 );
-
-export const userOutletAssignments = pgTable('user_outlet_assignments', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull(),
-  userId: uuid('user_id').notNull(),
-  outletId: uuid('outlet_id').notNull(),
-  roleId: uuid('role_id').notNull(),
-  isActive: boolean('is_active').notNull().default(true),
-  version: bigint('version', { mode: 'number' }).notNull().default(1),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
 
 export const outletSyncCursors = pgTable('outlet_sync_cursors', {
   outletId: uuid('outlet_id').primaryKey(),

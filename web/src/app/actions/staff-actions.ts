@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { pool } from '@/db';
 import { bumpCursorAndNotify, recordAudit, withTenantTx } from '@/db/rls';
 import { hashPasswordArgon2 } from '@/lib/auth';
-import { requireOutletPermission } from '@/lib/authz';
+import { requireOutletPermission, requireWebAccess } from '@/lib/authz';
 import {
   findEscalatedPermissions,
   normalizeAndValidatePermissions,
@@ -21,12 +21,16 @@ import type { ActionResult } from './auth-actions';
 
 const createMemberSchema = z.object({
   outletId: z.string().uuid(),
-  roleId: z.string().uuid(),
   fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100),
   username: z.string().trim().optional(),
   email: z.string().trim().optional(),
   phone: z.string().trim().optional(),
   password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  canAccessMultipleOutlets: z.boolean().default(false),
+  title: z.string().trim().min(1, 'Role title is required.').max(64).default('Staff'),
+  permissions: z.array(z.string()),
+  maxDiscountBps: z.number().int().min(0).max(10_000).default(0),
+  maxVoidMinor: z.number().int().min(0).max(100_000_000).default(0),
 });
 
 async function allocateUniqueUsername(baseRaw: string): Promise<string> {
@@ -40,29 +44,107 @@ async function allocateUniqueUsername(baseRaw: string): Promise<string> {
   return `${base.slice(0, 34)}_${Date.now().toString(36)}`;
 }
 
-export async function createUniversalUserAction(
+function checkCapsEscalation(
+  actorIsOwner: boolean,
+  actorMaxDiscountBps: number,
+  actorMaxVoidMinor: number,
+  reqDiscountBps: number,
+  reqVoidMinor: number,
+): string | null {
+  if (actorIsOwner) return null;
+  if (reqDiscountBps > actorMaxDiscountBps) {
+    return `Discount cap cannot exceed your own limit (${actorMaxDiscountBps / 100}%).`;
+  }
+  if (reqVoidMinor > actorMaxVoidMinor) {
+    return 'Void limit cannot exceed your own limit.';
+  }
+  return null;
+}
+
+async function assertNotOwnerUser(tenantId: string, userId: string): Promise<{
+  ok: true;
+  isOwner: boolean;
+  found: boolean;
+}> {
+  const res = await pool.query<{ is_owner: boolean }>(
+    'SELECT is_owner FROM users WHERE id = $1 AND tenant_id = $2',
+    [userId, tenantId],
+  );
+  if (!res.rows[0]) {
+    return { ok: true, isOwner: false, found: false };
+  }
+  return { ok: true, isOwner: res.rows[0].is_owner, found: true };
+}
+
+/**
+ * Verifies non-owner actor holds `web.staff.manage` on every outlet the target user belongs to.
+ * Required before global account mutations (multi-outlet toggle, password reset, global suspend).
+ */
+async function canAdminTargetGlobally(
+  ctx: Awaited<ReturnType<typeof requireWebAccess>>,
+  targetUserId: string,
+): Promise<boolean> {
+  if (ctx.isOwner) return true;
+  const targetOutlets = await withTenantTx(ctx.tenantId, async (tc) => {
+    const res = await tc.query<{ outlet_id: string }>(
+      'SELECT outlet_id FROM user_outlet_access WHERE tenant_id = $1 AND user_id = $2',
+      [ctx.tenantId, targetUserId],
+    );
+    return res.rows.map((r) => r.outlet_id);
+  });
+  const manageableSet = new Set(
+    ctx.assignments
+      .filter((a) => a.isOwner || a.permissions.includes('web.staff.manage'))
+      .map((a) => a.outletId),
+  );
+  return targetOutlets.every((oid) => manageableSet.has(oid));
+}
+
+export async function createUserWithOutletAccessAction(
   input: z.infer<typeof createMemberSchema>,
 ): Promise<ActionResult<{ userId: string; username: string; email: string }>> {
   const parsed = createMemberSchema.safeParse(input);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid user details.' };
   }
-  const { outletId, roleId, fullName, password } = parsed.data;
+  const {
+    outletId,
+    fullName,
+    password,
+    canAccessMultipleOutlets,
+    title,
+    permissions,
+    maxDiscountBps,
+    maxVoidMinor,
+  } = parsed.data;
   const { ctx, outlet } = await requireOutletPermission(outletId, 'web.staff.manage');
 
-  // Verify role belongs to tenant and non-owner cannot assign owner role
-  const roleCheck = await withTenantTx(ctx.tenantId, async (client) => {
-    const r = await client.query<{ id: string; name: string; is_owner_role: boolean }>(
-      'SELECT id, name, is_owner_role FROM staff_roles WHERE id = $1 AND tenant_id = $2',
-      [roleId, ctx.tenantId],
-    );
-    return r.rows[0] ?? null;
-  });
-  if (!roleCheck) {
-    return { ok: false, error: 'Selected role was not found.' };
+  const validated = normalizeAndValidatePermissions(permissions);
+  if (!validated.ok) {
+    return { ok: false, error: `Unknown permission(s): ${validated.invalid.join(', ')}` };
   }
-  if (roleCheck.is_owner_role && !outlet.isOwnerRole) {
-    return { ok: false, error: 'Only an Owner can assign the Owner role.' };
+  const escalated = findEscalatedPermissions(
+    outlet.isOwner,
+    outlet.permissions,
+    validated.permissions,
+  );
+  if (escalated.length > 0) {
+    return {
+      ok: false,
+      error: `Cannot grant permissions you do not hold on this outlet: ${escalated.join(', ')}`,
+    };
+  }
+  const capErr = checkCapsEscalation(
+    outlet.isOwner,
+    outlet.maxDiscountBps,
+    outlet.maxVoidMinor,
+    maxDiscountBps,
+    maxVoidMinor,
+  );
+  if (capErr) return { ok: false, error: capErr };
+
+  if (canAccessMultipleOutlets && !ctx.canAccessMultipleOutlets) {
+    return { ok: false, error: 'Only multi-outlet admins or the Owner can enable multi-outlet access.' };
   }
 
   let username = parsed.data.username ? normalizeUsername(parsed.data.username) : '';
@@ -103,11 +185,14 @@ export async function createUniversalUserAction(
   try {
     await client.query('BEGIN');
     const uIns = await client.query<{ id: string }>(
-      `INSERT INTO users
-         (tenant_id, email, has_real_email, email_verified, username, display_username, phone, full_name, platform_role, is_active)
-       VALUES ($1, $2, $3, FALSE, $4, $4, $5, $6, 'USER', TRUE)
+      `INSERT INTO users (
+         tenant_id, email, has_real_email, email_verified, username, display_username,
+         phone, full_name, platform_role, is_owner, can_access_multiple_outlets,
+         primary_outlet_id, is_active
+       )
+       VALUES ($1, $2, $3, FALSE, $4, $4, $5, $6, 'USER', FALSE, $7, $8, TRUE)
        RETURNING id`,
-      [ctx.tenantId, email, hasRealEmail, username, phone, fullName],
+      [ctx.tenantId, email, hasRealEmail, username, phone, fullName, canAccessMultipleOutlets, outletId],
     );
     userId = uIns.rows[0]!.id;
 
@@ -130,240 +215,415 @@ export async function createUniversalUserAction(
 
   await withTenantTx(ctx.tenantId, async (tc) => {
     await tc.query(
-      `INSERT INTO user_outlet_assignments (tenant_id, user_id, outlet_id, role_id, is_active)
-       VALUES ($1, $2, $3, $4, TRUE)`,
-      [ctx.tenantId, userId, outletId, roleId],
+      `INSERT INTO user_outlet_access (
+         tenant_id, user_id, outlet_id, title, max_discount_bps, max_void_minor,
+         is_active, updated_by_user_id
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)`,
+      [ctx.tenantId, userId, outletId, title, maxDiscountBps, maxVoidMinor, ctx.userId],
     );
+    for (const code of validated.permissions) {
+      await tc.query(
+        `INSERT INTO user_outlet_permissions (user_id, outlet_id, permission_code, tenant_id)
+         VALUES ($1, $2, $3, $4)`,
+        [userId, outletId, code, ctx.tenantId],
+      );
+    }
     await bumpCursorAndNotify(tc, ctx.tenantId, outletId, 'staff_version', 'STAFF_UPDATED');
     await recordAudit(tc, {
       tenantId: ctx.tenantId,
       outletId,
       actorUserId: ctx.userId,
-      actorRole: outlet.roleName,
+      actorRole: outlet.title,
       action: 'STAFF_CREATE',
       entityType: 'user',
       entityId: userId,
-      metadata: { username, roleName: roleCheck.name, hasRealEmail },
+      metadata: {
+        username,
+        title,
+        hasRealEmail,
+        canAccessMultipleOutlets,
+        permissionsCount: validated.permissions.length,
+      },
     });
   });
 
   revalidatePath('/staff');
+  revalidatePath('/');
   return {
     ok: true,
     data: { userId, username, email },
-    message: `Created @${username} (${roleCheck.name}).`,
+    message: `Created @${username} (${title}).`,
   };
 }
 
-const updateMemberSchema = z.object({
-  outletId: z.string().uuid(),
+const upsertOutletAccessSchema = z.object({
   userId: z.string().uuid(),
-  roleId: z.string().uuid().optional(),
-  fullName: z.string().trim().min(2).max(100).optional(),
-  phone: z.string().trim().optional(),
-  isActive: z.boolean().optional(),
-  newPassword: z.string().min(6).max(128).optional().or(z.literal('')),
-});
-
-export async function updateUniversalUserAction(
-  input: z.infer<typeof updateMemberSchema>,
-): Promise<ActionResult> {
-  const parsed = updateMemberSchema.safeParse(input);
-  if (!parsed.success) {
-    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid update payload.' };
-  }
-  const { outletId, userId, roleId, fullName, phone, isActive, newPassword } = parsed.data;
-  const { ctx, outlet } = await requireOutletPermission(outletId, 'web.staff.manage');
-
-  if (roleId) {
-    const r = await withTenantTx(ctx.tenantId, async (client) => {
-      const res = await client.query<{ is_owner_role: boolean }>(
-        'SELECT is_owner_role FROM staff_roles WHERE id = $1 AND tenant_id = $2',
-        [roleId, ctx.tenantId],
-      );
-      return res.rows[0] ?? null;
-    });
-    if (!r) return { ok: false, error: 'Selected role not found.' };
-    if (r.is_owner_role && !outlet.isOwnerRole) {
-      return { ok: false, error: 'Only an Owner can assign the Owner role.' };
-    }
-  }
-
-  // Prevent disabling yourself
-  if (userId === ctx.userId && isActive === false) {
-    return { ok: false, error: 'You cannot deactivate your own account.' };
-  }
-
-  await withTenantTx(ctx.tenantId, async (tc) => {
-    await tc.query(
-      `UPDATE user_outlet_assignments
-       SET role_id = COALESCE($3, role_id),
-           is_active = COALESCE($4, is_active),
-           version = version + 1
-       WHERE tenant_id = $1 AND outlet_id = $2 AND user_id = $5`,
-      [ctx.tenantId, outletId, roleId ?? null, isActive ?? null, userId],
-    );
-    await bumpCursorAndNotify(tc, ctx.tenantId, outletId, 'staff_version', 'STAFF_UPDATED');
-    await recordAudit(tc, {
-      tenantId: ctx.tenantId,
-      outletId,
-      actorUserId: ctx.userId,
-      actorRole: outlet.roleName,
-      action: 'STAFF_UPDATE',
-      entityType: 'user',
-      entityId: userId,
-      metadata: { roleId, isActive, passwordReset: Boolean(newPassword) },
-    });
-  });
-
-  if (fullName || phone !== undefined || isActive === false || newPassword) {
-    const newHash = newPassword ? await hashPasswordArgon2(newPassword) : null;
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      if (fullName || phone !== undefined) {
-        await client.query(
-          `UPDATE users
-           SET full_name = COALESCE($2, full_name),
-               phone = CASE WHEN $3::boolean THEN $4 ELSE phone END
-           WHERE id = $1 AND tenant_id = $5`,
-          [
-            userId,
-            fullName ?? null,
-            phone !== undefined,
-            phone ? normalizePhone(phone) : null,
-            ctx.tenantId,
-          ],
-        );
-      }
-      if (newHash) {
-        await client.query(
-          `UPDATE auth_accounts SET password = $2, updated_at = now()
-           WHERE user_id = $1 AND provider_id = 'credential'`,
-          [userId, newHash],
-        );
-        await client.query('DELETE FROM auth_sessions WHERE user_id = $1', [userId]);
-      }
-      if (isActive === false) {
-        await client.query('DELETE FROM auth_sessions WHERE user_id = $1', [userId]);
-      }
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
-    }
-  }
-
-  revalidatePath('/staff');
-  return { ok: true, message: 'Team member updated.' };
-}
-
-const roleSchema = z.object({
   outletId: z.string().uuid(),
-  roleId: z.string().uuid().optional(),
-  name: z.string().trim().min(1, 'Role name is required.').max(64),
-  description: z.string().trim().max(240).default(''),
-  permissions: z.array(z.string()),
+  title: z.string().trim().min(1, 'Role title is required.').max(64),
   maxDiscountBps: z.number().int().min(0).max(10_000),
   maxVoidMinor: z.number().int().min(0).max(100_000_000),
+  isActive: z.boolean().default(true),
+  permissions: z.array(z.string()),
 });
 
-export async function saveRoleAction(input: z.infer<typeof roleSchema>): Promise<ActionResult> {
-  const parsed = roleSchema.safeParse(input);
+/**
+ * Grants a user access to an outlet OR updates their per-outlet permissions/caps/status.
+ * Strictly isolated to `outletId` — never mutates other outlets or wipes global sessions.
+ */
+export async function upsertOutletAccessAction(
+  input: z.infer<typeof upsertOutletAccessSchema>,
+): Promise<ActionResult> {
+  const parsed = upsertOutletAccessSchema.safeParse(input);
   if (!parsed.success) {
-    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid role.' };
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid access settings.' };
   }
-  const { outletId, roleId, name, description, permissions, maxDiscountBps, maxVoidMinor } =
+  const { userId, outletId, title, maxDiscountBps, maxVoidMinor, isActive, permissions } =
     parsed.data;
   const { ctx, outlet } = await requireOutletPermission(outletId, 'web.staff.manage');
+
+  const target = await assertNotOwnerUser(ctx.tenantId, userId);
+  if (!target.found) return { ok: false, error: 'User not found.' };
+  if (target.isOwner) {
+    return { ok: false, error: 'The Owner account holds all permissions on every outlet and cannot be edited.' };
+  }
+  if (userId === ctx.userId && !isActive) {
+    return { ok: false, error: 'You cannot revoke your own access on your active outlet.' };
+  }
 
   const validated = normalizeAndValidatePermissions(permissions);
   if (!validated.ok) {
     return { ok: false, error: `Unknown permission(s): ${validated.invalid.join(', ')}` };
   }
   const escalated = findEscalatedPermissions(
-    outlet.isOwnerRole,
+    outlet.isOwner,
     outlet.permissions,
     validated.permissions,
   );
   if (escalated.length > 0) {
     return {
       ok: false,
-      error: `Cannot grant permissions your own role does not hold: ${escalated.join(', ')}`,
+      error: `Cannot grant permissions you do not hold on this outlet: ${escalated.join(', ')}`,
     };
   }
+  const capErr = checkCapsEscalation(
+    outlet.isOwner,
+    outlet.maxDiscountBps,
+    outlet.maxVoidMinor,
+    maxDiscountBps,
+    maxVoidMinor,
+  );
+  if (capErr) return { ok: false, error: capErr };
 
-  const affectedOutlets = await withTenantTx(ctx.tenantId, async (tc) => {
-    let targetRoleId = roleId;
-    if (targetRoleId) {
-      const existing = await tc.query<{ is_owner_role: boolean }>(
-        'SELECT is_owner_role FROM staff_roles WHERE id = $1 AND tenant_id = $2',
-        [targetRoleId, ctx.tenantId],
-      );
-      const row = existing.rows[0];
-      if (!row) throw new Error('ROLE_NOT_FOUND');
-      if (row.is_owner_role) throw new Error('CANNOT_EDIT_OWNER_ROLE');
+  await withTenantTx(ctx.tenantId, async (tc) => {
+    await tc.query(
+      `INSERT INTO user_outlet_access (
+         tenant_id, user_id, outlet_id, title, max_discount_bps, max_void_minor,
+         is_active, updated_by_user_id, version
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1)
+       ON CONFLICT (user_id, outlet_id)
+       DO UPDATE SET
+         title = EXCLUDED.title,
+         max_discount_bps = EXCLUDED.max_discount_bps,
+         max_void_minor = EXCLUDED.max_void_minor,
+         is_active = EXCLUDED.is_active,
+         updated_by_user_id = EXCLUDED.updated_by_user_id,
+         version = user_outlet_access.version + 1`,
+      [ctx.tenantId, userId, outletId, title, maxDiscountBps, maxVoidMinor, isActive, ctx.userId],
+    );
 
-      await tc.query(
-        `UPDATE staff_roles
-         SET name = $2, description = $3, max_discount_bps = $4, max_void_minor = $5, version = version + 1
-         WHERE id = $1 AND tenant_id = $6`,
-        [targetRoleId, name, description, maxDiscountBps, maxVoidMinor, ctx.tenantId],
-      );
-      await tc.query(
-        'DELETE FROM staff_role_permissions WHERE role_id = $1 AND tenant_id = $2',
-        [targetRoleId, ctx.tenantId],
-      );
-    } else {
-      const ins = await tc.query<{ id: string }>(
-        `INSERT INTO staff_roles (tenant_id, name, description, is_owner_role, max_discount_bps, max_void_minor)
-         VALUES ($1, $2, $3, FALSE, $4, $5)
-         RETURNING id`,
-        [ctx.tenantId, name, description, maxDiscountBps, maxVoidMinor],
-      );
-      targetRoleId = ins.rows[0]!.id;
-    }
-
+    await tc.query(
+      'DELETE FROM user_outlet_permissions WHERE user_id = $1 AND outlet_id = $2 AND tenant_id = $3',
+      [userId, outletId, ctx.tenantId],
+    );
     for (const code of validated.permissions) {
       await tc.query(
-        'INSERT INTO staff_role_permissions (role_id, permission_code, tenant_id) VALUES ($1, $2, $3)',
-        [targetRoleId, code, ctx.tenantId],
+        `INSERT INTO user_outlet_permissions (user_id, outlet_id, permission_code, tenant_id)
+         VALUES ($1, $2, $3, $4)`,
+        [userId, outletId, code, ctx.tenantId],
       );
     }
 
-    const outs = await tc.query<{ outlet_id: string }>(
-      'SELECT DISTINCT outlet_id FROM user_outlet_assignments WHERE role_id = $1 AND tenant_id = $2',
-      [targetRoleId, ctx.tenantId],
-    );
-    for (const o of outs.rows) {
-      await bumpCursorAndNotify(tc, ctx.tenantId, o.outlet_id, 'staff_version', 'STAFF_UPDATED');
-    }
-
+    await bumpCursorAndNotify(tc, ctx.tenantId, outletId, 'staff_version', 'STAFF_UPDATED');
     await recordAudit(tc, {
       tenantId: ctx.tenantId,
       outletId,
       actorUserId: ctx.userId,
-      actorRole: outlet.roleName,
-      action: roleId ? 'ROLE_UPDATE' : 'ROLE_CREATE',
-      entityType: 'staff_role',
-      entityId: targetRoleId,
-      metadata: { name, permissionsCount: validated.permissions.length },
+      actorRole: outlet.title,
+      action: 'OUTLET_ACCESS_UPSERT',
+      entityType: 'user',
+      entityId: userId,
+      metadata: {
+        title,
+        isActive,
+        permissionsCount: validated.permissions.length,
+        hasWebAccess: validated.permissions.includes('web.access'),
+        hasPosAccess: validated.permissions.includes('pos.access'),
+      },
     });
-
-    return outs.rows.map((o) => o.outlet_id);
-  }).catch((err: Error & { code?: string }) => {
-    if (err.message === 'ROLE_NOT_FOUND') return { err: 'Role not found.' };
-    if (err.message === 'CANNOT_EDIT_OWNER_ROLE') return { err: 'The Owner role is locked and holds all permissions.' };
-    if (err.code === '23505') return { err: 'A role with that name already exists.' };
-    throw err;
   });
 
-  if (affectedOutlets && !Array.isArray(affectedOutlets)) {
-    return { ok: false, error: affectedOutlets.err };
-  }
+  // Backfill primary_outlet_id if the user did not have one yet
+  await pool.query(
+    'UPDATE users SET primary_outlet_id = COALESCE(primary_outlet_id, $2) WHERE id = $1 AND tenant_id = $3',
+    [userId, outletId, ctx.tenantId],
+  );
 
   revalidatePath('/staff');
-  return { ok: true, message: roleId ? 'Role updated and synced to POS.' : 'Role created.' };
+  revalidatePath('/');
+  return { ok: true, message: `Saved ${outlet.tradeName} permissions & synced to POS.` };
+}
+
+const removeOutletAccessSchema = z.object({
+  userId: z.string().uuid(),
+  outletId: z.string().uuid(),
+});
+
+export async function removeOutletAccessAction(
+  input: z.infer<typeof removeOutletAccessSchema>,
+): Promise<ActionResult> {
+  const parsed = removeOutletAccessSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: 'Invalid outlet removal request.' };
+  }
+  const { userId, outletId } = parsed.data;
+  const { ctx, outlet } = await requireOutletPermission(outletId, 'web.staff.manage');
+
+  const target = await assertNotOwnerUser(ctx.tenantId, userId);
+  if (!target.found) return { ok: false, error: 'User not found.' };
+  if (target.isOwner) {
+    return { ok: false, error: 'The Owner account cannot be removed from any outlet.' };
+  }
+  if (userId === ctx.userId) {
+    return { ok: false, error: 'You cannot remove your own access on your active outlet.' };
+  }
+
+  await withTenantTx(ctx.tenantId, async (tc) => {
+    await tc.query(
+      'DELETE FROM user_outlet_access WHERE tenant_id = $1 AND user_id = $2 AND outlet_id = $3',
+      [ctx.tenantId, userId, outletId],
+    );
+    await bumpCursorAndNotify(tc, ctx.tenantId, outletId, 'staff_version', 'STAFF_UPDATED');
+    await recordAudit(tc, {
+      tenantId: ctx.tenantId,
+      outletId,
+      actorUserId: ctx.userId,
+      actorRole: outlet.title,
+      action: 'OUTLET_ACCESS_REMOVE',
+      entityType: 'user',
+      entityId: userId,
+    });
+  });
+
+  // If removed outlet was their primary outlet, move primary pointer to another remaining active outlet
+  await pool.query(
+    `UPDATE users u
+     SET primary_outlet_id = (
+       SELECT uoa.outlet_id FROM user_outlet_access uoa
+       WHERE uoa.user_id = u.id AND uoa.tenant_id = u.tenant_id AND uoa.is_active = TRUE
+       ORDER BY uoa.created_at ASC
+       LIMIT 1
+     )
+     WHERE u.id = $1 AND u.tenant_id = $2 AND u.primary_outlet_id = $3`,
+    [userId, ctx.tenantId, outletId],
+  );
+
+  revalidatePath('/staff');
+  revalidatePath('/');
+  return { ok: true, message: `Removed access from ${outlet.tradeName}.` };
+}
+
+const accountSettingsSchema = z.object({
+  userId: z.string().uuid(),
+  fullName: z.string().trim().min(2).max(100).optional(),
+  phone: z.string().trim().optional(),
+  canAccessMultipleOutlets: z.boolean().optional(),
+  primaryOutletId: z.string().uuid().optional().nullable(),
+  newPassword: z.string().min(6).max(128).optional().or(z.literal('')),
+});
+
+export async function updateUserAccountSettingsAction(
+  input: z.infer<typeof accountSettingsSchema>,
+): Promise<ActionResult> {
+  const parsed = accountSettingsSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid account update.' };
+  }
+  const { userId, fullName, phone, canAccessMultipleOutlets, primaryOutletId, newPassword } =
+    parsed.data;
+  const ctx = await requireWebAccess();
+
+  const target = await assertNotOwnerUser(ctx.tenantId, userId);
+  if (!target.found) return { ok: false, error: 'User not found.' };
+  if (target.isOwner) {
+    return { ok: false, error: 'Manage the Owner account from Account & Security.' };
+  }
+
+  const canManageGlobally = await canAdminTargetGlobally(ctx, userId);
+  if (!canManageGlobally) {
+    return {
+      ok: false,
+      error: 'You can only update global account settings for users strictly within outlets you manage.',
+    };
+  }
+  if (canAccessMultipleOutlets === true && !ctx.canAccessMultipleOutlets) {
+    return { ok: false, error: 'Only multi-outlet admins or the Owner can enable multi-outlet access.' };
+  }
+  if (primaryOutletId) {
+    const validOutlet = ctx.assignments.some((a) => a.outletId === primaryOutletId);
+    if (!validOutlet && !ctx.isOwner) {
+      return { ok: false, error: 'Selected primary outlet is outside your access.' };
+    }
+  }
+
+  const newHash = newPassword ? await hashPasswordArgon2(newPassword) : null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE users
+       SET full_name = COALESCE($2, full_name),
+           phone = CASE WHEN $3::boolean THEN $4 ELSE phone END,
+           can_access_multiple_outlets = COALESCE($5, can_access_multiple_outlets),
+           primary_outlet_id = CASE WHEN $6::boolean THEN $7 ELSE primary_outlet_id END
+       WHERE id = $1 AND tenant_id = $8`,
+      [
+        userId,
+        fullName ?? null,
+        phone !== undefined,
+        phone ? normalizePhone(phone) : null,
+        canAccessMultipleOutlets ?? null,
+        primaryOutletId !== undefined,
+        primaryOutletId ?? null,
+        ctx.tenantId,
+      ],
+    );
+    if (newHash) {
+      await client.query(
+        `UPDATE auth_accounts SET password = $2, updated_at = now()
+         WHERE user_id = $1 AND provider_id = 'credential'`,
+        [userId, newHash],
+      );
+      await client.query('DELETE FROM auth_sessions WHERE user_id = $1', [userId]);
+    }
+    await recordAudit(client, {
+      tenantId: ctx.tenantId,
+      outletId: ctx.activeOutlet.outletId,
+      actorUserId: ctx.userId,
+      actorRole: ctx.activeOutlet.title,
+      action: 'STAFF_ACCOUNT_UPDATE',
+      entityType: 'user',
+      entityId: userId,
+      metadata: {
+        canAccessMultipleOutlets,
+        primaryOutletId,
+        passwordReset: Boolean(newPassword),
+      },
+    });
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  // Sync updated profile/hash to every outlet where this user has access
+  await withTenantTx(ctx.tenantId, async (tc) => {
+    const outs = await tc.query<{ outlet_id: string }>(
+      'SELECT outlet_id FROM user_outlet_access WHERE tenant_id = $1 AND user_id = $2',
+      [ctx.tenantId, userId],
+    );
+    for (const o of outs.rows) {
+      await tc.query(
+        'UPDATE user_outlet_access SET version = version + 1 WHERE user_id = $1 AND outlet_id = $2',
+        [userId, o.outlet_id],
+      );
+      await bumpCursorAndNotify(tc, ctx.tenantId, o.outlet_id, 'staff_version', 'STAFF_UPDATED');
+    }
+  });
+
+  revalidatePath('/staff');
+  return { ok: true, message: 'Account settings updated.' };
+}
+
+const globalActiveSchema = z.object({
+  userId: z.string().uuid(),
+  isActive: z.boolean(),
+});
+
+export async function setUserGlobalActiveAction(
+  input: z.infer<typeof globalActiveSchema>,
+): Promise<ActionResult> {
+  const parsed = globalActiveSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: 'Invalid request.' };
+  const { userId, isActive } = parsed.data;
+  const ctx = await requireWebAccess();
+
+  const target = await assertNotOwnerUser(ctx.tenantId, userId);
+  if (!target.found) return { ok: false, error: 'User not found.' };
+  if (target.isOwner) {
+    return { ok: false, error: 'The Owner account cannot be suspended.' };
+  }
+  if (userId === ctx.userId && !isActive) {
+    return { ok: false, error: 'You cannot suspend your own account.' };
+  }
+
+  const canManageGlobally = await canAdminTargetGlobally(ctx, userId);
+  if (!canManageGlobally) {
+    return {
+      ok: false,
+      error: 'Only the Owner or an admin across all of this user\'s outlets can suspend them globally.',
+    };
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'UPDATE users SET is_active = $2 WHERE id = $1 AND tenant_id = $3',
+      [userId, isActive, ctx.tenantId],
+    );
+    if (!isActive) {
+      await client.query('DELETE FROM auth_sessions WHERE user_id = $1', [userId]);
+    }
+    await recordAudit(client, {
+      tenantId: ctx.tenantId,
+      outletId: ctx.activeOutlet.outletId,
+      actorUserId: ctx.userId,
+      actorRole: ctx.activeOutlet.title,
+      action: isActive ? 'STAFF_GLOBAL_REACTIVATE' : 'STAFF_GLOBAL_SUSPEND',
+      entityType: 'user',
+      entityId: userId,
+    });
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  // Push immediate POS purge/restore to every outlet this user belongs to
+  await withTenantTx(ctx.tenantId, async (tc) => {
+    const outs = await tc.query<{ outlet_id: string }>(
+      'SELECT outlet_id FROM user_outlet_access WHERE tenant_id = $1 AND user_id = $2',
+      [ctx.tenantId, userId],
+    );
+    for (const o of outs.rows) {
+      await tc.query(
+        'UPDATE user_outlet_access SET version = version + 1 WHERE user_id = $1 AND outlet_id = $2',
+        [userId, o.outlet_id],
+      );
+      await bumpCursorAndNotify(tc, ctx.tenantId, o.outlet_id, 'staff_version', 'STAFF_UPDATED');
+    }
+  });
+
+  revalidatePath('/staff');
+  revalidatePath('/');
+  return {
+    ok: true,
+    message: isActive ? 'Account reactivated.' : 'Account suspended globally & signed out.',
+  };
 }

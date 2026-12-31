@@ -87,6 +87,7 @@ export function AppShell({
   userHandle,
   activeOutlet,
   assignments,
+  canSwitchOutlets,
   showHome,
   sections,
   children,
@@ -96,6 +97,7 @@ export function AppShell({
   userHandle: string;
   activeOutlet: OutletAssignmentSummary;
   assignments: OutletAssignmentSummary[];
+  canSwitchOutlets: boolean;
   showHome: boolean;
   sections: NavSection[];
   children: React.ReactNode;
@@ -236,8 +238,8 @@ export function AppShell({
         </Link>
       </div>
 
-      {/* Outlet Switcher (shown only when user has multiple outlets) */}
-      {assignments.length > 1 && (
+      {/* Outlet Switcher (shown only when multi-outlet access is enabled & user has 2+ web outlets) */}
+      {canSwitchOutlets && (
         <div className="shrink-0 px-3 pt-3">
           <Select value={activeOutlet.outletId} onValueChange={onOutletChange}>
             <SelectTrigger>
@@ -565,7 +567,7 @@ export function AppShell({
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-semibold">{userName}</div>
                         <div className="truncate text-xs text-muted-foreground">
-                          @{userHandle} · {activeOutlet.roleName}
+                          @{userHandle} · {activeOutlet.title}
                         </div>
                       </div>
                     </div>

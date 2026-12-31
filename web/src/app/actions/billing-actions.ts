@@ -80,7 +80,7 @@ export async function updateBillingSettingsAction(
       tenantId: ctx.tenantId,
       outletId: d.outletId,
       actorUserId: ctx.userId,
-      actorRole: outlet.roleName,
+      actorRole: outlet.title,
       action: 'OUTLET_SETTINGS_UPDATE',
       entityType: 'outlet_settings',
       entityId: d.outletId,

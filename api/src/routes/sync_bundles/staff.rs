@@ -30,10 +30,10 @@ pub struct StaffSyncRecord {
     pub version: i64,
 }
 
-/// Filters a role's full permission list down to POS-relevant codes only.
+/// Filters a user's per-outlet permissions down to POS-relevant codes only.
 /// Returns `(has_pos_access, pos_permissions)`.
-pub fn filter_pos_permissions(is_owner_role: bool, raw_perms: &[String]) -> (bool, Vec<String>) {
-    if is_owner_role {
+pub fn filter_pos_permissions(is_owner: bool, raw_perms: &[String]) -> (bool, Vec<String>) {
+    if is_owner {
         return (
             true,
             ALL_PERMISSION_CODES.iter().map(|s| (*s).to_string()).collect(),
@@ -49,76 +49,112 @@ pub fn filter_pos_permissions(is_owner_role: bool, raw_perms: &[String]) -> (boo
 }
 
 /// Builds the backward-compatible `staff_bundle` for offline POS SQLite sync
-/// directly from the universal identity tables (`users` + `auth_accounts` + `user_outlet_assignments`).
+/// directly from `users` + `user_outlet_access` + `user_outlet_permissions`.
+///
+/// STRICT HASH-SYNC MINIMIZATION:
+///   • Web-only users (no `pos.access`) and inactive/revoked users are COMPLETELY OMITTED
+///     so their Argon2id `password_hash` NEVER touches local POS SQLite.
+///   • `pos-desktop`'s `save_staff_bundle` replaces `staff_members` atomically and purges
+///     any stale local sessions/approvals belonging to omitted users.
+///   • The immutable tenant Owner (`users.is_owner = TRUE`) is ALWAYS included on every outlet.
 pub async fn load_staff_sync_bundle(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     outlet_id: Uuid,
 ) -> AppResult<serde_json::Value> {
-    type RoleRow = (Uuid, String, String, bool, i32, i64, i64);
-    let role_rows: Vec<RoleRow> = sqlx::query_as(
-        r#"
-        SELECT id, name, description, is_owner_role, max_discount_bps, max_void_minor, version
-        FROM staff_roles
-        WHERE tenant_id = $1
-        ORDER BY is_owner_role DESC, name ASC
-        "#,
-    )
-    .bind(tenant_id)
-    .fetch_all(&mut **tx)
-    .await?;
+    let mut roles: Vec<RoleSyncRecord> = Vec::new();
+    let mut staff: Vec<StaffSyncRecord> = Vec::new();
 
-    let perm_rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT role_id, permission_code FROM staff_role_permissions WHERE tenant_id = $1 ORDER BY permission_code ASC",
-    )
-    .bind(tenant_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let mut perms_by_role: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
-    for (role_id, code) in perm_rows {
-        perms_by_role.entry(role_id).or_default().push(code);
-    }
-
-    let mut pos_enabled_roles: BTreeMap<Uuid, bool> = BTreeMap::new();
-    let roles: Vec<RoleSyncRecord> = role_rows
-        .into_iter()
-        .map(|r| {
-            let raw = perms_by_role.remove(&r.0).unwrap_or_default();
-            let (has_pos_access, pos_perms) = filter_pos_permissions(r.3, &raw);
-            pos_enabled_roles.insert(r.0, has_pos_access);
-            RoleSyncRecord {
-                id: r.0,
-                name: r.1,
-                description: r.2,
-                is_owner_role: r.3,
-                permissions: pos_perms,
-                max_discount_bps: r.4,
-                max_void_minor: r.5,
-                version: r.6,
-            }
-        })
-        .collect();
-
-    type StaffSyncRow = (Uuid, Uuid, String, String, String, bool, i64);
-    let staff_rows: Vec<StaffSyncRow> = sqlx::query_as(
+    // 1. Always include the immutable tenant Owner
+    type OwnerRow = (Uuid, String, String, String, i64);
+    let owner_row: Option<OwnerRow> = sqlx::query_as(
         r#"
         SELECT
           u.id,
-          uoa.role_id,
           u.username,
           u.full_name,
           aa.password,
-          (u.is_active AND uoa.is_active) AS is_active,
+          GREATEST(1, EXTRACT(EPOCH FROM aa.updated_at)::bigint) AS ver
+        FROM users u
+        JOIN auth_accounts aa
+          ON aa.user_id = u.id
+         AND aa.provider_id = 'credential'
+         AND aa.password IS NOT NULL
+        WHERE u.tenant_id = $1
+          AND u.is_owner = TRUE
+          AND u.is_active = TRUE
+        LIMIT 1
+        "#,
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    if let Some((owner_id, username, full_name, password_hash, ver)) = owner_row {
+        roles.push(RoleSyncRecord {
+            id: owner_id,
+            name: "Owner".to_string(),
+            description: "Immutable tenant owner — full control on all outlets".to_string(),
+            is_owner_role: true,
+            permissions: ALL_PERMISSION_CODES.iter().map(|s| (*s).to_string()).collect(),
+            max_discount_bps: 10_000,
+            max_void_minor: 100_000_000,
+            version: ver,
+        });
+        staff.push(StaffSyncRecord {
+            id: owner_id,
+            role_id: owner_id,
+            username,
+            full_name,
+            password_hash,
+            is_active: true,
+            version: ver,
+        });
+    }
+
+    // 2. Load active non-owner outlet access rows & their permissions
+    let perm_rows: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"
+        SELECT user_id, permission_code
+        FROM user_outlet_permissions
+        WHERE tenant_id = $1 AND outlet_id = $2
+        ORDER BY permission_code ASC
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(outlet_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut perms_by_user: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
+    for (uid, code) in perm_rows {
+        perms_by_user.entry(uid).or_default().push(code);
+    }
+
+    type AccessRow = (Uuid, Uuid, String, String, String, String, i32, i64, i64);
+    let access_rows: Vec<AccessRow> = sqlx::query_as(
+        r#"
+        SELECT
+          uoa.id,
+          u.id,
+          u.username,
+          u.full_name,
+          aa.password,
+          uoa.title,
+          uoa.max_discount_bps,
+          uoa.max_void_minor,
           uoa.version
-        FROM user_outlet_assignments uoa
-        JOIN users u ON u.id = uoa.user_id
+        FROM user_outlet_access uoa
+        JOIN users u ON u.id = uoa.user_id AND u.tenant_id = uoa.tenant_id
         JOIN auth_accounts aa
           ON aa.user_id = u.id
          AND aa.provider_id = 'credential'
          AND aa.password IS NOT NULL
         WHERE uoa.tenant_id = $1
           AND uoa.outlet_id = $2
+          AND uoa.is_active = TRUE
+          AND u.is_active = TRUE
+          AND u.is_owner = FALSE
         ORDER BY u.full_name ASC, u.username ASC
         "#,
     )
@@ -127,22 +163,35 @@ pub async fn load_staff_sync_bundle(
     .fetch_all(&mut **tx)
     .await?;
 
-    let staff: Vec<StaffSyncRecord> = staff_rows
-        .into_iter()
-        .map(|r| {
-            let role_allows_pos = pos_enabled_roles.get(&r.1).copied().unwrap_or(false);
-            StaffSyncRecord {
-                id: r.0,
-                role_id: r.1,
-                username: r.2,
-                full_name: r.3,
-                password_hash: r.4,
-                // Keep inactive/non-POS records explicitly false so POS purges any stale local session.
-                is_active: r.5 && role_allows_pos,
-                version: r.6,
-            }
-        })
-        .collect();
+    for (access_id, user_id, username, full_name, password_hash, title, max_disc, max_void, ver) in
+        access_rows
+    {
+        let raw = perms_by_user.remove(&user_id).unwrap_or_default();
+        let (has_pos_access, pos_perms) = filter_pos_permissions(false, &raw);
+        if !has_pos_access {
+            // Web-only user: NEVER sync their password hash to local POS SQLite.
+            continue;
+        }
+        roles.push(RoleSyncRecord {
+            id: access_id,
+            name: title,
+            description: String::new(),
+            is_owner_role: false,
+            permissions: pos_perms,
+            max_discount_bps: max_disc,
+            max_void_minor: max_void,
+            version: ver,
+        });
+        staff.push(StaffSyncRecord {
+            id: user_id,
+            role_id: access_id,
+            username,
+            full_name,
+            password_hash,
+            is_active: true,
+            version: ver,
+        });
+    }
 
     Ok(serde_json::json!({
         "roles": roles,

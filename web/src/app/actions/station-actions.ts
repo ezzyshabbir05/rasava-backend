@@ -159,7 +159,7 @@ export async function approvePairingCodeAction(params: {
       tenantId: ctx.tenantId,
       outletId: params.outletId,
       actorUserId: ctx.userId,
-      actorRole: outlet.roleName,
+      actorRole: outlet.title,
       action:
         readiness.station.status === 'ACTIVE'
           ? 'STATION_PAIRING_APPROVE_REPLACE'
@@ -224,14 +224,14 @@ export async function revokeStationAction(outletId: string): Promise<ActionResul
       await client.query(
         `INSERT INTO master_station_events (tenant_id, outlet_id, station_id, event_type, actor_user_id, actor_role, reason)
          VALUES ($1, $2, $3, 'REVOKED', $4, $5, 'Revoked from dashboard')`,
-        [ctx.tenantId, outletId, st.id, ctx.userId, outlet.roleName],
+        [ctx.tenantId, outletId, st.id, ctx.userId, outlet.title],
       );
       await notifyOutletEvent(client, outletId, 'STATION_REVOKED');
       await recordAudit(client, {
         tenantId: ctx.tenantId,
         outletId,
         actorUserId: ctx.userId,
-        actorRole: outlet.roleName,
+        actorRole: outlet.title,
         action: 'STATION_REVOKE',
         entityType: 'master_station',
         entityId: st.id,

@@ -22,6 +22,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
       userHandle={ctx.username}
       activeOutlet={ctx.activeOutlet}
       assignments={ctx.assignments}
+      canSwitchOutlets={ctx.canAccessMultipleOutlets && ctx.assignments.length > 1}
       showHome={showHome}
       sections={visibleSections}
     >

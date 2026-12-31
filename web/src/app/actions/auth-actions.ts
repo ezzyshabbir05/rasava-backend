@@ -16,6 +16,9 @@ export type ActionResult<T = void> =
 
 export async function switchActiveOutlet(outletId: string): Promise<ActionResult> {
   const ctx = await requireWebAccess();
+  if (!ctx.canAccessMultipleOutlets && outletId !== ctx.activeOutlet.outletId) {
+    return { ok: false, error: 'Multi-outlet access is not enabled for your account.' };
+  }
   if (!ctx.assignments.some((a) => a.outletId === outletId)) {
     return { ok: false, error: 'You do not have dashboard access to that outlet.' };
   }
@@ -89,7 +92,7 @@ export async function completeAccountSetupAction(
     await recordAudit(client, {
       tenantId: ctx.tenantId,
       actorUserId: ctx.userId,
-      actorRole: ctx.activeOutlet.roleName,
+      actorRole: ctx.activeOutlet.title,
       action: 'ACCOUNT_SETUP_COMPLETE',
       entityType: 'user',
       entityId: ctx.userId,
@@ -103,14 +106,28 @@ export async function completeAccountSetupAction(
     client.release();
   }
 
-  // Sync updated Argon2id hash to all assigned outlets so POS offline login updates too
+  // Sync updated Argon2id hash to all relevant outlets so POS offline login updates too
   await withTenantTx(ctx.tenantId, async (tc) => {
-    for (const a of ctx.assignments) {
-      await tc.query(
-        'UPDATE user_outlet_assignments SET version = version + 1 WHERE user_id = $1 AND outlet_id = $2',
-        [ctx.userId, a.outletId],
+    if (ctx.isOwner) {
+      const outs = await tc.query<{ id: string }>(
+        'SELECT id FROM outlets WHERE tenant_id = $1 AND is_active = TRUE',
+        [ctx.tenantId],
       );
-      await bumpCursorAndNotify(tc, ctx.tenantId, a.outletId, 'staff_version', 'STAFF_UPDATED');
+      for (const o of outs.rows) {
+        await bumpCursorAndNotify(tc, ctx.tenantId, o.id, 'staff_version', 'STAFF_UPDATED');
+      }
+    } else {
+      const outs = await tc.query<{ outlet_id: string }>(
+        'SELECT outlet_id FROM user_outlet_access WHERE user_id = $1 AND tenant_id = $2 AND is_active = TRUE',
+        [ctx.userId, ctx.tenantId],
+      );
+      for (const o of outs.rows) {
+        await tc.query(
+          'UPDATE user_outlet_access SET version = version + 1 WHERE user_id = $1 AND outlet_id = $2',
+          [ctx.userId, o.outlet_id],
+        );
+        await bumpCursorAndNotify(tc, ctx.tenantId, o.outlet_id, 'staff_version', 'STAFF_UPDATED');
+      }
     }
   });
 
@@ -161,7 +178,7 @@ export async function changePasswordAction(
     await recordAudit(client, {
       tenantId: ctx.tenantId,
       actorUserId: ctx.userId,
-      actorRole: ctx.activeOutlet.roleName,
+      actorRole: ctx.activeOutlet.title,
       action: 'USER_PASSWORD_CHANGE',
       entityType: 'user',
       entityId: ctx.userId,
@@ -176,16 +193,26 @@ export async function changePasswordAction(
   }
 
   await withTenantTx(ctx.tenantId, async (tc) => {
-    const outs = await tc.query<{ outlet_id: string }>(
-      'SELECT outlet_id FROM user_outlet_assignments WHERE user_id = $1 AND tenant_id = $2',
-      [ctx.userId, ctx.tenantId],
-    );
-    for (const row of outs.rows) {
-      await tc.query(
-        'UPDATE user_outlet_assignments SET version = version + 1 WHERE user_id = $1 AND outlet_id = $2',
-        [ctx.userId, row.outlet_id],
+    if (ctx.isOwner) {
+      const outs = await tc.query<{ id: string }>(
+        'SELECT id FROM outlets WHERE tenant_id = $1 AND is_active = TRUE',
+        [ctx.tenantId],
       );
-      await bumpCursorAndNotify(tc, ctx.tenantId, row.outlet_id, 'staff_version', 'STAFF_UPDATED');
+      for (const row of outs.rows) {
+        await bumpCursorAndNotify(tc, ctx.tenantId, row.id, 'staff_version', 'STAFF_UPDATED');
+      }
+    } else {
+      const outs = await tc.query<{ outlet_id: string }>(
+        'SELECT outlet_id FROM user_outlet_access WHERE user_id = $1 AND tenant_id = $2 AND is_active = TRUE',
+        [ctx.userId, ctx.tenantId],
+      );
+      for (const row of outs.rows) {
+        await tc.query(
+          'UPDATE user_outlet_access SET version = version + 1 WHERE user_id = $1 AND outlet_id = $2',
+          [ctx.userId, row.outlet_id],
+        );
+        await bumpCursorAndNotify(tc, ctx.tenantId, row.outlet_id, 'staff_version', 'STAFF_UPDATED');
+      }
     }
   });
 

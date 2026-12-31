@@ -14,7 +14,9 @@
 --     booleans, `*_at` timestamps, `*_minutes` durations, `*_thousandths`
 --     fractional quantities, clean JSONB nouns (no `_json` suffix).
 --   • Unified universal user identity (Better Auth + Argon2id) with
---     `user_outlet_assignments` replacing separate cloud users / POS staff.
+--     immutable tenant owner (`users.is_owner`), explicit multi-outlet gate
+--     (`users.can_access_multiple_outlets`), and direct per-outlet
+--     `user_outlet_access` + `user_outlet_permissions`.
 --   • Strict FORCE RLS policies with explicit `USING` AND `WITH CHECK`.
 --   • PostgreSQL `notify_outlet_event()` bridges direct Next.js writes to
 --     Rust's Master Billing Station SSE stream via LISTEN/NOTIFY.
@@ -125,22 +127,61 @@ CREATE TABLE users (
   phone                TEXT,
   full_name            TEXT NOT NULL CHECK (char_length(btrim(full_name)) >= 1),
   image                TEXT,
-  platform_role        TEXT NOT NULL DEFAULT 'USER'
-                       CHECK (platform_role IN ('PLATFORM_ADMIN', 'SUPPORT_ADMIN', 'USER')),
-  must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
-  setup_completed_at   TIMESTAMPTZ,
-  is_active            BOOLEAN NOT NULL DEFAULT TRUE,
-  last_login_at        TIMESTAMPTZ,
-  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  platform_role               TEXT NOT NULL DEFAULT 'USER'
+                              CHECK (platform_role IN ('PLATFORM_ADMIN', 'SUPPORT_ADMIN', 'USER')),
+  is_owner                    BOOLEAN NOT NULL DEFAULT FALSE,
+  can_access_multiple_outlets BOOLEAN NOT NULL DEFAULT FALSE,
+  primary_outlet_id           UUID,
+  must_change_password        BOOLEAN NOT NULL DEFAULT FALSE,
+  setup_completed_at          TIMESTAMPTZ,
+  is_active                   BOOLEAN NOT NULL DEFAULT TRUE,
+  last_login_at               TIMESTAMPTZ,
+  created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (
     (platform_role IN ('PLATFORM_ADMIN', 'SUPPORT_ADMIN') AND tenant_id IS NULL)
     OR (platform_role = 'USER' AND tenant_id IS NOT NULL)
   )
 );
 CREATE INDEX idx_users_tenant_id ON users(tenant_id) WHERE tenant_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_users_one_owner_per_tenant
+  ON users(tenant_id) WHERE is_owner = TRUE AND tenant_id IS NOT NULL;
+CREATE INDEX idx_users_primary_outlet_id
+  ON users(primary_outlet_id) WHERE primary_outlet_id IS NOT NULL;
 CREATE TRIGGER trg_users_updated_at
   BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Immutable single owner protection: blocks delete, demote, deactivate, tenant move,
+-- or disabling multi-outlet access while the parent tenant still exists.
+CREATE OR REPLACE FUNCTION protect_tenant_owner()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.is_owner = TRUE AND EXISTS (SELECT 1 FROM tenants WHERE id = OLD.tenant_id) THEN
+      RAISE EXCEPTION 'CANNOT_DELETE_TENANT_OWNER: The tenant owner account cannot be removed.';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.is_owner = TRUE AND (
+      NEW.is_owner IS DISTINCT FROM TRUE
+      OR NEW.can_access_multiple_outlets IS DISTINCT FROM TRUE
+      OR NEW.is_active IS DISTINCT FROM TRUE
+      OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+    ) THEN
+      RAISE EXCEPTION 'CANNOT_MODIFY_TENANT_OWNER: The tenant owner cannot be demoted, disabled, or moved.';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_protect_tenant_owner
+  BEFORE UPDATE OR DELETE ON users
+  FOR EACH ROW EXECUTE FUNCTION protect_tenant_owner();
 
 -- Better Auth credential/provider accounts (single Argon2id password hash shared with offline POS)
 CREATE TABLE auth_accounts (
@@ -260,6 +301,10 @@ CREATE INDEX idx_outlets_tenant_id ON outlets(tenant_id);
 CREATE INDEX idx_outlets_gstin ON outlets(gstin) WHERE gstin IS NOT NULL;
 CREATE TRIGGER trg_outlets_updated_at
   BEFORE UPDATE ON outlets FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+ALTER TABLE users
+  ADD CONSTRAINT fk_users_primary_outlet
+  FOREIGN KEY (primary_outlet_id) REFERENCES outlets(id) ON DELETE SET NULL;
 
 CREATE TABLE license_plans (
   id                UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -626,59 +671,47 @@ CREATE TRIGGER trg_cooking_instruction_presets_updated_at
   BEFORE UPDATE ON cooking_instruction_presets FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- =====================================================================
--- Unified Roles, Permissions & Per-Outlet User Assignments
+-- Direct Per-Outlet Access & Additive Permissions
 -- (Single universal identity in `users` + Argon2id hash in `auth_accounts`;
---  `web.access` gates dashboard login, `pos.access` gates POS sync.)
+--  `users.is_owner` grants implicit full access on all outlets;
+--  `users.can_access_multiple_outlets` gates multi-outlet visibility;
+--  `web.access` gates dashboard login; `pos.access` gates POS hash sync.)
 -- =====================================================================
 
-CREATE TABLE staff_roles (
-  id               UUID PRIMARY KEY DEFAULT uuidv7(),
-  tenant_id        UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  name             TEXT NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 64),
-  description      TEXT NOT NULL DEFAULT '',
-  is_owner_role    BOOLEAN NOT NULL DEFAULT FALSE,
-  max_discount_bps INTEGER NOT NULL DEFAULT 0 CHECK (max_discount_bps BETWEEN 0 AND 10000),
-  max_void_minor   BIGINT NOT NULL DEFAULT 0 CHECK (max_void_minor >= 0),
-  version          BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
-  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (tenant_id, name),
-  UNIQUE (id, tenant_id)
+CREATE TABLE user_outlet_access (
+  id                 UUID PRIMARY KEY DEFAULT uuidv7(),
+  tenant_id          UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id            UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  outlet_id          UUID NOT NULL,
+  title              TEXT NOT NULL DEFAULT 'Staff' CHECK (char_length(btrim(title)) BETWEEN 1 AND 64),
+  max_discount_bps   INTEGER NOT NULL DEFAULT 0 CHECK (max_discount_bps BETWEEN 0 AND 10000),
+  max_void_minor     BIGINT NOT NULL DEFAULT 0 CHECK (max_void_minor >= 0),
+  is_active          BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  version            BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, outlet_id),
+  UNIQUE (user_id, outlet_id, tenant_id),
+  UNIQUE (id, tenant_id),
+  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX idx_staff_roles_one_owner_per_tenant
-  ON staff_roles(tenant_id) WHERE is_owner_role = TRUE;
-CREATE TRIGGER trg_staff_roles_updated_at
-  BEFORE UPDATE ON staff_roles FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE INDEX idx_user_outlet_access_tenant ON user_outlet_access(tenant_id);
+CREATE INDEX idx_user_outlet_access_outlet ON user_outlet_access(outlet_id);
+CREATE TRIGGER trg_user_outlet_access_updated_at
+  BEFORE UPDATE ON user_outlet_access FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
-CREATE TABLE staff_role_permissions (
-  role_id         UUID NOT NULL,
+CREATE TABLE user_outlet_permissions (
+  user_id         UUID NOT NULL,
+  outlet_id       UUID NOT NULL,
   permission_code TEXT NOT NULL CHECK (char_length(btrim(permission_code)) BETWEEN 1 AND 64),
   tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  PRIMARY KEY (role_id, permission_code),
-  FOREIGN KEY (role_id, tenant_id) REFERENCES staff_roles(id, tenant_id) ON DELETE CASCADE
+  PRIMARY KEY (user_id, outlet_id, permission_code),
+  FOREIGN KEY (user_id, outlet_id, tenant_id)
+    REFERENCES user_outlet_access(user_id, outlet_id, tenant_id)
+    ON DELETE CASCADE
 );
-CREATE INDEX idx_staff_role_permissions_tenant ON staff_role_permissions(tenant_id);
-
-CREATE TABLE user_outlet_assignments (
-  id         UUID PRIMARY KEY DEFAULT uuidv7(),
-  tenant_id  UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  outlet_id  UUID NOT NULL,
-  role_id    UUID NOT NULL,
-  is_active  BOOLEAN NOT NULL DEFAULT TRUE,
-  version    BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (user_id, outlet_id),
-  UNIQUE (id, tenant_id),
-  FOREIGN KEY (outlet_id, tenant_id) REFERENCES outlets(id, tenant_id) ON DELETE CASCADE,
-  FOREIGN KEY (role_id, tenant_id) REFERENCES staff_roles(id, tenant_id) ON DELETE RESTRICT
-);
-CREATE INDEX idx_uoa_tenant ON user_outlet_assignments(tenant_id);
-CREATE INDEX idx_uoa_user ON user_outlet_assignments(user_id);
-CREATE INDEX idx_uoa_outlet ON user_outlet_assignments(outlet_id);
-CREATE INDEX idx_uoa_role ON user_outlet_assignments(role_id);
-CREATE TRIGGER trg_user_outlet_assignments_updated_at
-  BEFORE UPDATE ON user_outlet_assignments FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE INDEX idx_user_outlet_permissions_tenant ON user_outlet_permissions(tenant_id);
 
 -- =====================================================================
 -- Floorplan: Sections & Dining Tables
@@ -1822,9 +1855,8 @@ BEGIN
     'kitchen_stations',
     'cancellation_reasons',
     'cooking_instruction_presets',
-    'staff_roles',
-    'staff_role_permissions',
-    'user_outlet_assignments',
+    'user_outlet_access',
+    'user_outlet_permissions',
     'floor_sections',
     'dining_tables',
     'menu_categories',

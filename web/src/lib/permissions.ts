@@ -332,12 +332,101 @@ export function findEscalatedPermissions(
   return requestedPerms.filter((p) => !allowed.has(p));
 }
 
+export const POS_PERMISSION_CODES: readonly PermissionCode[] = PERMISSION_REGISTRY
+  .filter((p) => p.scope === 'pos')
+  .map((p) => p.code);
+
+export interface RolePreset {
+  id: string;
+  label: string;
+  description: string;
+  maxDiscountBps: number;
+  maxVoidMinor: number;
+  permissions: PermissionCode[];
+}
+
+/**
+ * In-memory starter permission templates for fast UI setup.
+ * Zero DB role tables — applied directly into per-outlet `user_outlet_permissions`.
+ */
+export const ROLE_PRESETS: readonly RolePreset[] = [
+  {
+    id: 'manager',
+    label: 'Manager',
+    description: 'Full daily operations, web reports, and POS overrides.',
+    maxDiscountBps: 5000,
+    maxVoidMinor: 500_000,
+    permissions: [
+      'web.access',
+      'web.overview.view',
+      'web.operations.view',
+      'web.menu.manage',
+      'web.inventory.manage',
+      'web.procurement.manage',
+      'web.reports.view',
+      'web.crm.manage',
+      'web.floorplan.manage',
+      'web.audit.view',
+      'pos.access',
+      ...POS_PERMISSION_CODES,
+    ],
+  },
+  {
+    id: 'accountant',
+    label: 'Accountant (Web only)',
+    description: 'Reports, GST exports, and audit logs. Never synced to POS terminals.',
+    maxDiscountBps: 0,
+    maxVoidMinor: 0,
+    permissions: [
+      'web.access',
+      'web.overview.view',
+      'web.reports.view',
+      'web.audit.view',
+    ],
+  },
+  {
+    id: 'biller',
+    label: 'Biller (POS only)',
+    description: 'Billing, settlement, reprints, and capped discounts on POS only.',
+    maxDiscountBps: 1000,
+    maxVoidMinor: 0,
+    permissions: [
+      'pos.access',
+      'pos.order',
+      'pos.settle',
+      'pos.reprint',
+      'pos.discount',
+    ],
+  },
+  {
+    id: 'captain',
+    label: 'Captain (POS only)',
+    description: 'Table orders, KOT punching, reservations, and KDS updates.',
+    maxDiscountBps: 0,
+    maxVoidMinor: 0,
+    permissions: [
+      'pos.access',
+      'pos.order',
+      'kds.manage',
+      'reservations.manage',
+    ],
+  },
+  {
+    id: 'chef',
+    label: 'Chef (KDS only)',
+    description: 'Kitchen Display System ticket updates only.',
+    maxDiscountBps: 0,
+    maxVoidMinor: 0,
+    permissions: ['pos.access', 'kds.manage'],
+  },
+];
+
 export function hasPermission(
-  isOwnerRole: boolean,
+  isOwner: boolean,
   perms: Iterable<string>,
   code: PermissionCode,
 ): boolean {
-  if (isOwnerRole) return true;
+  if (isOwner) return true;
   for (const p of perms) {
     if (p === code) return true;
   }

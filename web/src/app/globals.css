@@ -59,6 +59,19 @@
   --shadow-2xl: 0 1px 3px 0px hsl(0 0% 0% / 0.25);
   --tracking-normal: 0em;
   --spacing: 0.25rem;
+  --presence-1: oklch(0.53 0.2 293);
+  --presence-2: oklch(0.56 0.16 45);
+  --presence-3: oklch(0.55 0.2 355);
+  --presence-4: oklch(0.52 0.09 200);
+  --presence-5: oklch(0.52 0.13 150);
+  --presence-6: oklch(0.52 0.17 258);
+  --presence-7: oklch(0.54 0.2 25);
+  --presence-8: oklch(0.55 0.11 85);
+  --presence-foreground: oklch(1 0 0);
+  --line: color-mix(in oklab, var(--border) 60%, transparent);
+  --hover: color-mix(in oklab, var(--foreground) 3%, transparent);
+  --hover-box: color-mix(in oklab, var(--foreground) 3%, var(--background));
+  --chart-accent: oklch(0.795 0.171 71.2);
 }
 
 .dark {
@@ -116,6 +129,19 @@
   --shadow-lg: 0 1px 3px 0px hsl(0 0% 0% / 0.10), 0 4px 6px -1px hsl(0 0% 0% / 0.10);
   --shadow-xl: 0 1px 3px 0px hsl(0 0% 0% / 0.10), 0 8px 10px -1px hsl(0 0% 0% / 0.10);
   --shadow-2xl: 0 1px 3px 0px hsl(0 0% 0% / 0.25);
+  --presence-1: oklch(0.74 0.14 293);
+  --presence-2: oklch(0.76 0.13 50);
+  --presence-3: oklch(0.75 0.15 355);
+  --presence-4: oklch(0.76 0.1 200);
+  --presence-5: oklch(0.76 0.14 150);
+  --presence-6: oklch(0.74 0.13 258);
+  --presence-7: oklch(0.72 0.16 25);
+  --presence-8: oklch(0.8 0.13 85);
+  --presence-foreground: oklch(0.16 0 0);
+  --line: color-mix(in oklab, var(--border) 70%, transparent);
+  --hover: color-mix(in oklab, var(--foreground) 5%, transparent);
+  --hover-box: color-mix(in oklab, var(--foreground) 5%, var(--background));
+  --chart-accent: oklch(0.795 0.171 71.2);
 }
 
 @theme inline {
@@ -173,6 +199,22 @@
   --shadow-lg: var(--shadow-lg);
   --shadow-xl: var(--shadow-xl);
   --shadow-2xl: var(--shadow-2xl);
+  --color-line: var(--line);
+  --color-hover: var(--hover);
+  --color-hover-box: var(--hover-box);
+  --color-chart-accent: var(--chart-accent);
+  --hover-box: var(--hover-box);
+  --hover: var(--hover);
+  --line: var(--line);
+  --color-presence-foreground: var(--presence-foreground);
+  --color-presence-8: var(--presence-8);
+  --color-presence-7: var(--presence-7);
+  --color-presence-6: var(--presence-6);
+  --color-presence-5: var(--presence-5);
+  --color-presence-4: var(--presence-4);
+  --color-presence-3: var(--presence-3);
+  --color-presence-2: var(--presence-2);
+  --color-presence-1: var(--presence-1);
 }
 
 @layer base {
@@ -182,4 +224,183 @@
   body {
     @apply bg-background text-foreground;
   }
+  :is(button, [role='button'])[aria-disabled='true'][aria-disabled], button[aria-readonly='true'][aria-readonly] {
+    cursor: default;
+  }
+}
+  :root, [data-feel='crisp'] {
+    --motion-press-duration: 400ms;
+    --motion-press-easing: linear(0, 0.2531, 0.5773, 0.7868, 0.8991, 0.9541, 0.9797, 0.9912, 0.9963, 0.9984, 0.9993, 1, 1);
+    --motion-press-fade-easing: linear(0, 0.2531, 0.5773, 0.7868, 0.8991, 0.9541, 0.9797, 0.9912, 0.9963, 0.9984, 0.9993, 1, 1);
+    --motion-enter-duration: 500ms;
+    --motion-enter-easing: linear(0, 0.1316, 0.3585, 0.5628, 0.7162, 0.8217, 0.8906, 0.934, 0.9607, 0.9769, 0.9865, 0.9922, 0.9955, 0.9974, 0.9985, 0.9992, 1);
+    --motion-enter-fade-easing: linear(0, 0.1316, 0.3585, 0.5628, 0.7162, 0.8217, 0.8906, 0.934, 0.9607, 0.9769, 0.9865, 0.9922, 0.9955, 0.9974, 0.9985, 0.9992, 1);
+    --motion-exit-duration: 400ms;
+    --motion-exit-easing: linear(0, 0.2531, 0.5773, 0.7868, 0.8991, 0.9541, 0.9797, 0.9912, 0.9963, 0.9984, 0.9993, 1, 1);
+    --motion-exit-fade-easing: linear(0, 0.2531, 0.5773, 0.7868, 0.8991, 0.9541, 0.9797, 0.9912, 0.9963, 0.9984, 0.9993, 1, 1);
+    --motion-layout-duration: 650ms;
+    --motion-layout-easing: linear(0, 0.0832, 0.2471, 0.4185, 0.5681, 0.6879, 0.7789, 0.8458, 0.8937, 0.9275, 0.9509, 0.967, 0.978, 0.9853, 0.9903, 0.9936, 0.9958, 0.9972, 0.9982, 0.9988, 0.9992, 1);
+    --motion-layout-fade-easing: linear(0, 0.0832, 0.2471, 0.4185, 0.5681, 0.6879, 0.7789, 0.8458, 0.8937, 0.9275, 0.9509, 0.967, 0.978, 0.9853, 0.9903, 0.9936, 0.9958, 0.9972, 0.9982, 0.9988, 0.9992, 1);
+    --motion-morph-duration: 700ms;
+    --motion-morph-easing: linear(0, 0.0721, 0.2191, 0.3786, 0.5232, 0.6435, 0.7385, 0.8109, 0.8649, 0.9044, 0.9328, 0.9532, 0.9675, 0.9776, 0.9846, 0.9894, 0.9928, 0.9951, 0.9967, 0.9977, 0.9985, 0.999, 1);
+    --motion-morph-fade-easing: linear(0, 0.0721, 0.2191, 0.3786, 0.5232, 0.6435, 0.7385, 0.8109, 0.8649, 0.9044, 0.9328, 0.9532, 0.9675, 0.9776, 0.9846, 0.9894, 0.9928, 0.9951, 0.9967, 0.9977, 0.9985, 0.999, 1);
+    --motion-draw-duration: 600ms;
+    --motion-draw-easing: linear(0, 0.1061, 0.3018, 0.4922, 0.6466, 0.7613, 0.8422, 0.8975, 0.9342, 0.9582, 0.9737, 0.9836, 0.9898, 0.9937, 0.9961, 0.9976, 0.9985, 0.9991, 1, 1);
+    --motion-draw-fade-easing: linear(0, 0.1061, 0.3018, 0.4922, 0.6466, 0.7613, 0.8422, 0.8975, 0.9342, 0.9582, 0.9737, 0.9836, 0.9898, 0.9937, 0.9961, 0.9976, 0.9985, 0.9991, 1, 1);
+    --motion-camera-duration: 1600ms;
+    --motion-camera-easing: linear(0, 0.0142, 0.0507, 0.1016, 0.1614, 0.2257, 0.2915, 0.3565, 0.4192, 0.4786, 0.5342, 0.5856, 0.6326, 0.6753, 0.714, 0.7486, 0.7796, 0.8072, 0.8317, 0.8533, 0.8723, 0.8891, 0.9038, 0.9166, 0.9279, 0.9376, 0.9462, 0.9536, 0.96, 0.9655, 0.9704, 0.9745, 0.9781, 0.9812, 0.9839, 0.9862, 0.9882, 0.9899, 0.9913, 0.9926, 0.9937, 0.9946, 0.9954, 0.9961, 0.9966, 0.9971, 0.9975, 0.9979, 0.9982, 0.9985, 0.9987, 0.9989, 1);
+    --motion-camera-fade-easing: linear(0, 0.0142, 0.0507, 0.1016, 0.1614, 0.2257, 0.2915, 0.3565, 0.4192, 0.4786, 0.5342, 0.5856, 0.6326, 0.6753, 0.714, 0.7486, 0.7796, 0.8072, 0.8317, 0.8533, 0.8723, 0.8891, 0.9038, 0.9166, 0.9279, 0.9376, 0.9462, 0.9536, 0.96, 0.9655, 0.9704, 0.9745, 0.9781, 0.9812, 0.9839, 0.9862, 0.9882, 0.9899, 0.9913, 0.9926, 0.9937, 0.9946, 0.9954, 0.9961, 0.9966, 0.9971, 0.9975, 0.9979, 0.9982, 0.9985, 0.9987, 0.9989, 1);
+    --motion-press-scale: 0.97;
+}
+  [data-feel='calm'] {
+    --motion-press-duration: 500ms;
+    --motion-press-easing: linear(0, 0.1495, 0.3955, 0.6061, 0.7562, 0.8542, 0.9148, 0.9512, 0.9724, 0.9846, 0.9914, 0.9953, 0.9974, 0.9986, 0.9992, 1, 1);
+    --motion-press-fade-easing: linear(0, 0.1495, 0.3955, 0.6061, 0.7562, 0.8542, 0.9148, 0.9512, 0.9724, 0.9846, 0.9914, 0.9953, 0.9974, 0.9986, 0.9992, 1, 1);
+    --motion-enter-duration: 700ms;
+    --motion-enter-easing: linear(0, 0.0791, 0.2369, 0.4041, 0.5522, 0.6723, 0.7649, 0.8339, 0.884, 0.9198, 0.945, 0.9625, 0.9746, 0.9829, 0.9885, 0.9923, 0.9949, 0.9966, 0.9977, 0.9985, 0.999, 1, 1);
+    --motion-enter-fade-easing: linear(0, 0.0791, 0.2369, 0.4041, 0.5522, 0.6723, 0.7649, 0.8339, 0.884, 0.9198, 0.945, 0.9625, 0.9746, 0.9829, 0.9885, 0.9923, 0.9949, 0.9966, 0.9977, 0.9985, 0.999, 1, 1);
+    --motion-exit-duration: 500ms;
+    --motion-exit-easing: linear(0, 0.1495, 0.3955, 0.6061, 0.7562, 0.8542, 0.9148, 0.9512, 0.9724, 0.9846, 0.9914, 0.9953, 0.9974, 0.9986, 0.9992, 1, 1);
+    --motion-exit-fade-easing: linear(0, 0.1495, 0.3955, 0.6061, 0.7562, 0.8542, 0.9148, 0.9512, 0.9724, 0.9846, 0.9914, 0.9953, 0.9974, 0.9986, 0.9992, 1, 1);
+    --motion-layout-duration: 800ms;
+    --motion-layout-easing: linear(0, 0.0507, 0.1614, 0.2915, 0.4192, 0.5342, 0.6326, 0.714, 0.7796, 0.8317, 0.8723, 0.9038, 0.9279, 0.9462, 0.96, 0.9704, 0.9781, 0.9839, 0.9882, 0.9913, 0.9937, 0.9954, 0.9966, 0.9975, 0.9982, 0.9987, 1);
+    --motion-layout-fade-easing: linear(0, 0.0507, 0.1614, 0.2915, 0.4192, 0.5342, 0.6326, 0.714, 0.7796, 0.8317, 0.8723, 0.9038, 0.9279, 0.9462, 0.96, 0.9704, 0.9781, 0.9839, 0.9882, 0.9913, 0.9937, 0.9954, 0.9966, 0.9975, 0.9982, 0.9987, 1);
+    --motion-morph-duration: 850ms;
+    --motion-morph-easing: linear(0, 0.0471, 0.1512, 0.2754, 0.399, 0.512, 0.6101, 0.6924, 0.7598, 0.814, 0.857, 0.8907, 0.9169, 0.9371, 0.9526, 0.9644, 0.9733, 0.9801, 0.9852, 0.989, 0.9918, 0.9939, 0.9955, 0.9967, 0.9976, 0.9982, 0.9987, 1);
+    --motion-morph-fade-easing: linear(0, 0.0471, 0.1512, 0.2754, 0.399, 0.512, 0.6101, 0.6924, 0.7598, 0.814, 0.857, 0.8907, 0.9169, 0.9371, 0.9526, 0.9644, 0.9733, 0.9801, 0.9852, 0.989, 0.9918, 0.9939, 0.9955, 0.9967, 0.9976, 0.9982, 0.9987, 1);
+    --motion-draw-duration: 750ms;
+    --motion-draw-easing: linear(0, 0.064, 0.1977, 0.3472, 0.4867, 0.6061, 0.7032, 0.7795, 0.838, 0.8821, 0.9148, 0.9389, 0.9564, 0.969, 0.9781, 0.9846, 0.9892, 0.9924, 0.9947, 0.9963, 0.9974, 0.9982, 0.9988, 0.9991, 1);
+    --motion-draw-fade-easing: linear(0, 0.064, 0.1977, 0.3472, 0.4867, 0.6061, 0.7032, 0.7795, 0.838, 0.8821, 0.9148, 0.9389, 0.9564, 0.969, 0.9781, 0.9846, 0.9892, 0.9924, 0.9947, 0.9963, 0.9974, 0.9982, 0.9988, 0.9991, 1);
+    --motion-camera-duration: 2150ms;
+    --motion-camera-easing: linear(0, 0.008, 0.0293, 0.0606, 0.099, 0.1422, 0.1886, 0.2366, 0.2852, 0.3335, 0.3807, 0.4265, 0.4704, 0.5122, 0.5518, 0.5891, 0.624, 0.6565, 0.6868, 0.7148, 0.7407, 0.7646, 0.7865, 0.8066, 0.825, 0.8418, 0.8571, 0.8711, 0.8838, 0.8953, 0.9057, 0.9152, 0.9238, 0.9315, 0.9385, 0.9448, 0.9505, 0.9557, 0.9603, 0.9644, 0.9682, 0.9715, 0.9745, 0.9772, 0.9797, 0.9818, 0.9838, 0.9855, 0.9871, 0.9885, 0.9897, 0.9908, 0.9918, 0.9927, 0.9935, 0.9942, 0.9949, 0.9954, 0.9959, 0.9964, 0.9968, 0.9971, 0.9975, 0.9977, 0.998, 0.9982, 0.9984, 0.9986, 0.9987, 0.9989, 1, 1);
+    --motion-camera-fade-easing: linear(0, 0.008, 0.0293, 0.0606, 0.099, 0.1422, 0.1886, 0.2366, 0.2852, 0.3335, 0.3807, 0.4265, 0.4704, 0.5122, 0.5518, 0.5891, 0.624, 0.6565, 0.6868, 0.7148, 0.7407, 0.7646, 0.7865, 0.8066, 0.825, 0.8418, 0.8571, 0.8711, 0.8838, 0.8953, 0.9057, 0.9152, 0.9238, 0.9315, 0.9385, 0.9448, 0.9505, 0.9557, 0.9603, 0.9644, 0.9682, 0.9715, 0.9745, 0.9772, 0.9797, 0.9818, 0.9838, 0.9855, 0.9871, 0.9885, 0.9897, 0.9908, 0.9918, 0.9927, 0.9935, 0.9942, 0.9949, 0.9954, 0.9959, 0.9964, 0.9968, 0.9971, 0.9975, 0.9977, 0.998, 0.9982, 0.9984, 0.9986, 0.9987, 0.9989, 1, 1);
+    --motion-press-scale: 0.98;
+}
+  [data-feel='lively'] {
+    --motion-press-duration: 450ms;
+    --motion-press-easing: linear(0, 0.348, 0.8208, 1.0574, 1.0915, 1.0486, 1.0086, 0.9923, 0.9921, 0.9966, 0.9998, 1, 1.0006, 1.0002, 1);
+    --motion-press-fade-easing: linear(0, 0.348, 0.8208, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+    --motion-enter-duration: 400ms;
+    --motion-enter-easing: linear(0, 0.1858, 0.5115, 0.7844, 0.9515, 1.0272, 1.046, 1.0381, 1.0232, 1.0104, 1.0025, 0.9988, 1);
+    --motion-enter-fade-easing: linear(0, 0.1858, 0.5115, 0.7844, 0.9515, 1, 1, 1, 1, 1, 1, 1, 1);
+    --motion-exit-duration: 400ms;
+    --motion-exit-easing: linear(0, 0.2175, 0.5207, 0.7361, 0.8631, 0.9317, 0.9668, 0.9842, 0.9926, 0.9966, 0.9984, 0.9993, 1);
+    --motion-exit-fade-easing: linear(0, 0.2175, 0.5207, 0.7361, 0.8631, 0.9317, 0.9668, 0.9842, 0.9926, 0.9966, 0.9984, 0.9993, 1);
+    --motion-layout-duration: 550ms;
+    --motion-layout-easing: linear(0, 0.1195, 0.3552, 0.5913, 0.7781, 0.9047, 0.9789, 1.0152, 1.0275, 1.0271, 1.0212, 1.0142, 1.0083, 1.004, 1.0013, 0.9999, 1, 1);
+    --motion-layout-fade-easing: linear(0, 0.1195, 0.3552, 0.5913, 0.7781, 0.9047, 0.9789, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+    --motion-morph-duration: 750ms;
+    --motion-morph-easing: linear(0, 0.0933, 0.2963, 0.5237, 0.7258, 0.8803, 0.9831, 1.0409, 1.065, 1.0669, 1.0566, 1.0415, 1.0265, 1.0139, 1.0049, 0.9992, 0.9963, 1, 0.9957, 0.9966, 0.9976, 0.9986, 0.9993, 0.9999, 1);
+    --motion-morph-fade-easing: linear(0, 0.0933, 0.2963, 0.5237, 0.7258, 0.8803, 0.9831, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+    --motion-draw-duration: 500ms;
+    --motion-draw-easing: linear(0, 0.1316, 0.3585, 0.5628, 0.7162, 0.8217, 0.8906, 0.934, 0.9607, 0.9769, 0.9865, 0.9922, 0.9955, 0.9974, 0.9985, 0.9992, 1);
+    --motion-draw-fade-easing: linear(0, 0.1316, 0.3585, 0.5628, 0.7162, 0.8217, 0.8906, 0.934, 0.9607, 0.9769, 0.9865, 0.9922, 0.9955, 0.9974, 0.9985, 0.9992, 1);
+    --motion-camera-duration: 1450ms;
+    --motion-camera-easing: linear(0, 0.0178, 0.0626, 0.1238, 0.194, 0.2678, 0.3415, 0.4128, 0.48, 0.5423, 0.5992, 0.6505, 0.6965, 0.7374, 0.7735, 0.8051, 0.8328, 0.8568, 0.8777, 0.8957, 0.9112, 0.9245, 0.9359, 0.9457, 0.9541, 0.9612, 0.9672, 0.9723, 0.9767, 0.9804, 0.9835, 0.9861, 0.9883, 0.9902, 0.9918, 0.9931, 0.9942, 0.9952, 0.996, 0.9966, 0.9972, 0.9976, 0.998, 0.9984, 0.9986, 0.9989, 1, 1);
+    --motion-camera-fade-easing: linear(0, 0.0178, 0.0626, 0.1238, 0.194, 0.2678, 0.3415, 0.4128, 0.48, 0.5423, 0.5992, 0.6505, 0.6965, 0.7374, 0.7735, 0.8051, 0.8328, 0.8568, 0.8777, 0.8957, 0.9112, 0.9245, 0.9359, 0.9457, 0.9541, 0.9612, 0.9672, 0.9723, 0.9767, 0.9804, 0.9835, 0.9861, 0.9883, 0.9902, 0.9918, 0.9931, 0.9942, 0.9952, 0.996, 0.9966, 0.9972, 0.9976, 0.998, 0.9984, 0.9986, 0.9989, 1, 1);
+    --motion-press-scale: 0.96;
+}
+  :root, [data-density='balanced'] {
+    --control-height: 2.25rem;
+    --control-height-xs: 1.5rem;
+    --control-height-sm: 2rem;
+    --control-height-lg: 2.5rem;
+    --control-padding: 0.625rem;
+    --row-padding: 1rem;
+    --cell-padding: 0.375rem;
+    --surface-padding: 1rem;
+    --surface-padding-lg: 1.25rem;
+    --surface-gap: 1rem;
+}
+  [data-density='snug'] {
+    --control-height: 2rem;
+    --control-height-xs: 1.5rem;
+    --control-height-sm: 1.75rem;
+    --control-height-lg: 2.25rem;
+    --control-padding: 0.5rem;
+    --row-padding: 0.625rem;
+    --cell-padding: 0.25rem;
+    --surface-padding: 0.75rem;
+    --surface-padding-lg: 1rem;
+    --surface-gap: 0.75rem;
+}
+  [data-density='airy'] {
+    --control-height: 2.5rem;
+    --control-height-xs: 1.75rem;
+    --control-height-sm: 2.25rem;
+    --control-height-lg: 2.75rem;
+    --control-padding: 0.875rem;
+    --row-padding: 1.25rem;
+    --cell-padding: 0.5rem;
+    --surface-padding: 1.25rem;
+    --surface-padding-lg: 1.5rem;
+    --surface-gap: 1.25rem;
+}
+  :root, [data-shape='standard'] {
+    --control-radius: var(--radius-md);
+    --control-radius-sm: min(var(--radius-md), 10px);
+    --control-radius-xs: min(var(--radius-md), 8px);
+    --control-radius-capped: var(--radius-md);
+    --list-radius: var(--radius-lg);
+    --item-radius: max(0px, calc(var(--radius-md) - 2px));
+    --surface-radius: var(--radius-xl);
+    --surface-radius-lg: var(--radius-2xl);
+    --mark-radius-share: 0.25;
+}
+  [data-shape='round'] {
+    --control-radius: 9999px;
+    --control-radius-sm: 9999px;
+    --control-radius-xs: 9999px;
+    --control-radius-capped: 1.25rem;
+    --list-radius: 1.25rem;
+    --item-radius: calc(var(--list-radius) - 4px);
+    --surface-radius: 1.5rem;
+    --surface-radius-lg: 2rem;
+    --mark-radius-share: 0.5;
+}
+
+@media print {
+  :root:has([data-print-page]) body :not([data-print-page], [data-print-page] *, :has([data-print-page])) {
+    display: none !important;
+  }
+  :root:has([data-print-page]), :root:has([data-print-page]) :has([data-print-page]) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    background: none !important;
+    box-shadow: none !important;
+  }
+  [data-print-page] [data-print-hide] {
+    display: none !important;
+  }
+  [data-print-page] {
+    background: var(--background);
+    color: var(--foreground);
+    print-color-adjust: exact;
+  }
+  [data-print-page] [data-slot='badge'] {
+    background-color: transparent !important;
+    border-color: currentColor !important;
+  }
+  [data-print-page] thead {
+    display: table-header-group;
+  }
+  [data-print-page] tr, [data-print-page] [data-print-keep] {
+    break-inside: avoid;
+  }
+}
+  :where(:root, [dir='ltr' i]) {
+    --dir: 1;
+}
+  :where([dir='rtl' i]) {
+    --dir: -1;
 }

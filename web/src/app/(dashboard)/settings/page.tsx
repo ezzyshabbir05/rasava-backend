@@ -54,7 +54,10 @@ export default async function SettingsPage() {
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Active Role</dt>
-              <dd className="font-medium">{ctx.activeOutlet.roleName}</dd>
+              <dd className="flex items-center gap-2 font-medium">
+                <span>{ctx.activeOutlet.title}</span>
+                {ctx.isOwner && <Badge>Immutable Owner</Badge>}
+              </dd>
             </div>
           </dl>
         </CardContent>

@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Rasava VPS Stack — Clean Dev Reset
-# Wipes the PostgreSQL 19 volume, rebuilds api + web, applies 0001_baseline_schema.sql,
-# and seeds a starter tenant + owner + outlet + roles + universal accounts.
+# Wipes the PostgreSQL 19 volume, applies the clean consolidated 0001_baseline_schema.sql,
+# provisions the non-superuser `rasava_app` role (FORCE RLS), seeds demo outlets/menu/accounts,
+# and rebuilds/starts the 2-container stack (`postgres` + `web`).
 #
 # Usage:
 #   ./scripts/reset-dev.sh --yes
@@ -25,21 +26,52 @@ if [[ ! -f ".env" ]]; then
   exit 1
 fi
 
+set -a
+# shellcheck disable=SC1091
+source .env
+set +a
+
+PG_USER="${POSTGRES_USER:-rasava}"
+PG_DB="${POSTGRES_DB:-rasava_pos}"
+SUPER_DB_URL="postgres://${PG_USER}:${POSTGRES_PASSWORD}@postgres:5432/${PG_DB}"
+
+echo "Wiping PostgreSQL 19 volume..."
 docker compose down -v
 docker compose up -d postgres
+
 echo "Waiting for PostgreSQL 19 to become healthy..."
-until docker compose exec -T postgres pg_isready -U "${POSTGRES_USER:-rasava}" -d "${POSTGRES_DB:-rasava_pos}" >/dev/null 2>&1; do
+until docker compose exec -T postgres pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; do
   sleep 2
 done
 
-echo "Applying clean baseline migration..."
-docker compose run --rm api migrate
+echo "Rebuilding web image..."
+docker compose build web
 
-echo "Starting api and web..."
-docker compose up -d --build api web
+echo "Applying clean baseline migration (0001_baseline_schema.sql)..."
+docker compose run --rm \
+  -e DATABASE_URL="$SUPER_DB_URL" \
+  -v "${VPS_DIR}/web/src/db:/app/db:ro" \
+  web \
+  node --experimental-strip-types /app/db/migrate.ts
 
-echo "Seeding starter tenant, roles, and universal accounts..."
-docker compose exec -T web node -e "console.log('Run seed via: cd vps/web && DATABASE_URL=... node --experimental-strip-types src/db/seed.ts')"
+if [[ -n "${APP_DB_PASSWORD:-}" ]]; then
+  echo "Provisioning non-superuser rasava_app role (FORCE RLS)..."
+  docker compose exec -T postgres psql -U "$PG_USER" -d "$PG_DB" \
+    -v app_password="'${APP_DB_PASSWORD}'" \
+    < scripts/init-app-role.sql
+else
+  echo "NOTE: Set APP_DB_PASSWORD in .env to auto-provision rasava_app via init-app-role.sql."
+fi
+
+echo "Seeding tenant, 2 outlets (IND1, KOR1), defaults, floorplan, menu & universal accounts..."
+docker compose run --rm \
+  -e DATABASE_URL="$SUPER_DB_URL" \
+  -v "${VPS_DIR}/web/src:/app/src:ro" \
+  web \
+  node --experimental-strip-types /app/src/db/seed.ts
+
+echo "Starting postgres + web..."
+docker compose up -d
 
 echo "Done! Stack status:"
 docker compose ps

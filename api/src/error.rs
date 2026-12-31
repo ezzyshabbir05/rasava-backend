@@ -171,9 +171,8 @@ fn friendly_unique_violation(constraint: Option<&str>) -> (&'static str, &'stati
         Some("idx_menu_item_variations_outlet_short_code") => ("SHORT_CODE_IN_USE", "Another active variation already uses this short code."),
         Some("dining_tables_outlet_id_table_code_key") => ("TABLE_CODE_IN_USE", "A table with this code already exists in this outlet."),
         Some("floor_sections_outlet_id_name_key") | Some("idx_floor_sections_outlet_lower_name") => ("SECTION_NAME_IN_USE", "A dining area with this name already exists in this outlet."),
-        Some("staff_members_outlet_id_username_key") => ("USERNAME_IN_USE", "This staff username is already taken in this outlet."),
-        Some("staff_roles_tenant_id_name_key") => ("ROLE_NAME_IN_USE", "A role with this name already exists."),
-        Some("idx_staff_roles_one_owner_per_tenant") => ("OWNER_ROLE_EXISTS", "This business already has an Owner role."),
+        Some("users_username_key") => ("USERNAME_IN_USE", "This username is already taken."),
+        Some("idx_users_one_owner_per_tenant") => ("OWNER_EXISTS", "This business already has an Owner account."),
         Some("idx_menu_item_variations_one_default") => ("DEFAULT_VARIATION_EXISTS", "Only one variation can be set as default."),
         Some("idx_payment_batches_unique_ref") => ("PAYMENT_REFERENCE_IN_USE", "This payment reference has already been recorded."),
         Some("idx_cash_shifts_one_open_per_outlet") => ("SHIFT_ALREADY_OPEN", "A cash shift is already open for this outlet."),
@@ -192,7 +191,6 @@ fn friendly_unique_violation(constraint: Option<&str>) -> (&'static str, &'stati
 fn friendly_fk_violation(constraint: Option<&str>) -> (&'static str, &'static str) {
     match constraint {
         Some(c) if c.contains("category_id") => ("CATEGORY_IN_USE", "Cannot remove this category while dishes are still assigned to it."),
-        Some(c) if c.contains("role_id") => ("ROLE_IN_USE", "Cannot remove this role while staff members are assigned to it."),
         Some(c) if c.contains("section_id") => ("INVALID_SECTION", "The selected dining area is no longer available."),
         Some(c) if c.contains("addon_group_id") => ("INVALID_ADDON_GROUP", "One or more add-on groups are no longer available."),
         Some(c) if c.contains("outlet_id") => ("INVALID_OUTLET", "The selected outlet could not be found."),

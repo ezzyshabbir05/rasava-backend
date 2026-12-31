@@ -18,6 +18,7 @@
     "hooks": "@/hooks"
   },
   "registries": {
-    "@ss-blocks": "https://shadcnstudio.com/r/new-york-v4/{name}.json"
+    "@ss-blocks": "https://shadcnstudio.com/r/new-york-v4/{name}.json",
+    "@kino": "https://kinoui.com/r/{name}.json"
   }
 }
