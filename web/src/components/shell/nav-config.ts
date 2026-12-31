@@ -56,7 +56,7 @@ export const NAV_HOME: NavLeafItem = {
 export const NAV_SECTIONS: NavSection[] = [
   {
     id: 'operations',
-    label: 'Live Operations',
+    label: 'Operations',
     description: 'Checks, prep tickets & invoices',
     iconKey: 'receipt',
     group: 'Core',
@@ -93,7 +93,7 @@ export const NAV_SECTIONS: NavSection[] = [
   },
   {
     id: 'menu',
-    label: 'Menu Studio',
+    label: 'Menu',
     description: 'Dishes, categories & availability',
     iconKey: 'menu',
     group: 'Catalog & Stock',

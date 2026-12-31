@@ -11,7 +11,7 @@ export function RevokeStationButton({ outletId }: { outletId: string }) {
   const [loading, setLoading] = useState(false);
 
   async function onRevoke() {
-    if (!confirm('Revoke this Master Billing Station? It will stop syncing immediately.')) return;
+    if (!confirm('Revoke this Master Station? It will stop syncing immediately.')) return;
     setLoading(true);
     const res = await revokeStationAction(outletId);
     setLoading(false);

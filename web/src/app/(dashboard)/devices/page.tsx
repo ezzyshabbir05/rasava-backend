@@ -68,8 +68,8 @@ export default async function DevicesPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Master Billing Station"
-        description="Single Ed25519-authenticated Host Terminal bound to this outlet."
+        title="Master Station"
+        description="Paired billing PC for this outlet."
         actions={
           <Button asChild size="sm">
             <Link href="/link">Pair / Replace PC</Link>
@@ -80,7 +80,11 @@ export default async function DevicesPage() {
       <Card>
         <CardHeader>
           <CardTitle>{data.station?.station_code ?? 'Unassigned'}</CardTitle>
-          <CardDescription>{outlet.tradeName}</CardDescription>
+          <CardDescription>
+            {data.station?.paired_at
+              ? `Paired ${formatISTDateTime(data.station.paired_at)}`
+              : 'Not yet paired'}
+          </CardDescription>
           <CardAction>
             <div className="flex items-center gap-2">
               <Badge variant={data.station?.status === 'ACTIVE' ? 'success' : 'secondary'}>

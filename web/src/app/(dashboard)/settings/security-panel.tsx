@@ -48,12 +48,12 @@ export function SecurityPanel({ sessions }: { sessions: ActiveSessionRow[] }) {
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className="grid gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader>
           <CardTitle>Change Password</CardTitle>
           <CardDescription>
-            Updates your single Argon2id password for both the web dashboard and offline POS terminals.
+            Updates your password for both web and POS sign-in.
           </CardDescription>
         </CardHeader>
         <CardContent>

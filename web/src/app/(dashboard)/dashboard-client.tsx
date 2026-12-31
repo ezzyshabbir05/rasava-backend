@@ -5,22 +5,11 @@ import Link from 'next/link';
 import { toast } from 'sonner';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Alert02Icon,
   ArrowDownRight01Icon,
   ArrowUpRight01Icon,
-  Clock01Icon,
-  DeliveryTruck01Icon,
-  FileExportIcon,
-  Image01Icon,
+  Cancel01Icon,
   MoreVerticalIcon,
   RefreshIcon,
-  Restaurant01Icon,
-  ShoppingBag01Icon,
-  ShoppingCart01Icon,
-  Tick02Icon,
-  Cancel01Icon,
-  GiftIcon,
-  InformationCircleIcon,
 } from '@hugeicons/core-free-icons';
 import { Area, AreaChart } from '@/components/kino/area-chart';
 import { Bar, BarChart } from '@/components/kino/bar-chart';
@@ -34,7 +23,8 @@ import {
   ChartXAxis,
   ChartYAxis,
 } from '@/components/kino/chart';
-import { formatINR, formatISTDateTime, licenseStatusLabel } from '@/lib/format';
+import { PageHeader } from '@/components/shell/page-header';
+import { formatINR } from '@/lib/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -76,20 +66,6 @@ import {
   type OrderChannel,
   type TimeframeKey,
 } from './dashboard-sample-data';
-
-export interface LiveStationInfo {
-  stationCode: string;
-  status: string;
-  hostname: string | null;
-  lastSeenAt: string | null;
-  appVersion: string | null;
-}
-
-export interface LiveLicenseInfo {
-  status: string;
-  validUntil: string | null;
-  planName: string | null;
-}
 
 const INR_FORMAT: Intl.NumberFormatOptions = {
   style: 'currency',
@@ -133,30 +109,6 @@ const OUTCOME_DONUT_CONFIG = {
   Complimentary: { label: 'Complimentary Order', color: 'var(--warning)' },
 };
 
-function kpiIcon(id: KpiCardData['id']) {
-  switch (id) {
-    case 'totalSales':
-      return ShoppingCart01Icon;
-    case 'dineIn':
-      return Restaurant01Icon;
-    case 'takeAway':
-      return ShoppingBag01Icon;
-    case 'delivery':
-      return DeliveryTruck01Icon;
-  }
-}
-
-function insightIcon(id: string) {
-  switch (id) {
-    case 'missing-photos':
-      return Image01Icon;
-    case 'ecommerce-tcs':
-      return InformationCircleIcon;
-    default:
-      return Alert02Icon;
-  }
-}
-
 function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const esc = (v: string | number) => {
     const s = String(v);
@@ -172,25 +124,7 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
   URL.revokeObjectURL(url);
 }
 
-export function DashboardClient({
-  outletName,
-  setupCompleted,
-  menuItemsCount,
-  tablesCount,
-  teamCount,
-  canManageDevices,
-  station,
-  license,
-}: {
-  outletName: string;
-  setupCompleted: boolean;
-  menuItemsCount: number;
-  tablesCount: number;
-  teamCount: number;
-  canManageDevices: boolean;
-  station: LiveStationInfo | null;
-  license: LiveLicenseInfo | null;
-}) {
+export function DashboardClient() {
   const [timeframe, setTimeframe] = useState<TimeframeKey>('today');
   const [chartStack, setChartStack] = useState<'stacked' | 'none'>('stacked');
   const [activeTab, setActiveTab] = useState('orders');
@@ -248,11 +182,11 @@ export function DashboardClient({
     }
     if (action === 'export') {
       downloadCsv(
-        `${outletName.toLowerCase().replace(/\s+/g, '-')}-${kpi.id}-${timeframe}.csv`,
+        `dashboard-${kpi.id}-${timeframe}.csv`,
         ['Metric', 'Timeframe', 'Amount (INR)', 'Orders', 'Delta %'],
         [[kpi.label, dataset.label, (kpi.amountMinor / 100).toFixed(2), kpi.orderCount, kpi.deltaPct]],
       );
-      toast.success(`Exported ${kpi.label} summary CSV.`);
+      toast.success(`Exported ${kpi.label} CSV.`);
       return;
     }
     toast.info(
@@ -262,50 +196,37 @@ export function DashboardClient({
 
   return (
     <div className="space-y-6">
-      {/* Header Controls Bar */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="truncate text-2xl font-semibold tracking-tight">
-              Dashboard · {outletName}
-            </h1>
-            <Badge variant="secondary">Sample Data</Badge>
-          </div>
-          <p className="text-sm text-muted-foreground">{dataset.lastSyncedLabel}</p>
-        </div>
+      <PageHeader
+        title="Dashboard"
+        description={dataset.lastSyncedLabel}
+        actions={
+          <>
+            <Select value={timeframe} onValueChange={(v) => setTimeframe(v as TimeframeKey)}>
+              <SelectTrigger className="w-[152px]">
+                <SelectValue placeholder="Timeframe" />
+              </SelectTrigger>
+              <SelectContent>
+                {TIMEFRAME_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Select value={timeframe} onValueChange={(v) => setTimeframe(v as TimeframeKey)}>
-            <SelectTrigger className="w-[152px]">
-              <SelectValue placeholder="Timeframe" />
-            </SelectTrigger>
-            <SelectContent>
-              {TIMEFRAME_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label="Refresh dashboard"
-            onClick={() => toast.success('Dashboard metrics refreshed (sample data).')}
-          >
-            <HugeiconsIcon icon={RefreshIcon} className="size-4" />
-          </Button>
-
-          {canManageDevices && (
-            <Button asChild size="sm">
-              <Link href="/link">Link Master Station</Link>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Refresh dashboard"
+              onClick={() => toast.success('Dashboard metrics refreshed.')}
+            >
+              <HugeiconsIcon icon={RefreshIcon} className="size-4" />
             </Button>
-          )}
-        </div>
-      </div>
+          </>
+        }
+      />
 
-      {/* Row 1: 4 KPI Cards (Total Sales | Dine In | Take Away | Delivery) */}
+      {/* KPI Row: Total Sales | Dine In | Take Away | Delivery */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {dataset.kpis.map((kpi, idx) => {
           const isPositive = kpi.deltaPct >= 0;
@@ -321,17 +242,13 @@ export function DashboardClient({
                 : idx === 2
                   ? 'var(--chart-1)'
                   : 'var(--chart-3)';
+
           return (
-            <Card key={kpi.id} className="gap-3 py-4">
-              <CardHeader className="px-4">
-                <div className="flex items-center gap-2">
-                  <div className="flex size-7 items-center justify-center rounded-md bg-muted text-foreground">
-                    <HugeiconsIcon icon={kpiIcon(kpi.id)} className="size-4" />
-                  </div>
-                  <CardDescription className="font-medium text-foreground">
-                    {kpi.label}
-                  </CardDescription>
-                </div>
+            <Card key={kpi.id}>
+              <CardHeader>
+                <CardDescription className="font-medium text-muted-foreground">
+                  {kpi.label}
+                </CardDescription>
                 <CardAction>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -339,20 +256,20 @@ export function DashboardClient({
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`${kpi.label} options`}
+                        className="-mt-1 -mr-1.5"
                       >
                         <HugeiconsIcon icon={MoreVerticalIcon} className="size-4" />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-48">
                       <DropdownMenuItem onSelect={() => handleKpiAction(kpi, 'orders')}>
-                        View in Orders tab
+                        View in Orders
                       </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => handleKpiAction(kpi, 'compare')}>
                         Compare {dataset.compareLabel}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem onSelect={() => handleKpiAction(kpi, 'export')}>
-                        <HugeiconsIcon icon={FileExportIcon} className="size-4" />
                         Export CSV
                       </DropdownMenuItem>
                     </DropdownMenuContent>
@@ -360,16 +277,16 @@ export function DashboardClient({
                 </CardAction>
               </CardHeader>
 
-              <CardContent className="space-y-3 px-4">
+              <CardContent className="space-y-3">
                 <div className="space-y-1">
-                  <div className="text-2xl font-semibold tracking-tight tabular-nums">
+                  <div className="text-2xl leading-tight font-semibold tracking-tight tabular-nums">
                     <AnimatedNumber
                       value={kpi.amountMinor / 100}
                       locale="en-IN"
                       format={INR_FORMAT}
                     />
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span className="tabular-nums">{kpi.orderCount} order(s)</span>
                     <span
                       className={`inline-flex items-center gap-0.5 font-medium tabular-nums ${
@@ -405,16 +322,14 @@ export function DashboardClient({
         })}
       </div>
 
-      {/* Row 2: 12-Col Analytics + Insights / Order Statistics */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Left 8 Columns: Revenue Area Chart + Bottom Tabs */}
-        <div className="min-w-0 space-y-6 lg:col-span-8">
+      {/* Main Content Grid */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* Left 8 Columns: Revenue Chart + Bottom Tabs */}
+        <div className="min-w-0 space-y-4 lg:col-span-8">
           <Card>
             <CardHeader>
               <CardTitle>Revenue by Channel</CardTitle>
-              <CardDescription>
-                {dataset.label} breakdown across Dine In, Take Away &amp; Delivery
-              </CardDescription>
+              <CardDescription>{dataset.label}</CardDescription>
               <CardAction>
                 <div className="flex items-center gap-1 rounded-md border p-0.5">
                   <Button
@@ -460,9 +375,8 @@ export function DashboardClient({
             </CardContent>
           </Card>
 
-          {/* Bottom Tabs: Orders | Online Payments | Virtual Outlets | Not Accounted Sales */}
           <Card>
-            <CardContent className="pt-6">
+            <CardContent>
               <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <TabsList className="flex-wrap">
@@ -470,23 +384,18 @@ export function DashboardClient({
                     <TabsTrigger value="online-payments">Online Payments</TabsTrigger>
                     <TabsTrigger value="virtual-outlets">Virtual Outlets</TabsTrigger>
                     <TabsTrigger value="not-accounted">
-                      Not Accounted Sales ({dataset.notAccounted.length})
+                      Not Accounted ({dataset.notAccounted.length})
                     </TabsTrigger>
                   </TabsList>
 
                   {activeTab === 'orders' && channelFilter !== 'All' && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => setChannelFilter('All')}
-                    >
+                    <Button variant="ghost" size="xs" onClick={() => setChannelFilter('All')}>
                       Clear filter: {channelFilter}
                     </Button>
                   )}
                 </div>
 
-                {/* Tab 1: Orders */}
-                <TabsContent value="orders" className="space-y-5">
+                <TabsContent value="orders" className="space-y-4">
                   <BarChart
                     data={dataset.revenueSeries as unknown as Array<Record<string, unknown>>}
                     index="label"
@@ -508,7 +417,7 @@ export function DashboardClient({
                       <TableRow>
                         <TableHead>Order</TableHead>
                         <TableHead>Channel</TableHead>
-                        <TableHead>Table / Source</TableHead>
+                        <TableHead>Source</TableHead>
                         <TableHead className="text-right">Items</TableHead>
                         <TableHead className="text-right">Amount</TableHead>
                         <TableHead>Status</TableHead>
@@ -524,7 +433,7 @@ export function DashboardClient({
                           <TableCell>
                             <Badge variant="outline">{row.channel}</Badge>
                           </TableCell>
-                          <TableCell className="text-sm">{row.source}</TableCell>
+                          <TableCell>{row.source}</TableCell>
                           <TableCell className="text-right tabular-nums">
                             {row.itemsCount}
                           </TableCell>
@@ -553,9 +462,8 @@ export function DashboardClient({
                   </Table>
                 </TabsContent>
 
-                {/* Tab 2: Online Payments */}
-                <TabsContent value="online-payments" className="space-y-5">
-                  <div className="grid gap-6 md:grid-cols-12 md:items-center">
+                <TabsContent value="online-payments" className="space-y-4">
+                  <div className="grid gap-4 md:grid-cols-12 md:items-center">
                     <div className="md:col-span-5">
                       <DonutChart
                         data={dataset.paymentMix as unknown as Array<Record<string, unknown>>}
@@ -578,7 +486,7 @@ export function DashboardClient({
                       {dataset.paymentMix.map((p) => (
                         <div
                           key={p.method}
-                          className="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
+                          className="flex items-center justify-between rounded-lg border px-3.5 py-2.5 text-sm"
                         >
                           <div>
                             <div className="font-medium">{p.method}</div>
@@ -641,8 +549,7 @@ export function DashboardClient({
                   </Table>
                 </TabsContent>
 
-                {/* Tab 3: Virtual Outlets */}
-                <TabsContent value="virtual-outlets" className="space-y-5">
+                <TabsContent value="virtual-outlets" className="space-y-4">
                   <BarChart
                     data={virtualChartData}
                     index="brand"
@@ -704,11 +611,10 @@ export function DashboardClient({
                   </Table>
                 </TabsContent>
 
-                {/* Tab 4: Not Accounted Sales */}
                 <TabsContent value="not-accounted" className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-4 py-3 text-sm">
                     <span className="text-muted-foreground">
-                      Total value awaiting reconciliation ({dataset.notAccounted.length} item(s))
+                      Awaiting reconciliation ({dataset.notAccounted.length} item(s))
                     </span>
                     <span className="font-semibold tabular-nums">
                       {formatINR(notAccountedTotalMinor)}
@@ -763,18 +669,14 @@ export function DashboardClient({
         </div>
 
         {/* Right 4 Columns: Important Insights + Order Statistics */}
-        <div className="min-w-0 space-y-6 lg:col-span-4">
+        <div className="min-w-0 space-y-4 lg:col-span-4">
           <Card>
             <CardHeader>
               <CardTitle>Important Insights</CardTitle>
-              <CardDescription>Actionable catalog, tax &amp; stock alerts</CardDescription>
+              <CardDescription>Catalog, tax &amp; stock items needing attention</CardDescription>
               {dismissedIds.length > 0 && (
                 <CardAction>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setDismissedIds([])}
-                  >
+                  <Button variant="ghost" size="xs" onClick={() => setDismissedIds([])}>
                     Restore ({dismissedIds.length})
                   </Button>
                 </CardAction>
@@ -783,34 +685,29 @@ export function DashboardClient({
             <CardContent className="space-y-3">
               {visibleInsights.length === 0 ? (
                 <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
-                  All insights reviewed for now.
+                  No pending items.
                 </div>
               ) : (
                 visibleInsights.map((item) => (
-                  <div
-                    key={item.id}
-                    className="space-y-2 rounded-lg border p-3 transition-colors hover:bg-muted/30"
-                  >
+                  <div key={item.id} className="space-y-2 rounded-lg border p-3.5">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5">
-                        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
-                          <HugeiconsIcon icon={insightIcon(item.id)} className="size-4" />
-                        </div>
-                        <div className="space-y-0.5">
-                          <div className="text-sm leading-tight font-medium">{item.title}</div>
-                          <p className="text-xs text-muted-foreground">{item.description}</p>
-                        </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-sm leading-snug font-medium">{item.title}</div>
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          {item.description}
+                        </p>
                       </div>
                       <Button
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`Dismiss ${item.title}`}
+                        className="-mt-1 -mr-1.5 shrink-0"
                         onClick={() => setDismissedIds((prev) => [...prev, item.id])}
                       >
                         <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
                       </Button>
                     </div>
-                    <div className="flex items-center justify-between pl-9">
+                    <div className="flex items-center justify-between gap-2">
                       <Badge
                         variant={
                           item.severity === 'destructive'
@@ -835,36 +732,27 @@ export function DashboardClient({
           <Card>
             <CardHeader>
               <CardTitle>Order Statistics</CardTitle>
-              <CardDescription>{dataset.label} outcome &amp; turnaround metrics</CardDescription>
+              <CardDescription>{dataset.label}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-lg border p-3">
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-success-foreground" />
-                    <span>Success Order</span>
-                  </div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">
+                <div className="rounded-lg border p-3.5">
+                  <div className="text-xs text-muted-foreground">Success Order</div>
+                  <div className="mt-1 text-xl leading-tight font-semibold tabular-nums">
                     <AnimatedNumber value={dataset.orderStats.successOrders} locale="en-IN" />
                   </div>
                 </div>
 
-                <div className="rounded-lg border p-3">
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <HugeiconsIcon icon={Cancel01Icon} className="size-3.5 text-destructive" />
-                    <span>Cancelled Order</span>
-                  </div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">
+                <div className="rounded-lg border p-3.5">
+                  <div className="text-xs text-muted-foreground">Cancelled Order</div>
+                  <div className="mt-1 text-xl leading-tight font-semibold tabular-nums">
                     <AnimatedNumber value={dataset.orderStats.cancelledOrders} locale="en-IN" />
                   </div>
                 </div>
 
-                <div className="rounded-lg border p-3">
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <HugeiconsIcon icon={GiftIcon} className="size-3.5 text-warning-foreground" />
-                    <span>Complimentary</span>
-                  </div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">
+                <div className="rounded-lg border p-3.5">
+                  <div className="text-xs text-muted-foreground">Complimentary</div>
+                  <div className="mt-1 text-xl leading-tight font-semibold tabular-nums">
                     <AnimatedNumber
                       value={dataset.orderStats.complimentaryOrders}
                       locale="en-IN"
@@ -872,12 +760,9 @@ export function DashboardClient({
                   </div>
                 </div>
 
-                <div className="rounded-lg border p-3">
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-muted-foreground" />
-                    <span>Table TAT</span>
-                  </div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">
+                <div className="rounded-lg border p-3.5">
+                  <div className="text-xs text-muted-foreground">Table TAT</div>
+                  <div className="mt-1 text-xl leading-tight font-semibold tabular-nums">
                     <AnimatedNumber
                       value={dataset.orderStats.tableTurnAroundMinutes}
                       locale="en-IN"
@@ -905,67 +790,6 @@ export function DashboardClient({
             </CardContent>
           </Card>
         </div>
-      </div>
-
-      {/* Row 3: Live PostgreSQL Health Strip (Station, License & Catalog counts) */}
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Master Billing Station</CardTitle>
-            <CardDescription>{station?.stationCode ?? 'Not initialized'}</CardDescription>
-            <CardAction>
-              <Badge variant={station?.status === 'ACTIVE' ? 'success' : 'secondary'}>
-                {station?.status ?? 'UNPAIRED'}
-              </Badge>
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            <dl className="space-y-1 text-sm">
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Hostname</dt>
-                <dd>{station?.hostname ?? '—'}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">App version</dt>
-                <dd>{station?.appVersion ?? '—'}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Last heartbeat</dt>
-                <dd>{formatISTDateTime(station?.lastSeenAt)}</dd>
-              </div>
-            </dl>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Outlet License &amp; Readiness</CardTitle>
-            <CardDescription>{license?.planName ?? 'No plan assigned'}</CardDescription>
-            <CardAction>
-              <Badge variant={license?.status === 'ACTIVE' ? 'success' : 'warning'}>
-                {licenseStatusLabel(license?.status ?? 'PENDING_ACTIVATION')}
-              </Badge>
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            <dl className="space-y-1 text-sm">
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Valid until</dt>
-                <dd>{formatISTDateTime(license?.validUntil)}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Setup complete</dt>
-                <dd>{setupCompleted ? 'Yes' : 'Pending'}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-muted-foreground">Menu / Tables / Team</dt>
-                <dd className="tabular-nums">
-                  {menuItemsCount} dishes · {tablesCount} tables · {teamCount} users
-                </dd>
-              </div>
-            </dl>
-          </CardContent>
-        </Card>
       </div>
     </div>
   );

@@ -115,7 +115,7 @@ export function BillingClient({ initial }: { initial: BillingSettingsView }) {
             <Input
               value={form.upiVpa}
               onChange={(e) => setForm({ ...form, upiVpa: e.target.value })}
-              placeholder="rasava@okhdfcbank"
+              placeholder="name@bank"
             />
           </div>
           <div className="space-y-2">

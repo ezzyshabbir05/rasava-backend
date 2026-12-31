@@ -248,7 +248,7 @@ export function AppShell({
             <SelectContent>
               {assignments.map((a) => (
                 <SelectItem key={a.outletId} value={a.outletId}>
-                  {a.tradeName} · {a.city}
+                  {a.tradeName}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -413,19 +413,19 @@ export function AppShell({
                 transition={SLIDE_SPRING}
                 className="space-y-2"
               >
-                {/* Cloudflare-style Back button */}
+                {/* Back button */}
                 <Button
                   type="button"
                   size="sm"
-                  variant="default"
-                  className="group w-full justify-start"
+                  variant="ghost"
+                  className="group w-full justify-start text-muted-foreground hover:text-foreground"
                   onClick={goBack}
                 >
                   <HugeiconsIcon
                     icon={ArrowLeft01Icon}
                     className="size-4 shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5"
                   />
-                  <span className="truncate">Back to home</span>
+                  <span className="truncate">Back</span>
                 </Button>
 
                 {/* Child Links */}
@@ -545,25 +545,21 @@ export function AppShell({
                 />
               </Button>
 
-              {/* Profile dropdown modeled after @ss-blocks/application-shell-01 */}
+              {/* Profile dropdown */}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" className="relative rounded-full">
+                  <Button variant="ghost" size="icon-sm" className="rounded-full">
                     <Avatar>
                       <AvatarFallback>{initials}</AvatarFallback>
                     </Avatar>
-                    <span className="absolute right-0 bottom-0 block size-2 rounded-full bg-success ring-2 ring-background" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-64">
+                <DropdownMenuContent align="end" className="w-60">
                   <DropdownMenuLabel className="p-0 font-normal">
                     <div className="flex items-center gap-2.5 px-2 py-1.5 text-left text-sm">
-                      <div className="relative shrink-0">
-                        <Avatar>
-                          <AvatarFallback>{initials}</AvatarFallback>
-                        </Avatar>
-                        <span className="absolute right-0 bottom-0 block size-2 rounded-full bg-success ring-2 ring-popover" />
-                      </div>
+                      <Avatar className="shrink-0">
+                        <AvatarFallback>{initials}</AvatarFallback>
+                      </Avatar>
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-semibold">{userName}</div>
                         <div className="truncate text-xs text-muted-foreground">

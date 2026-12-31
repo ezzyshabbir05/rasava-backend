@@ -19,11 +19,9 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 
 export function LinkStationClient({
   outletId,
-  outletName,
   initialCode,
 }: {
   outletId: string;
-  outletName: string;
   initialCode: string;
 }) {
   const router = useRouter();
@@ -76,9 +74,9 @@ export function LinkStationClient({
   return (
     <Card className="max-w-lg">
       <CardHeader>
-        <CardTitle>Pair Host Terminal · {outletName}</CardTitle>
+        <CardTitle>Pair Terminal</CardTitle>
         <CardDescription>
-          Enter the 6-character code displayed on your Rasava Orbit desktop terminal.
+          Enter the 6-character code displayed on your desktop terminal.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
