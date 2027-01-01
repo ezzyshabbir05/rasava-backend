@@ -1,8 +1,8 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
-import { menuCategories, menuItems } from '@/db/schema';
+import { and, asc, eq } from 'drizzle-orm';
+import { menuCategories, menuSchedules } from '@/db/schema';
+import type { AvailabilityWindow } from '@/lib/menu-validation';
 import { requireOutletPermission, requireWebAccess } from '@/lib/authz';
 import { withTenantTx } from '@/db/rls';
-import { PageHeader } from '@/components/shell/page-header';
 import { CategoriesClient } from './categories-client';
 
 export const metadata = { title: 'Categories' };
@@ -11,24 +11,43 @@ export default async function MenuCategoriesPage() {
   const base = await requireWebAccess();
   const { ctx, outlet } = await requireOutletPermission(base.activeOutlet.outletId, 'web.menu.manage');
 
-  const categories = await withTenantTx(ctx.tenantId, (tx) =>
-    tx
+  const data = await withTenantTx(ctx.tenantId, async (tx) => {
+    const categories = await tx
       .select({
         id: menuCategories.id,
         name: menuCategories.name,
-        itemCount: sql<number>`COUNT(${menuItems.id}) FILTER (WHERE ${menuItems.isActive} = TRUE)::int`,
+        displayOrder: menuCategories.displayOrder,
+        scheduleId: menuCategories.scheduleId,
       })
       .from(menuCategories)
-      .leftJoin(menuItems, eq(menuItems.categoryId, menuCategories.id))
       .where(and(eq(menuCategories.outletId, outlet.outletId), eq(menuCategories.isActive, true)))
-      .groupBy(menuCategories.id)
-      .orderBy(asc(menuCategories.displayOrder), asc(menuCategories.name)),
-  );
+      .orderBy(asc(menuCategories.displayOrder), asc(menuCategories.name));
+
+    const schedules = await tx
+      .select({
+        id: menuSchedules.id,
+        name: menuSchedules.name,
+        windows: menuSchedules.windows,
+      })
+      .from(menuSchedules)
+      .where(and(eq(menuSchedules.outletId, outlet.outletId), eq(menuSchedules.isActive, true)))
+      .orderBy(asc(menuSchedules.name));
+
+    return {
+      categories,
+      schedules: schedules.map((s) => ({
+        id: s.id,
+        name: s.name,
+        windows: (Array.isArray(s.windows) ? s.windows : []) as AvailabilityWindow[],
+      })),
+    };
+  });
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Categories" description="Organize dishes into clean sections for POS and reports." />
-      <CategoriesClient outletId={outlet.outletId} categories={categories} />
-    </div>
+    <CategoriesClient
+      outletId={outlet.outletId}
+      categories={data.categories}
+      schedules={data.schedules}
+    />
   );
 }

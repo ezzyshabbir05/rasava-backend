@@ -46,7 +46,7 @@ export default async function FloorplanPage() {
         title="Floorplan"
         description="Manage dining sections and tables. Changes sync immediately to connected POS terminals."
       />
-      <FloorplanClient outletId={outlet.outletId} sections={data.sections} tables={data.tables} />
+      <FloorplanClient key={outlet.outletId} outletId={outlet.outletId} sections={data.sections} tables={data.tables} />
     </div>
   );
 }

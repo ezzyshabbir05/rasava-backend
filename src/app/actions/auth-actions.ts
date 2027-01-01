@@ -16,7 +16,10 @@ import {
   users,
 } from '@/db/schema';
 import { bumpCursorAndNotify, recordAudit, withTenantTx } from '@/db/rls';
-import { normalizePhone } from '@/lib/validators';
+import {
+  isValidPosPin,
+  normalizePhone,
+} from '@/lib/validators';
 
 export type ActionResult<T = void> =
   | { ok: true; data?: T; message?: string }
@@ -112,8 +115,43 @@ export async function completeAccountSetupAction(
     });
   });
 
-  // Sync updated Argon2id hash to all relevant outlets so POS offline login updates too
+  revalidatePath('/', 'layout');
+  return { ok: true, message: 'Account setup completed.' };
+}
+
+const ownPosPinSchema = z.object({
+  pin: z.string().trim().refine(isValidPosPin, 'POS PIN must be strictly 6 numeric digits.'),
+});
+
+/**
+ * Sets or updates the signed-in user's own 6-digit POS PIN independently of their Web password.
+ * Updates `users.pos_pin_hash`, bumps `staff_version`, and notifies POS atomically in one transaction.
+ */
+export async function setOwnPosPinAction(
+  input: z.infer<typeof ownPosPinSchema>,
+): Promise<ActionResult> {
+  const ctx = await requireWebAccess();
+  const parsed = ownPosPinSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'POS PIN must be strictly 6 numeric digits.' };
+  }
+  const hasAnyPosAccess =
+    ctx.isOwner || ctx.assignments.some((a) => a.permissions.includes('pos.access'));
+  if (!hasAnyPosAccess) {
+    return { ok: false, error: 'Your account does not have POS terminal access.' };
+  }
+
+  const posPinHash = await hashPasswordArgon2(parsed.data.pin);
   await withTenantTx(ctx.tenantId, async (tx) => {
+    await tx
+      .update(users)
+      .set({
+        posPinHash,
+        posPinUpdatedAt: sql`now()`,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(users.id, ctx.userId), eq(users.tenantId, ctx.tenantId)));
+
     if (ctx.isOwner) {
       const outs = await tx
         .select({ id: outlets.id })
@@ -141,10 +179,21 @@ export async function completeAccountSetupAction(
         await bumpCursorAndNotify(tx, ctx.tenantId, o.outletId, 'staff_version', 'STAFF_UPDATED');
       }
     }
+
+    await recordAudit(tx, {
+      tenantId: ctx.tenantId,
+      outletId: ctx.activeOutlet.outletId,
+      actorUserId: ctx.userId,
+      actorRole: ctx.activeOutlet.title,
+      action: 'USER_POS_PIN_UPDATE',
+      entityType: 'user',
+      entityId: ctx.userId,
+    });
   });
 
-  revalidatePath('/', 'layout');
-  return { ok: true, message: 'Account setup completed.' };
+  revalidatePath('/settings');
+  revalidatePath('/staff');
+  return { ok: true, message: 'POS PIN updated and synced to terminals.' };
 }
 
 const changePasswordSchema = z.object({
@@ -200,38 +249,8 @@ export async function changePasswordAction(
     });
   });
 
-  await withTenantTx(ctx.tenantId, async (tx) => {
-    if (ctx.isOwner) {
-      const outs = await tx
-        .select({ id: outlets.id })
-        .from(outlets)
-        .where(and(eq(outlets.tenantId, ctx.tenantId), eq(outlets.isActive, true)));
-      for (const row of outs) {
-        await bumpCursorAndNotify(tx, ctx.tenantId, row.id, 'staff_version', 'STAFF_UPDATED');
-      }
-    } else {
-      const outs = await tx
-        .select({ outletId: userOutletAccess.outletId })
-        .from(userOutletAccess)
-        .where(
-          and(
-            eq(userOutletAccess.userId, ctx.userId),
-            eq(userOutletAccess.tenantId, ctx.tenantId),
-            eq(userOutletAccess.isActive, true),
-          ),
-        );
-      for (const row of outs) {
-        await tx
-          .update(userOutletAccess)
-          .set({ version: sql`${userOutletAccess.version} + 1` })
-          .where(and(eq(userOutletAccess.userId, ctx.userId), eq(userOutletAccess.outletId, row.outletId)));
-        await bumpCursorAndNotify(tx, ctx.tenantId, row.outletId, 'staff_version', 'STAFF_UPDATED');
-      }
-    }
-  });
-
   revalidatePath('/settings');
-  return { ok: true, message: 'Password updated and other sessions signed out.' };
+  return { ok: true, message: 'Web password updated and other sessions signed out.' };
 }
 
 export async function revokeSessionAction(sessionId: string): Promise<ActionResult> {

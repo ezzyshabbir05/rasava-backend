@@ -82,24 +82,52 @@ export async function restoreBatchQtyTx(
   batchId: string | null,
   qtyTh: number,
 ): Promise<void> {
-  if (qtyTh <= 0) return;
-  let target = batchId;
-  if (!target) {
-    const [row] = await tx
-      .select({ id: stockBatches.id })
+  let remaining = Math.trunc(qtyTh);
+  if (remaining <= 0) return;
+
+  const updateOne = async (targetId: string) => {
+    const [b] = await tx
+      .select({
+        receivedQtyTh: stockBatches.receivedQtyTh,
+        remainingQtyTh: stockBatches.remainingQtyTh,
+      })
       .from(stockBatches)
-      .where(and(eq(stockBatches.outletId, outletId), eq(stockBatches.inventoryItemId, itemId)))
-      .orderBy(sql`${stockBatches.expiryDate} DESC NULLS LAST`, desc(stockBatches.createdAt))
+      .where(and(eq(stockBatches.id, targetId), eq(stockBatches.outletId, outletId)))
+      .for('update')
       .limit(1);
-    target = row?.id ?? null;
-  }
-  if (target) {
+    if (!b) return 0;
+    const headroom = Math.max(0, Number(b.receivedQtyTh) - Number(b.remainingQtyTh));
+    if (headroom <= 0) return 0;
+    const restore = Math.min(remaining, headroom);
     await tx
       .update(stockBatches)
-      .set({
-        remainingQtyTh: sql`LEAST(${stockBatches.receivedQtyTh}, ${stockBatches.remainingQtyTh} + ${Math.trunc(qtyTh)})`,
-      })
-      .where(eq(stockBatches.id, target));
+      .set({ remainingQtyTh: sql`${stockBatches.remainingQtyTh} + ${restore}` })
+      .where(eq(stockBatches.id, targetId));
+    return restore;
+  };
+
+  if (batchId) {
+    remaining -= await updateOne(batchId);
+    if (remaining <= 0) return;
+  }
+
+  const depleted = await tx
+    .select({ id: stockBatches.id })
+    .from(stockBatches)
+    .where(
+      and(
+        eq(stockBatches.outletId, outletId),
+        eq(stockBatches.inventoryItemId, itemId),
+        sql`${stockBatches.remainingQtyTh} < ${stockBatches.receivedQtyTh}`,
+      ),
+    )
+    .orderBy(sql`${stockBatches.expiryDate} DESC NULLS LAST`, desc(stockBatches.createdAt))
+    .limit(20);
+
+  for (const row of depleted) {
+    if (remaining <= 0) break;
+    if (batchId && row.id === batchId) continue;
+    remaining -= await updateOne(row.id);
   }
 }
 
@@ -143,6 +171,13 @@ export async function autoRestoreDishesForItemTx(
       .update(outletSyncCursors)
       .set({ catalogVersion: sql`${outletSyncCursors.catalogVersion} + 1` })
       .where(eq(outletSyncCursors.outletId, outletId));
+    await tx.execute(
+      sql`SELECT pg_notify('outlet_events', ${JSON.stringify({
+        outlet_id: outletId,
+        event_type: 'CATALOG_UPDATED',
+        ts: Math.floor(Date.now() / 1000),
+      })})`,
+    );
   }
   return updated.length;
 }

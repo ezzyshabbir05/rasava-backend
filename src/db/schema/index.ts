@@ -8,7 +8,7 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 });
 
 export const licenseStatus = pgEnum("license_status", ['PENDING_ACTIVATION', 'ACTIVE', 'GRACE_PERIOD', 'EXPIRED', 'SUSPENDED', 'CANCELLED'])
-export const outletType = pgEnum("outlet_type", ['DINE_IN', 'QSR', 'CAFE', 'CLOUD_KITCHEN', 'BAR', 'BAKERY', 'FOOD_COURT'])
+export const outletType = pgEnum("outlet_type", ['DINE_IN', 'FINE_DINING', 'DHABA_FAMILY', 'BUFFET', 'QSR', 'CAFE', 'CLOUD_KITCHEN', 'BAR', 'BAKERY', 'SWEET_SHOP_MITHAI', 'DESSERT_ICE_CREAM', 'FOOD_COURT', 'FOOD_TRUCK_KIOSK', 'CATERING_BANQUET'])
 export const pairingRequestStatus = pgEnum("pairing_request_status", ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED', 'CONSUMED'])
 export const stationStatus = pgEnum("station_status", ['UNPAIRED', 'ACTIVE', 'REVOKED'])
 
@@ -58,14 +58,16 @@ export const users = pgTable("users", {
 	primaryOutletId: uuid("primary_outlet_id"),
 	mustChangePassword: boolean("must_change_password").default(false).notNull(),
 	setupCompletedAt: timestamp("setup_completed_at", { withTimezone: true }),
+	posPinHash: text("pos_pin_hash"),
+	posPinUpdatedAt: timestamp("pos_pin_updated_at", { withTimezone: true }),
 	isActive: boolean("is_active").default(true).notNull(),
 	lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	uniqueIndex("idx_users_one_owner_per_tenant").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops")).where(sql`((is_owner = true) AND (tenant_id IS NOT NULL))`),
-	index("idx_users_primary_outlet_id").using("btree", table.primaryOutletId.asc().nullsLast().op("uuid_ops")).where(sql`(primary_outlet_id IS NOT NULL)`),
-	index("idx_users_tenant_id").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops")).where(sql`(tenant_id IS NOT NULL)`),
+	uniqueIndex("idx_users_one_owner_per_tenant").using("btree", table.tenantId.asc().nullsLast()).where(sql`((is_owner = true) AND (tenant_id IS NOT NULL))`),
+	index("idx_users_primary_outlet_id").using("btree", table.primaryOutletId.asc().nullsLast()).where(sql`(primary_outlet_id IS NOT NULL)`),
+	index("idx_users_tenant_id").using("btree", table.tenantId.asc().nullsLast()).where(sql`(tenant_id IS NOT NULL)`),
 	foreignKey({
 			columns: [table.primaryOutletId],
 			foreignColumns: [outlets.id],
@@ -99,7 +101,7 @@ export const authAccounts = pgTable("auth_accounts", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_auth_accounts_user_id").using("btree", table.userId.asc().nullsLast().op("uuid_ops")),
+	index("idx_auth_accounts_user_id").using("btree", table.userId.asc().nullsLast()),
 	foreignKey({
 			columns: [table.userId],
 			foreignColumns: [users.id],
@@ -118,8 +120,8 @@ export const authSessions = pgTable("auth_sessions", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_auth_sessions_expires_at").using("btree", table.expiresAt.asc().nullsLast().op("timestamptz_ops")),
-	index("idx_auth_sessions_user_id").using("btree", table.userId.asc().nullsLast().op("uuid_ops")),
+	index("idx_auth_sessions_expires_at").using("btree", table.expiresAt.asc().nullsLast()),
+	index("idx_auth_sessions_user_id").using("btree", table.userId.asc().nullsLast()),
 	foreignKey({
 			columns: [table.userId],
 			foreignColumns: [users.id],
@@ -136,7 +138,7 @@ export const authVerifications = pgTable("auth_verifications", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_auth_verifications_identifier").using("btree", table.identifier.asc().nullsLast().op("text_ops")),
+	index("idx_auth_verifications_identifier").using("btree", table.identifier.asc().nullsLast()),
 ]);
 
 export const platformAuditLogs = pgTable("platform_audit_logs", {
@@ -152,9 +154,9 @@ export const platformAuditLogs = pgTable("platform_audit_logs", {
 	ipAddress: text("ip_address"),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_platform_audit_logs_created").using("btree", table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
-	index("idx_platform_audit_logs_outlet").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")).where(sql`(outlet_id IS NOT NULL)`),
-	index("idx_platform_audit_logs_tenant").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")).where(sql`(tenant_id IS NOT NULL)`),
+	index("idx_platform_audit_logs_created").using("btree", table.createdAt.desc().nullsFirst()),
+	index("idx_platform_audit_logs_outlet").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()).where(sql`(outlet_id IS NOT NULL)`),
+	index("idx_platform_audit_logs_tenant").using("btree", table.tenantId.asc().nullsLast(), table.createdAt.desc().nullsFirst()).where(sql`(tenant_id IS NOT NULL)`),
 ]);
 
 export const receiptSequences = pgTable("receipt_sequences", {
@@ -175,7 +177,7 @@ export const idempotencyKeys = pgTable("idempotency_keys", {
 	expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_idempotency_keys_expires").using("btree", table.expiresAt.asc().nullsLast().op("timestamptz_ops")),
+	index("idx_idempotency_keys_expires").using("btree", table.expiresAt.asc().nullsLast()),
 	foreignKey({
 			columns: [table.actorUserId],
 			foreignColumns: [users.id],
@@ -244,14 +246,14 @@ export const pairingRequests = pgTable("pairing_requests", {
 	capabilities: jsonb().default([]).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_pairing_requests_active").using("btree", table.status.asc().nullsLast().op("timestamptz_ops"), table.expiresAt.asc().nullsLast().op("enum_ops")).where(sql`(status = ANY (ARRAY['PENDING'::pairing_request_status, 'APPROVED'::pairing_request_status]))`),
+	index("idx_pairing_requests_active").using("btree", table.status.asc().nullsLast(), table.expiresAt.asc().nullsLast()).where(sql`(status = ANY (ARRAY['PENDING'::pairing_request_status, 'APPROVED'::pairing_request_status]))`),
 	foreignKey({
 			columns: [table.approvedByUserId],
 			foreignColumns: [users.id],
 			name: "pairing_requests_approved_by_user_id_fkey"
 		}).onDelete("set null"),
 	foreignKey({
-			columns: [table.approvedTenantId, table.approvedOutletId],
+			columns: [table.approvedOutletId, table.approvedTenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "pairing_requests_approved_outlet_id_approved_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -273,8 +275,8 @@ export const pairingAttempts = pgTable("pairing_attempts", {
 	outletId: uuid("outlet_id"),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_pairing_attempts_created").using("btree", table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
-	index("idx_pairing_attempts_ip_time").using("btree", table.action.asc().nullsLast().op("text_ops"), table.ipAddress.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("text_ops")),
+	index("idx_pairing_attempts_created").using("btree", table.createdAt.desc().nullsFirst()),
+	index("idx_pairing_attempts_ip_time").using("btree", table.action.asc().nullsLast(), table.ipAddress.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 ]);
 
 export const outlets = pgTable("outlets", {
@@ -284,6 +286,7 @@ export const outlets = pgTable("outlets", {
 	tradeName: text("trade_name").notNull(),
 	legalName: text("legal_name").notNull(),
 	outletType: outletType("outlet_type").default('DINE_IN').notNull(),
+	ownershipType: text("ownership_type").default('INDEPENDENT').notNull(),
 	setupCompletedAt: timestamp("setup_completed_at", { withTimezone: true }),
 	gstin: text(),
 	gstStateCode: text("gst_state_code"),
@@ -297,12 +300,13 @@ export const outlets = pgTable("outlets", {
 	phone: text().notNull(),
 	email: text("email"),
 	dayCutoffHour: smallint("day_cutoff_hour").default(4).notNull(),
+	configSchemaVersion: smallint("config_schema_version").default(1).notNull(),
 	isActive: boolean("is_active").default(true).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_outlets_gstin").using("btree", table.gstin.asc().nullsLast().op("text_ops")).where(sql`(gstin IS NOT NULL)`),
-	index("idx_outlets_tenant_id").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops")),
+	index("idx_outlets_gstin").using("btree", table.gstin.asc().nullsLast()).where(sql`(gstin IS NOT NULL)`),
+	index("idx_outlets_tenant_id").using("btree", table.tenantId.asc().nullsLast()),
 	foreignKey({
 			columns: [table.tenantId],
 			foreignColumns: [tenants.id],
@@ -317,6 +321,7 @@ export const outlets = pgTable("outlets", {
 	check("outlets_gstin_check", sql`(gstin IS NULL) OR (gstin ~ '^[0-9A-Z]{15}$'::text)`),
 	check("outlets_legal_name_check", sql`char_length(btrim(legal_name)) >= 1`),
 	check("outlets_outlet_code_check", sql`char_length(btrim(outlet_code)) >= 1`),
+	check("outlets_ownership_type_check", sql`ownership_type = ANY (ARRAY['INDEPENDENT'::text, 'COCO'::text, 'FOFO'::text, 'FICO'::text, 'COFO'::text, 'CENTRAL_KITCHEN'::text])`),
 	check("outlets_pan_number_check", sql`(pan_number IS NULL) OR (pan_number ~ '^[A-Z]{5}[0-9]{4}[A-Z]$'::text)`),
 	check("outlets_pincode_check", sql`pincode ~ '^[0-9]{6}$'::text`),
 	check("outlets_trade_name_check", sql`char_length(btrim(trade_name)) >= 1`),
@@ -338,10 +343,10 @@ export const outletLicenses = pgTable("outlet_licenses", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_outlet_licenses_status").using("btree", table.status.asc().nullsLast().op("enum_ops")),
-	index("idx_outlet_licenses_valid_until").using("btree", table.validUntil.asc().nullsLast().op("timestamptz_ops")).where(sql`(valid_until IS NOT NULL)`),
+	index("idx_outlet_licenses_status").using("btree", table.status.asc().nullsLast()),
+	index("idx_outlet_licenses_valid_until").using("btree", table.validUntil.asc().nullsLast()).where(sql`(valid_until IS NOT NULL)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "outlet_licenses_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -430,16 +435,16 @@ export const licenseTransactions = pgTable("license_transactions", {
 	reversesTransactionId: uuid("reverses_transaction_id"),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_license_transactions_batch").using("btree", table.paymentBatchId.asc().nullsLast().op("uuid_ops")).where(sql`(payment_batch_id IS NOT NULL)`),
-	index("idx_license_transactions_license").using("btree", table.outletLicenseId.asc().nullsLast().op("uuid_ops")),
-	index("idx_license_transactions_outlet").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_license_transactions_batch").using("btree", table.paymentBatchId.asc().nullsLast()).where(sql`(payment_batch_id IS NOT NULL)`),
+	index("idx_license_transactions_license").using("btree", table.outletLicenseId.asc().nullsLast()),
+	index("idx_license_transactions_outlet").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "license_transactions_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.outletLicenseId],
+			columns: [table.outletLicenseId, table.tenantId, table.outletId],
 			foreignColumns: [outletLicenses.id, outletLicenses.tenantId, outletLicenses.outletId],
 			name: "license_transactions_outlet_license_id_tenant_id_outlet_id_fkey"
 		}).onDelete("restrict"),
@@ -501,12 +506,13 @@ export const outletMasterStations = pgTable("outlet_master_stations", {
 	protocolVersion: integer("protocol_version"),
 	capabilities: jsonb().default([]).notNull(),
 	lastCompatStatus: text("last_compat_status"),
+	lanClientsSnapshot: jsonb("lan_clients_snapshot").default([]).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	uniqueIndex("idx_oms_active_pubkey").using("btree", table.devicePubkeyB64.asc().nullsLast().op("text_ops")).where(sql`((status = 'ACTIVE'::station_status) AND (device_pubkey_b64 IS NOT NULL))`),
+	uniqueIndex("idx_oms_active_pubkey").using("btree", table.devicePubkeyB64.asc().nullsLast()).where(sql`((status = 'ACTIVE'::station_status) AND (device_pubkey_b64 IS NOT NULL))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "outlet_master_stations_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -535,14 +541,14 @@ export const masterStationEvents = pgTable("master_station_events", {
 	reason: text(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_mse_outlet_created").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_mse_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
 			columns: [table.actorUserId],
 			foreignColumns: [users.id],
 			name: "master_station_events_actor_user_id_fkey"
 		}).onDelete("set null"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.stationId],
+			columns: [table.stationId, table.tenantId, table.outletId],
 			foreignColumns: [outletMasterStations.id, outletMasterStations.tenantId, outletMasterStations.outletId],
 			name: "master_station_events_station_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -598,6 +604,9 @@ export const outletSettings = pgTable("outlet_settings", {
 	invoiceNumberTemplate: text("invoice_number_template").default('INV/{FY}/{SEQ:5}').notNull(),
 	kotPrefix: text("kot_prefix").default('K').notNull(),
 	kotDailyReset: boolean("kot_daily_reset").default(true).notNull(),
+	kotCopies: smallint("kot_copies").default(1).notNull(),
+	specifiedPremises18pct: boolean("specified_premises_18pct").default(false).notNull(),
+	operationalConfig: jsonb("operational_config").default({}).notNull(),
 	sessionTtlHours: smallint("session_ttl_hours").default(12).notNull(),
 	kdsWarningMinutes: smallint("kds_warning_minutes").default(10).notNull(),
 	kdsOverdueMinutes: smallint("kds_overdue_minutes").default(20).notNull(),
@@ -622,6 +631,7 @@ export const outletSettings = pgTable("outlet_settings", {
 	inventoryBlindCount: boolean("inventory_blind_count").default(true).notNull(),
 	inventoryDefaultStorageAreas: jsonb("inventory_default_storage_areas").default(["Dry Store","Walk-in Cooler","Freezer","Kitchen Line","Bar","Packaging"]).notNull(),
 	inventoryAllowNegativeStock: boolean("inventory_allow_negative_stock").default(true).notNull(),
+	inventoryConfig: jsonb("inventory_config").default({}).notNull(),
 	inventoryEodLastRunDate: date("inventory_eod_last_run_date"),
 	priceAlertThresholdBps: integer("price_alert_threshold_bps").default(1000).notNull(),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
@@ -645,7 +655,8 @@ export const outletSettings = pgTable("outlet_settings", {
 	check("outlet_settings_discount_base_check", sql`discount_base = ANY (ARRAY['PRE_TAX'::text, 'POST_TAX'::text])`),
 	check("outlet_settings_gst_registration_type_check", sql`gst_registration_type = ANY (ARRAY['REGULAR'::text, 'COMPOSITION'::text, 'UNREGISTERED'::text])`),
 	check("outlet_settings_inventory_deduction_mode_check", sql`inventory_deduction_mode = ANY (ARRAY['ON_SALE_ASYNC'::text, 'EOD_THEORETICAL'::text, 'MANUAL_AUDIT_ONLY'::text])`),
-	check("outlet_settings_inventory_mode_check", sql`inventory_mode = ANY (ARRAY['DISABLED'::text, 'TRACKED'::text])`),
+	check("outlet_settings_inventory_mode_check", sql`inventory_mode = ANY (ARRAY['DISABLED'::text, 'SIMPLE_STOCK'::text, 'TRACKED'::text])`),
+	check("outlet_settings_kot_copies_check", sql`(kot_copies >= 1) AND (kot_copies <= 2)`),
 	check("outlet_settings_invoice_number_template_check", sql`(char_length(invoice_number_template) >= 1) AND (char_length(invoice_number_template) <= 64)`),
 	check("outlet_settings_kds_overdue_minutes_check", sql`(kds_overdue_minutes >= 1) AND (kds_overdue_minutes <= 1440)`),
 	check("outlet_settings_kds_warning_minutes_check", sql`(kds_warning_minutes >= 1) AND (kds_warning_minutes <= 1440)`),
@@ -665,6 +676,13 @@ export const orderChannels = pgTable("order_channels", {
 	requiresTable: boolean("requires_table").default(false).notNull(),
 	requiresAddress: boolean("requires_address").default(false).notNull(),
 	requiresPhone: boolean("requires_phone").default(false).notNull(),
+	requiresRider: boolean("requires_rider").default(false).notNull(),
+	paymentTimingOverride: text("payment_timing_override").default('INHERIT').notNull(),
+	kitchenHandlingHint: text("kitchen_handling_hint").default('NONE').notNull(),
+	taxSupplyType: text("tax_supply_type").default('RESTAURANT_SERVICE').notNull(),
+	autoApplyPackingCharges: boolean("auto_apply_packing_charges").default(false).notNull(),
+	channelShortPrefix: text("channel_short_prefix").default('').notNull(),
+	allowDiscounts: boolean("allow_discounts").default(true).notNull(),
 	isActive: boolean("is_active").default(true).notNull(),
 	displayOrder: smallint("display_order").default(0).notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -714,7 +732,7 @@ export const kitchenStations = pgTable("kitchen_stations", {
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "kitchen_stations_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -755,9 +773,9 @@ export const cookingInstructionPresets = pgTable("cooking_instruction_presets", 
 	isActive: boolean("is_active").default(true).notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_cooking_presets_tenant_outlet").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops"), table.outletId.asc().nullsLast().op("uuid_ops")),
+	index("idx_cooking_presets_tenant_outlet").using("btree", table.tenantId.asc().nullsLast(), table.outletId.asc().nullsLast()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "cooking_instruction_presets_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -785,10 +803,10 @@ export const userOutletAccess = pgTable("user_outlet_access", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_user_outlet_access_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops")),
-	index("idx_user_outlet_access_tenant").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops")),
+	index("idx_user_outlet_access_outlet").using("btree", table.outletId.asc().nullsLast()),
+	index("idx_user_outlet_access_tenant").using("btree", table.tenantId.asc().nullsLast()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "user_outlet_access_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -829,11 +847,11 @@ export const floorSections = pgTable("floor_sections", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_floor_sections_outlet").using("btree", table.outletId.asc().nullsLast().op("int2_ops"), table.displayOrder.asc().nullsLast().op("int2_ops")),
-	index("idx_floor_sections_outlet_active_order").using("btree", table.outletId.asc().nullsLast().op("bool_ops"), table.isActive.asc().nullsLast().op("int2_ops"), table.displayOrder.asc().nullsLast().op("uuid_ops")),
+	index("idx_floor_sections_outlet").using("btree", table.outletId.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
+	index("idx_floor_sections_outlet_active_order").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
 	uniqueIndex("idx_floor_sections_outlet_lower_name").using("btree", sql`outlet_id`, sql`lower(btrim(name))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "floor_sections_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -863,15 +881,15 @@ export const diningTables = pgTable("dining_tables", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_dining_tables_outlet_active_order").using("btree", table.outletId.asc().nullsLast().op("bool_ops"), table.isActive.asc().nullsLast().op("int2_ops"), table.displayOrder.asc().nullsLast().op("uuid_ops")),
-	index("idx_dining_tables_outlet_section").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.sectionId.asc().nullsLast().op("uuid_ops"), table.displayOrder.asc().nullsLast().op("uuid_ops")),
+	index("idx_dining_tables_outlet_active_order").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
+	index("idx_dining_tables_outlet_section").using("btree", table.outletId.asc().nullsLast(), table.sectionId.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "dining_tables_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.sectionId],
+			columns: [table.sectionId, table.tenantId, table.outletId],
 			foreignColumns: [floorSections.id, floorSections.tenantId, floorSections.outletId],
 			name: "dining_tables_section_id_tenant_id_outlet_id_fkey"
 		}).onDelete("restrict"),
@@ -888,16 +906,42 @@ export const diningTables = pgTable("dining_tables", {
 	check("dining_tables_version_check", sql`version >= 1`),
 ]);
 
-export const menuCategories = pgTable("menu_categories", {
+export const menuSchedules = pgTable("menu_schedules", {
 	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
 	tenantId: uuid("tenant_id").notNull(),
 	outletId: uuid("outlet_id").notNull(),
 	name: text().notNull(),
-	description: text().default('').notNull(),
-	imageUrl: text("image_url"),
-	defaultKitchenStation: text("default_kitchen_station"),
-	defaultGstRateBps: integer("default_gst_rate_bps"),
-	availabilitySchedule: jsonb("availability_schedule"),
+	windows: jsonb().default([]).notNull(),
+	isActive: boolean("is_active").default(true).notNull(),
+	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
+	version: bigint({ mode: "number" }).default(1).notNull(),
+	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_menu_schedules_outlet").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.name.asc().nullsLast()),
+	uniqueIndex("idx_menu_schedules_outlet_lower_name").using("btree", sql`outlet_id`, sql`lower(btrim(name))`).where(sql`(is_active = true)`),
+	foreignKey({
+			columns: [table.outletId, table.tenantId],
+			foreignColumns: [outlets.id, outlets.tenantId],
+			name: "menu_schedules_outlet_id_tenant_id_fkey"
+		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.tenantId],
+			foreignColumns: [tenants.id],
+			name: "menu_schedules_tenant_id_fkey"
+		}).onDelete("cascade"),
+	unique("menu_schedules_id_tenant_id_outlet_id_key").on(table.id, table.tenantId, table.outletId),
+	pgPolicy("menu_schedules_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+	check("menu_schedules_name_check", sql`(char_length(btrim(name)) >= 1) AND (char_length(btrim(name)) <= 64)`),
+	check("menu_schedules_version_check", sql`version >= 1`),
+]);
+
+export const variationTemplates = pgTable("variation_templates", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	department: text().default('Portion').notNull(),
+	name: text().notNull(),
 	displayOrder: smallint("display_order").default(1).notNull(),
 	isActive: boolean("is_active").default(true).notNull(),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
@@ -905,12 +949,53 @@ export const menuCategories = pgTable("menu_categories", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_menu_categories_outlet").using("btree", table.outletId.asc().nullsLast().op("int2_ops"), table.displayOrder.asc().nullsLast().op("uuid_ops")),
+	index("idx_variation_templates_outlet").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.department.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
+	uniqueIndex("idx_variation_templates_outlet_dept_name").using("btree", sql`outlet_id`, sql`lower(btrim(department))`, sql`lower(btrim(name))`).where(sql`(is_active = true)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
+			foreignColumns: [outlets.id, outlets.tenantId],
+			name: "variation_templates_outlet_id_tenant_id_fkey"
+		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.tenantId],
+			foreignColumns: [tenants.id],
+			name: "variation_templates_tenant_id_fkey"
+		}).onDelete("cascade"),
+	unique("variation_templates_id_tenant_id_outlet_id_key").on(table.id, table.tenantId, table.outletId),
+	pgPolicy("variation_templates_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+	check("variation_templates_department_check", sql`(char_length(btrim(department)) >= 1) AND (char_length(btrim(department)) <= 48)`),
+	check("variation_templates_name_check", sql`(char_length(btrim(name)) >= 1) AND (char_length(btrim(name)) <= 64)`),
+	check("variation_templates_version_check", sql`version >= 1`),
+]);
+
+export const menuCategories = pgTable("menu_categories", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	name: text().notNull(),
+	description: text().default('').notNull(),
+	imageUrl: text("image_url"),
+	scheduleId: uuid("schedule_id"),
+	defaultCourseCode: text("default_course_code"),
+	displayOrder: smallint("display_order").default(1).notNull(),
+	isActive: boolean("is_active").default(true).notNull(),
+	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
+	version: bigint({ mode: "number" }).default(1).notNull(),
+	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_menu_categories_outlet").using("btree", table.outletId.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
+	index("idx_menu_categories_schedule").using("btree", table.scheduleId.asc().nullsLast()).where(sql`(schedule_id IS NOT NULL)`),
+	foreignKey({
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "menu_categories_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.scheduleId, table.tenantId, table.outletId],
+			foreignColumns: [menuSchedules.id, menuSchedules.tenantId, menuSchedules.outletId],
+			name: "menu_categories_schedule_id_fkey"
+		}),
 	foreignKey({
 			columns: [table.tenantId],
 			foreignColumns: [tenants.id],
@@ -918,7 +1003,6 @@ export const menuCategories = pgTable("menu_categories", {
 		}).onDelete("cascade"),
 	unique("menu_categories_id_tenant_id_outlet_id_key").on(table.id, table.outletId, table.tenantId),
 	pgPolicy("menu_categories_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`  }),
-	check("menu_categories_default_gst_rate_bps_check", sql`(default_gst_rate_bps IS NULL) OR ((default_gst_rate_bps >= 0) AND (default_gst_rate_bps <= 10000))`),
 	check("menu_categories_name_check", sql`char_length(btrim(name)) >= 1`),
 	check("menu_categories_version_check", sql`version >= 1`),
 ]);
@@ -936,25 +1020,24 @@ export const menuItems = pgTable("menu_items", {
 	mrpMinor: bigint("mrp_minor", { mode: "number" }),
 	description: text().default('').notNull(),
 	imageUrl: text("image_url"),
-	itemKind: text("item_kind").default('PREPARED').notNull(),
 	dietaryType: text("dietary_type").default('VEG').notNull(),
-	tags: text().array().default([""]).notNull(),
-	orderTypes: text("order_types").array().default(["RAY['DINE_IN'::text", "'TAKEAWAY'::text", "'DELIVERY'::tex"]).notNull(),
+	tags: text().array().default([]).notNull(),
 	prepTimeMinutes: smallint("prep_time_minutes"),
 	allowDecimals: boolean("allow_decimals").default(false).notNull(),
-	unitLabel: text("unit_label").default('pcs').notNull(),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	basePriceMinor: bigint("base_price_minor", { mode: "number" }).default(0).notNull(),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	packingChargeMinor: bigint("packing_charge_minor", { mode: "number" }).default(0).notNull(),
 	packingChargeMode: text("packing_charge_mode").default('PER_ITEM').notNull(),
 	gstRateBps: integer("gst_rate_bps").default(500).notNull(),
+	taxRegime: text("tax_regime").default('GST').notNull(),
+	vatRateBps: integer("vat_rate_bps").default(0).notNull(),
+	liquorPegMl: smallint("liquor_peg_ml"),
 	isTaxInclusive: boolean("is_tax_inclusive"),
 	hsnSacCode: text("hsn_sac_code"),
 	kitchenStation: text("kitchen_station").default('KITCHEN').notNull(),
-	availabilitySchedule: jsonb("availability_schedule"),
+	scheduleId: uuid("schedule_id"),
 	hasVariations: boolean("has_variations").default(false).notNull(),
-	isFavorite: boolean("is_favorite").default(false).notNull(),
 	isDiscountable: boolean("is_discountable").default(true).notNull(),
 	isOpenPrice: boolean("is_open_price").default(false).notNull(),
 	isAvailable: boolean("is_available").default(true).notNull(),
@@ -967,23 +1050,28 @@ export const menuItems = pgTable("menu_items", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_menu_items_favorites").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.displayOrder.asc().nullsLast().op("int2_ops")).where(sql`((is_favorite = true) AND (is_active = true))`),
-	index("idx_menu_items_outlet_active_avail").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.isActive.asc().nullsLast().op("uuid_ops"), table.isAvailable.asc().nullsLast().op("uuid_ops")),
+	index("idx_menu_items_outlet_active_avail").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.isAvailable.asc().nullsLast()),
 	uniqueIndex("idx_menu_items_outlet_barcode").using("btree", sql`outlet_id`, sql`lower(barcode)`).where(sql`((barcode IS NOT NULL) AND (is_active = true))`),
-	index("idx_menu_items_outlet_cat").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.categoryId.asc().nullsLast().op("uuid_ops"), table.displayOrder.asc().nullsLast().op("uuid_ops")),
+	index("idx_menu_items_outlet_cat").using("btree", table.outletId.asc().nullsLast(), table.categoryId.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
 	uniqueIndex("idx_menu_items_outlet_short_code").using("btree", sql`outlet_id`, sql`lower(short_code)`).where(sql`((short_code IS NOT NULL) AND (is_active = true))`),
-	index("idx_menu_items_tags_gin").using("gin", table.tags.asc().nullsLast().op("array_ops")),
-	index("idx_menu_items_unavailable_expiry").using("btree", table.autoTurnOnAt.asc().nullsLast().op("timestamptz_ops")).where(sql`((is_available = false) AND (auto_turn_on_at IS NOT NULL))`),
+	index("idx_menu_items_schedule").using("btree", table.scheduleId.asc().nullsLast()).where(sql`(schedule_id IS NOT NULL)`),
+	index("idx_menu_items_tags_gin").using("gin", table.tags.asc().nullsLast()),
+	index("idx_menu_items_unavailable_expiry").using("btree", table.autoTurnOnAt.asc().nullsLast()).where(sql`((is_available = false) AND (auto_turn_on_at IS NOT NULL))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.categoryId],
+			columns: [table.categoryId, table.tenantId, table.outletId],
 			foreignColumns: [menuCategories.id, menuCategories.tenantId, menuCategories.outletId],
 			name: "menu_items_category_id_tenant_id_outlet_id_fkey"
 		}).onDelete("restrict"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "menu_items_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.scheduleId, table.tenantId, table.outletId],
+			foreignColumns: [menuSchedules.id, menuSchedules.tenantId, menuSchedules.outletId],
+			name: "menu_items_schedule_id_fkey"
+		}),
 	foreignKey({
 			columns: [table.tenantId],
 			foreignColumns: [tenants.id],
@@ -994,14 +1082,11 @@ export const menuItems = pgTable("menu_items", {
 	check("menu_items_base_price_minor_check", sql`base_price_minor >= 0`),
 	check("menu_items_dietary_type_check", sql`dietary_type = ANY (ARRAY['VEG'::text, 'NON_VEG'::text, 'EGG'::text])`),
 	check("menu_items_gst_rate_bps_check", sql`(gst_rate_bps >= 0) AND (gst_rate_bps <= 10000)`),
-	check("menu_items_item_kind_check", sql`item_kind = ANY (ARRAY['PREPARED'::text, 'PACKAGED'::text])`),
 	check("menu_items_mrp_minor_check", sql`(mrp_minor IS NULL) OR (mrp_minor >= 0)`),
 	check("menu_items_name_check", sql`char_length(btrim(name)) >= 1`),
-	check("menu_items_order_types_check", sql`cardinality(order_types) >= 1`),
 	check("menu_items_packing_charge_minor_check", sql`packing_charge_minor >= 0`),
 	check("menu_items_packing_charge_mode_check", sql`packing_charge_mode = ANY (ARRAY['PER_ITEM'::text, 'FLAT'::text])`),
 	check("menu_items_prep_time_minutes_check", sql`(prep_time_minutes IS NULL) OR ((prep_time_minutes >= 0) AND (prep_time_minutes <= 240))`),
-	check("menu_items_unit_label_check", sql`char_length(btrim(unit_label)) >= 1`),
 	check("menu_items_version_check", sql`version >= 1`),
 ]);
 
@@ -1010,6 +1095,8 @@ export const menuItemVariations = pgTable("menu_item_variations", {
 	tenantId: uuid("tenant_id").notNull(),
 	outletId: uuid("outlet_id").notNull(),
 	menuItemId: uuid("menu_item_id").notNull(),
+	templateId: uuid("template_id"),
+	department: text(),
 	name: text().notNull(),
 	shortCode: text("short_code"),
 	barcode: text(),
@@ -1021,6 +1108,7 @@ export const menuItemVariations = pgTable("menu_item_variations", {
 	packingChargeMinor: bigint("packing_charge_minor", { mode: "number" }),
 	gstRateBps: integer("gst_rate_bps"),
 	kitchenStation: text("kitchen_station"),
+	scheduleId: uuid("schedule_id"),
 	isDefault: boolean("is_default").default(false).notNull(),
 	isAvailable: boolean("is_available").default(true).notNull(),
 	autoTurnOnAt: timestamp("auto_turn_on_at", { withTimezone: true }),
@@ -1031,17 +1119,28 @@ export const menuItemVariations = pgTable("menu_item_variations", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_menu_item_variations_item").using("btree", table.menuItemId.asc().nullsLast().op("int2_ops"), table.displayOrder.asc().nullsLast().op("int2_ops")),
-	uniqueIndex("idx_menu_item_variations_one_default").using("btree", table.menuItemId.asc().nullsLast().op("uuid_ops")).where(sql`((is_default = true) AND (is_active = true))`),
-	index("idx_menu_item_variations_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops")),
+	index("idx_menu_item_variations_item").using("btree", table.menuItemId.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
+	uniqueIndex("idx_menu_item_variations_one_default").using("btree", table.menuItemId.asc().nullsLast()).where(sql`((is_default = true) AND (is_active = true))`),
+	index("idx_menu_item_variations_outlet").using("btree", table.outletId.asc().nullsLast()),
 	uniqueIndex("idx_menu_item_variations_outlet_barcode").using("btree", sql`outlet_id`, sql`lower(barcode)`).where(sql`((barcode IS NOT NULL) AND (is_active = true))`),
 	uniqueIndex("idx_menu_item_variations_outlet_short_code").using("btree", sql`outlet_id`, sql`lower(short_code)`).where(sql`((short_code IS NOT NULL) AND (is_active = true))`),
-	index("idx_menu_item_variations_unavailable_expiry").using("btree", table.autoTurnOnAt.asc().nullsLast().op("timestamptz_ops")).where(sql`((is_available = false) AND (auto_turn_on_at IS NOT NULL))`),
+	index("idx_menu_item_variations_schedule").using("btree", table.scheduleId.asc().nullsLast()).where(sql`(schedule_id IS NOT NULL)`),
+	index("idx_menu_item_variations_unavailable_expiry").using("btree", table.autoTurnOnAt.asc().nullsLast()).where(sql`((is_available = false) AND (auto_turn_on_at IS NOT NULL))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.menuItemId],
+			columns: [table.menuItemId, table.tenantId, table.outletId],
 			foreignColumns: [menuItems.id, menuItems.tenantId, menuItems.outletId],
 			name: "menu_item_variations_menu_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.scheduleId, table.tenantId, table.outletId],
+			foreignColumns: [menuSchedules.id, menuSchedules.tenantId, menuSchedules.outletId],
+			name: "menu_item_variations_schedule_id_fkey"
+		}),
+	foreignKey({
+			columns: [table.templateId, table.tenantId, table.outletId],
+			foreignColumns: [variationTemplates.id, variationTemplates.tenantId, variationTemplates.outletId],
+			name: "menu_item_variations_template_id_fkey"
+		}),
 	foreignKey({
 			columns: [table.tenantId],
 			foreignColumns: [tenants.id],
@@ -1062,19 +1161,23 @@ export const addonGroups = pgTable("addon_groups", {
 	tenantId: uuid("tenant_id").notNull(),
 	outletId: uuid("outlet_id").notNull(),
 	name: text().notNull(),
+	description: text().default('').notNull(),
 	isRequired: boolean("is_required").default(false).notNull(),
+	minChoices: smallint("min_choices").default(0).notNull(),
 	maxChoices: smallint("max_choices"),
 	allowRepeat: boolean("allow_repeat").default(false).notNull(),
+	maxQtyPerOption: smallint("max_qty_per_option"),
+	displayOrder: smallint("display_order").default(1).notNull(),
 	isActive: boolean("is_active").default(true).notNull(),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	version: bigint({ mode: "number" }).default(1).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_addon_groups_outlet").using("btree", table.outletId.asc().nullsLast().op("text_ops"), table.name.asc().nullsLast().op("text_ops")),
+	index("idx_addon_groups_outlet").using("btree", table.outletId.asc().nullsLast(), table.name.asc().nullsLast()),
 	uniqueIndex("idx_addon_groups_outlet_lower_name").using("btree", sql`outlet_id`, sql`lower(btrim(name))`).where(sql`(is_active = true)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "addon_groups_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1086,6 +1189,9 @@ export const addonGroups = pgTable("addon_groups", {
 	unique("addon_groups_id_tenant_id_outlet_id_key").on(table.id, table.outletId, table.tenantId),
 	pgPolicy("addon_groups_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`  }),
 	check("addon_groups_max_choices_check", sql`(max_choices IS NULL) OR (max_choices >= 1)`),
+	check("addon_groups_max_qty_per_option_check", sql`(max_qty_per_option IS NULL) OR ((max_qty_per_option >= 1) AND (max_qty_per_option <= 50))`),
+	check("addon_groups_min_choices_check", sql`min_choices >= 0`),
+	check("addon_groups_min_max_choices_check", sql`(max_choices IS NULL) OR (min_choices <= max_choices)`),
 	check("addon_groups_name_check", sql`char_length(btrim(name)) >= 1`),
 	check("addon_groups_version_check", sql`version >= 1`),
 ]);
@@ -1096,6 +1202,7 @@ export const addonOptions = pgTable("addon_options", {
 	outletId: uuid("outlet_id").notNull(),
 	addonGroupId: uuid("addon_group_id").notNull(),
 	name: text().notNull(),
+	shortCode: text("short_code"),
 	dietaryType: text("dietary_type").default('VEG').notNull(),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	priceMinor: bigint("price_minor", { mode: "number" }).default(0).notNull(),
@@ -1109,12 +1216,12 @@ export const addonOptions = pgTable("addon_options", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_addon_options_group").using("btree", table.addonGroupId.asc().nullsLast().op("int2_ops"), table.displayOrder.asc().nullsLast().op("uuid_ops")),
+	index("idx_addon_options_group").using("btree", table.addonGroupId.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
 	uniqueIndex("idx_addon_options_group_lower_name").using("btree", sql`addon_group_id`, sql`lower(btrim(name))`).where(sql`(is_active = true)`),
-	index("idx_addon_options_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops")),
-	index("idx_addon_options_unavailable_expiry").using("btree", table.autoTurnOnAt.asc().nullsLast().op("timestamptz_ops")).where(sql`((is_available = false) AND (auto_turn_on_at IS NOT NULL))`),
+	index("idx_addon_options_outlet").using("btree", table.outletId.asc().nullsLast()),
+	index("idx_addon_options_unavailable_expiry").using("btree", table.autoTurnOnAt.asc().nullsLast()).where(sql`((is_available = false) AND (auto_turn_on_at IS NOT NULL))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.addonGroupId],
+			columns: [table.addonGroupId, table.tenantId, table.outletId],
 			foreignColumns: [addonGroups.id, addonGroups.tenantId, addonGroups.outletId],
 			name: "addon_options_addon_group_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -1138,24 +1245,27 @@ export const menuItemAddonGroups = pgTable("menu_item_addon_groups", {
 	menuItemId: uuid("menu_item_id").notNull(),
 	menuItemVariationId: uuid("menu_item_variation_id"),
 	addonGroupId: uuid("addon_group_id").notNull(),
+	minChoicesOverride: smallint("min_choices_override"),
+	maxChoicesOverride: smallint("max_choices_override"),
+	allowRepeatOverride: boolean("allow_repeat_override"),
 	displayOrder: smallint("display_order").default(1).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_menu_item_addon_groups_group").using("btree", table.addonGroupId.asc().nullsLast().op("uuid_ops")),
-	index("idx_menu_item_addon_groups_item").using("btree", table.menuItemId.asc().nullsLast().op("int2_ops"), table.displayOrder.asc().nullsLast().op("int2_ops")),
-	uniqueIndex("idx_menu_item_addon_groups_unique").using("btree", sql`menu_item_id`, sql`COALESCE(menu_item_variation_id, '00000000-0000-0000-0000-00000`, sql`addon_group_id`),
+	index("idx_menu_item_addon_groups_group").using("btree", table.addonGroupId.asc().nullsLast()),
+	index("idx_menu_item_addon_groups_item").using("btree", table.menuItemId.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
+	uniqueIndex("idx_menu_item_addon_groups_unique").using("btree", sql`menu_item_id`, sql`COALESCE(menu_item_variation_id, '00000000-0000-0000-0000-000000000000'::uuid)`, sql`addon_group_id`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.addonGroupId],
+			columns: [table.addonGroupId, table.tenantId, table.outletId],
 			foreignColumns: [addonGroups.id, addonGroups.tenantId, addonGroups.outletId],
 			name: "menu_item_addon_groups_addon_group_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.menuItemId],
+			columns: [table.menuItemId, table.tenantId, table.outletId],
 			foreignColumns: [menuItems.id, menuItems.tenantId, menuItems.outletId],
 			name: "menu_item_addon_groups_menu_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.menuItemVariationId],
+			columns: [table.menuItemVariationId, table.tenantId, table.outletId],
 			foreignColumns: [menuItemVariations.id, menuItemVariations.tenantId, menuItemVariations.outletId],
 			name: "menu_item_addon_groups_menu_item_variation_id_tenant_id_ou_fkey"
 		}).onDelete("cascade"),
@@ -1165,6 +1275,9 @@ export const menuItemAddonGroups = pgTable("menu_item_addon_groups", {
 			name: "menu_item_addon_groups_tenant_id_fkey"
 		}).onDelete("cascade"),
 	pgPolicy("menu_item_addon_groups_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`  }),
+	check("menu_item_addon_groups_max_override_check", sql`(max_choices_override IS NULL) OR (max_choices_override >= 1)`),
+	check("menu_item_addon_groups_min_max_override_check", sql`(min_choices_override IS NULL) OR (max_choices_override IS NULL) OR (min_choices_override <= max_choices_override)`),
+	check("menu_item_addon_groups_min_override_check", sql`(min_choices_override IS NULL) OR (min_choices_override >= 0)`),
 ]);
 
 export const menuItemPriceOverrides = pgTable("menu_item_price_overrides", {
@@ -1176,25 +1289,27 @@ export const menuItemPriceOverrides = pgTable("menu_item_price_overrides", {
 	sectionId: uuid("section_id"),
 	channelCode: text("channel_code"),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
-	priceMinor: bigint("price_minor", { mode: "number" }).notNull(),
+	priceMinor: bigint("price_minor", { mode: "number" }),
+	isVisible: boolean("is_visible").default(true).notNull(),
+	version: bigint({ mode: "number" }).default(1).notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_menu_item_price_overrides_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.menuItemId.asc().nullsLast().op("uuid_ops")),
-	index("idx_menu_item_price_overrides_section").using("btree", table.sectionId.asc().nullsLast().op("uuid_ops")).where(sql`(section_id IS NOT NULL)`),
-	uniqueIndex("idx_menu_item_price_overrides_unique").using("btree", sql`outlet_id`, sql`menu_item_id`, sql`COALESCE(menu_item_variation_id, '00000000-0000-0000-0000-00000`, sql`COALESCE(section_id, '00000000-0000-0000-0000-000000000000'::uu`, sql`COALESCE(channel_code, ''::text)`),
-	index("idx_menu_item_price_overrides_var").using("btree", table.menuItemVariationId.asc().nullsLast().op("uuid_ops")).where(sql`(menu_item_variation_id IS NOT NULL)`),
+	index("idx_menu_item_price_overrides_outlet").using("btree", table.outletId.asc().nullsLast(), table.menuItemId.asc().nullsLast()),
+	index("idx_menu_item_price_overrides_section").using("btree", table.sectionId.asc().nullsLast()).where(sql`(section_id IS NOT NULL)`),
+	uniqueIndex("idx_menu_item_price_overrides_unique").using("btree", sql`outlet_id`, sql`menu_item_id`, sql`COALESCE(menu_item_variation_id, '00000000-0000-0000-0000-000000000000'::uuid)`, sql`COALESCE(section_id, '00000000-0000-0000-0000-000000000000'::uuid)`, sql`COALESCE(channel_code, ''::text)`),
+	index("idx_menu_item_price_overrides_var").using("btree", table.menuItemVariationId.asc().nullsLast()).where(sql`(menu_item_variation_id IS NOT NULL)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.menuItemId],
+			columns: [table.menuItemId, table.tenantId, table.outletId],
 			foreignColumns: [menuItems.id, menuItems.tenantId, menuItems.outletId],
 			name: "menu_item_price_overrides_menu_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.menuItemVariationId],
+			columns: [table.menuItemVariationId, table.tenantId, table.outletId],
 			foreignColumns: [menuItemVariations.id, menuItemVariations.tenantId, menuItemVariations.outletId],
 			name: "menu_item_price_overrides_menu_item_variation_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.sectionId],
+			columns: [table.sectionId, table.tenantId, table.outletId],
 			foreignColumns: [floorSections.id, floorSections.tenantId, floorSections.outletId],
 			name: "menu_item_price_overrides_section_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -1206,7 +1321,9 @@ export const menuItemPriceOverrides = pgTable("menu_item_price_overrides", {
 	pgPolicy("menu_item_price_overrides_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`  }),
 	check("menu_item_price_overrides_channel_code_check", sql`(channel_code IS NULL) OR (channel_code = upper(channel_code))`),
 	check("menu_item_price_overrides_check", sql`(section_id IS NOT NULL) OR (channel_code IS NOT NULL)`),
-	check("menu_item_price_overrides_price_minor_check", sql`price_minor >= 0`),
+	check("menu_item_price_overrides_price_minor_check", sql`(price_minor IS NULL) OR (price_minor >= 0)`),
+	check("menu_item_price_overrides_non_noop_check", sql`(price_minor IS NOT NULL) OR (is_visible = false)`),
+	check("menu_item_price_overrides_version_check", sql`version >= 1`),
 ]);
 
 export const discounts = pgTable("discounts", {
@@ -1221,18 +1338,17 @@ export const discounts = pgTable("discounts", {
 	maxDiscountMinor: bigint("max_discount_minor", { mode: "number" }),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	minOrderMinor: bigint("min_order_minor", { mode: "number" }).default(0).notNull(),
-	orderTypes: text("order_types").array().default(["RAY['DINE_IN'::text", "'TAKEAWAY'::text", "'DELIVERY'::tex"]).notNull(),
+	orderTypes: text("order_types").array().default(sql`ARRAY['DINE_IN'::text, 'TAKEAWAY'::text, 'DELIVERY'::text]`).notNull(),
 	schedule: jsonb(),
-	requiresManagerApproval: boolean("requires_manager_approval").default(false).notNull(),
 	isActive: boolean("is_active").default(true).notNull(),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	version: bigint({ mode: "number" }).default(1).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_discounts_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.isActive.asc().nullsLast().op("text_ops"), table.name.asc().nullsLast().op("text_ops")),
+	index("idx_discounts_outlet").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.name.asc().nullsLast()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "discounts_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1270,9 +1386,9 @@ export const customers = pgTable("customers", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_customers_outlet_phone").using("btree", table.outletId.asc().nullsLast().op("text_ops"), table.phone.asc().nullsLast().op("text_ops")),
+	index("idx_customers_outlet_phone").using("btree", table.outletId.asc().nullsLast(), table.phone.asc().nullsLast()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "customers_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1301,9 +1417,9 @@ export const customerLedgerEntries = pgTable("customer_ledger_entries", {
 	createdByName: text("created_by_name").default('').notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_customer_ledger_entries_customer").using("btree", table.customerId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_customer_ledger_entries_customer").using("btree", table.customerId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.customerId],
+			columns: [table.customerId, table.tenantId, table.outletId],
 			foreignColumns: [customers.id, customers.tenantId, customers.outletId],
 			name: "customer_ledger_entries_customer_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -1331,9 +1447,9 @@ export const reservations = pgTable("reservations", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_reservations_outlet_time").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.reservedFor.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_reservations_outlet_time").using("btree", table.outletId.asc().nullsLast(), table.reservedFor.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "reservations_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1361,9 +1477,9 @@ export const waitlistEntries = pgTable("waitlist_entries", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_waitlist_outlet_status").using("btree", table.outletId.asc().nullsLast().op("text_ops"), table.status.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_waitlist_outlet_status").using("btree", table.outletId.asc().nullsLast(), table.status.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "waitlist_entries_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1384,6 +1500,15 @@ export const orders = pgTable("orders", {
 	outletId: uuid("outlet_id").notNull(),
 	stationId: uuid("station_id"),
 	orderNumber: text("order_number").notNull(),
+	tokenNumber: text("token_number"),
+	tokenDate: date("token_date"),
+	tabLabel: text("tab_label"),
+	guestCount: smallint("guest_count"),
+	scheduledFor: timestamp("scheduled_for", { withTimezone: true }),
+	depositMinor: bigint("deposit_minor", { mode: "number" }).default(0).notNull(),
+	virtualBrandId: uuid("virtual_brand_id"),
+	advanceNotes: text("advance_notes").default('').notNull(),
+	advanceStatus: text("advance_status").default('NONE').notNull(),
 	orderChannelCode: text("order_channel_code").default('DINE_IN').notNull(),
 	tableId: uuid("table_id"),
 	tableCode: text("table_code"),
@@ -1408,11 +1533,11 @@ export const orders = pgTable("orders", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_orders_customer").using("btree", table.customerId.asc().nullsLast().op("uuid_ops")).where(sql`(customer_id IS NOT NULL)`),
-	index("idx_orders_outlet_status").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.status.asc().nullsLast().op("text_ops"), table.updatedAt.desc().nullsFirst().op("uuid_ops")),
-	index("idx_orders_table_active").using("btree", table.tableId.asc().nullsLast().op("uuid_ops")).where(sql`((table_id IS NOT NULL) AND (status = ANY (ARRAY['HOLD'::text, 'OPEN'::text, 'BILLED'::text])))`),
+	index("idx_orders_customer").using("btree", table.customerId.asc().nullsLast()).where(sql`(customer_id IS NOT NULL)`),
+	index("idx_orders_outlet_status").using("btree", table.outletId.asc().nullsLast(), table.status.asc().nullsLast(), table.updatedAt.desc().nullsFirst()),
+	index("idx_orders_table_active").using("btree", table.tableId.asc().nullsLast()).where(sql`((table_id IS NOT NULL) AND (status = ANY (ARRAY['HOLD'::text, 'OPEN'::text, 'BILLED'::text])))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "orders_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1426,6 +1551,7 @@ export const orders = pgTable("orders", {
 			foreignColumns: [tenants.id],
 			name: "orders_tenant_id_fkey"
 		}).onDelete("cascade"),
+	index("idx_orders_outlet_token_date").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.tokenDate.asc().nullsLast().op("date_ops"), table.tokenNumber.asc().nullsLast().op("text_ops")).where(sql`(token_number IS NOT NULL)`),
 	unique("orders_outlet_id_order_number_key").on(table.orderNumber, table.outletId),
 	unique("orders_id_tenant_id_outlet_id_key").on(table.id, table.outletId, table.tenantId),
 	pgPolicy("orders_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`  }),
@@ -1461,19 +1587,22 @@ export const orderItems = pgTable("order_items", {
 	note: text().default('').notNull(),
 	isComplimentary: boolean("is_complimentary").default(false).notNull(),
 	kitchenStatus: text("kitchen_status").default('STAGED').notNull(),
+	courseCode: text("course_code"),
+	fireStatus: text("fire_status").default('IMMEDIATE').notNull(),
+	seatNumber: smallint("seat_number"),
 	voidReason: text("void_reason"),
 	approvedByName: text("approved_by_name"),
 	kotId: uuid("kot_id"),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_order_items_kot").using("btree", table.kotId.asc().nullsLast().op("uuid_ops")).where(sql`(kot_id IS NOT NULL)`),
-	index("idx_order_items_menu_item").using("btree", table.menuItemId.asc().nullsLast().op("uuid_ops")).where(sql`(menu_item_id IS NOT NULL)`),
-	index("idx_order_items_order").using("btree", table.orderId.asc().nullsLast().op("uuid_ops")),
-	index("idx_order_items_outlet_created").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
-	index("idx_order_items_outlet_leakage").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")).where(sql`((kitchen_status = 'VOID'::text) OR (is_complimentary = true))`),
+	index("idx_order_items_kot").using("btree", table.kotId.asc().nullsLast()).where(sql`(kot_id IS NOT NULL)`),
+	index("idx_order_items_menu_item").using("btree", table.menuItemId.asc().nullsLast()).where(sql`(menu_item_id IS NOT NULL)`),
+	index("idx_order_items_order").using("btree", table.orderId.asc().nullsLast()),
+	index("idx_order_items_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	index("idx_order_items_outlet_leakage").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()).where(sql`((kitchen_status = 'VOID'::text) OR (is_complimentary = true))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.orderId],
+			columns: [table.orderId, table.tenantId, table.outletId],
 			foreignColumns: [orders.id, orders.tenantId, orders.outletId],
 			name: "order_items_order_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -1506,12 +1635,12 @@ export const kitchenOrderTickets = pgTable("kitchen_order_tickets", {
 	createdByName: text("created_by_name").default('').notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_kot_active_status").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.kitchenStatus.asc().nullsLast().op("text_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")).where(sql`(kitchen_status = ANY (ARRAY['PENDING'::text, 'PREPARING'::text, 'READY'::text]))`),
-	index("idx_kot_order").using("btree", table.orderId.asc().nullsLast().op("uuid_ops")),
-	index("idx_kot_outlet_created").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
-	index("idx_kot_station_status").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.stationCode.asc().nullsLast().op("uuid_ops"), table.kitchenStatus.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")).where(sql`(kitchen_status = ANY (ARRAY['PENDING'::text, 'PREPARING'::text, 'READY'::text]))`),
+	index("idx_kot_active_status").using("btree", table.outletId.asc().nullsLast(), table.kitchenStatus.asc().nullsLast(), table.createdAt.desc().nullsFirst()).where(sql`(kitchen_status = ANY (ARRAY['PENDING'::text, 'PREPARING'::text, 'READY'::text]))`),
+	index("idx_kot_order").using("btree", table.orderId.asc().nullsLast()),
+	index("idx_kot_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	index("idx_kot_station_status").using("btree", table.outletId.asc().nullsLast(), table.stationCode.asc().nullsLast(), table.kitchenStatus.asc().nullsLast(), table.createdAt.desc().nullsFirst()).where(sql`(kitchen_status = ANY (ARRAY['PENDING'::text, 'PREPARING'::text, 'READY'::text]))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.orderId],
+			columns: [table.orderId, table.tenantId, table.outletId],
 			foreignColumns: [orders.id, orders.tenantId, orders.outletId],
 			name: "kitchen_order_tickets_order_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -1564,25 +1693,32 @@ export const invoices = pgTable("invoices", {
 	refundReason: text("refund_reason"),
 	reprintCount: integer("reprint_count").default(0).notNull(),
 	originalPrintedAt: timestamp("original_printed_at", { withTimezone: true }),
+	zReportId: uuid("z_report_id"),
 	createdByName: text("created_by_name").default('').notNull(),
 	sourceAppVersion: text("source_app_version"),
 	sourceProtocolVersion: integer("source_protocol_version"),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_invoices_customer").using("btree", table.customerId.asc().nullsLast().op("uuid_ops")).where(sql`(customer_id IS NOT NULL)`),
-	uniqueIndex("idx_invoices_one_active_per_order").using("btree", table.orderId.asc().nullsLast().op("uuid_ops")).where(sql`((status <> 'CANCELLED'::text) AND (invoice_type <> 'CREDIT_NOTE'::text))`),
-	index("idx_invoices_order").using("btree", table.orderId.asc().nullsLast().op("uuid_ops")),
-	index("idx_invoices_original_invoice").using("btree", table.originalInvoiceId.asc().nullsLast().op("uuid_ops")).where(sql`(original_invoice_id IS NOT NULL)`),
-	index("idx_invoices_outlet_active_created").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops"), table.grandTotalMinor.asc().nullsLast().op("uuid_ops"), table.taxMinor.asc().nullsLast().op("uuid_ops"), table.discountMinor.asc().nullsLast().op("timestamptz_ops"), table.chargesMinor.asc().nullsLast().op("timestamptz_ops"), table.supplyType.asc().nullsLast().op("timestamptz_ops")).where(sql`(status <> 'CANCELLED'::text)`),
-	index("idx_invoices_outlet_created").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_invoices_customer").using("btree", table.customerId.asc().nullsLast()).where(sql`(customer_id IS NOT NULL)`),
+	uniqueIndex("idx_invoices_one_active_per_order").using("btree", table.orderId.asc().nullsLast()).where(sql`((status <> 'CANCELLED'::text) AND (invoice_type <> 'CREDIT_NOTE'::text))`),
+	index("idx_invoices_order").using("btree", table.orderId.asc().nullsLast()),
+	index("idx_invoices_original_invoice").using("btree", table.originalInvoiceId.asc().nullsLast()).where(sql`(original_invoice_id IS NOT NULL)`),
+	index("idx_invoices_outlet_active_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst(), table.grandTotalMinor.asc().nullsLast(), table.taxMinor.asc().nullsLast(), table.discountMinor.asc().nullsLast(), table.chargesMinor.asc().nullsLast(), table.supplyType.asc().nullsLast()).where(sql`(status <> 'CANCELLED'::text)`),
+	index("idx_invoices_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	index("idx_invoices_z_report").using("btree", table.zReportId.asc().nullsLast()).where(sql`(z_report_id IS NOT NULL)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.orderId],
+			columns: [table.zReportId],
+			foreignColumns: [dayEndReports.id],
+			name: "invoices_z_report_id_fkey"
+		}).onDelete("set null"),
+	foreignKey({
+			columns: [table.orderId, table.tenantId, table.outletId],
 			foreignColumns: [orders.id, orders.tenantId, orders.outletId],
 			name: "invoices_order_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.originalInvoiceId],
+			columns: [table.originalInvoiceId, table.tenantId, table.outletId],
 			foreignColumns: [table.id, table.tenantId, table.outletId],
 			name: "invoices_original_invoice_id_tenant_id_outlet_id_fkey"
 		}).onDelete("restrict"),
@@ -1602,7 +1738,7 @@ export const invoices = pgTable("invoices", {
 	check("invoices_paid_minor_check", sql`paid_minor >= 0`),
 	check("invoices_refunded_minor_check", sql`refunded_minor >= 0`),
 	check("invoices_reprint_count_check", sql`reprint_count >= 0`),
-	check("invoices_status_check", sql`status = ANY (ARRAY['UNPAID'::text, 'PARTIAL'::text, 'PAID'::text, 'CANCELLED'::text])`),
+	check("invoices_status_check", sql`status = ANY (ARRAY['UNPAID'::text, 'PARTIAL'::text, 'PAID'::text, 'REFUNDED'::text, 'CANCELLED'::text])`),
 	check("invoices_subtotal_minor_check", sql`subtotal_minor >= 0`),
 	check("invoices_supply_type_check", sql`supply_type = ANY (ARRAY['B2C'::text, 'B2B'::text])`),
 	check("invoices_tax_minor_check", sql`tax_minor >= 0`),
@@ -1630,16 +1766,16 @@ export const payments = pgTable("payments", {
 	sourceProtocolVersion: integer("source_protocol_version"),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_payments_invoice").using("btree", table.invoiceId.asc().nullsLast().op("uuid_ops")),
-	index("idx_payments_order").using("btree", table.orderId.asc().nullsLast().op("uuid_ops")),
-	index("idx_payments_outlet_created").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_payments_invoice").using("btree", table.invoiceId.asc().nullsLast()),
+	index("idx_payments_order").using("btree", table.orderId.asc().nullsLast()),
+	index("idx_payments_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.invoiceId],
+			columns: [table.invoiceId, table.tenantId, table.outletId],
 			foreignColumns: [invoices.id, invoices.tenantId, invoices.outletId],
 			name: "payments_invoice_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.orderId],
+			columns: [table.orderId, table.tenantId, table.outletId],
 			foreignColumns: [orders.id, orders.tenantId, orders.outletId],
 			name: "payments_order_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -1674,10 +1810,10 @@ export const syncEventReceipts = pgTable("sync_event_receipts", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_sync_event_receipts_dead_letter").using("btree", table.tenantId.asc().nullsLast().op("timestamptz_ops"), table.outletId.asc().nullsLast().op("uuid_ops"), table.updatedAt.desc().nullsFirst().op("uuid_ops")).where(sql`(status = 'DEAD_LETTER'::text)`),
-	index("idx_sync_event_receipts_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_sync_event_receipts_dead_letter").using("btree", table.tenantId.asc().nullsLast(), table.outletId.asc().nullsLast(), table.updatedAt.desc().nullsFirst()).where(sql`(status = 'DEAD_LETTER'::text)`),
+	index("idx_sync_event_receipts_outlet").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "sync_event_receipts_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1711,10 +1847,10 @@ export const posAuditLogs = pgTable("pos_audit_logs", {
 	sourceProtocolVersion: integer("source_protocol_version"),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_pos_audit_logs_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
-	index("idx_pos_audit_logs_tenant_action_time").using("btree", table.tenantId.asc().nullsLast().op("timestamptz_ops"), table.action.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_pos_audit_logs_outlet").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	index("idx_pos_audit_logs_tenant_action_time").using("btree", table.tenantId.asc().nullsLast(), table.action.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "pos_audit_logs_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1746,11 +1882,11 @@ export const cashShifts = pgTable("cash_shifts", {
 	openedAt: timestamp("opened_at", { withTimezone: true }).defaultNow().notNull(),
 	closedAt: timestamp("closed_at", { withTimezone: true }),
 }, (table) => [
-	uniqueIndex("idx_cash_shifts_one_open_per_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops")).where(sql`(status = 'OPEN'::text)`),
-	index("idx_cash_shifts_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.openedAt.desc().nullsFirst().op("uuid_ops")),
-	index("idx_cash_shifts_outlet_closed").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.closedAt.desc().nullsFirst().op("timestamptz_ops")).where(sql`(status = 'CLOSED'::text)`),
+	uniqueIndex("idx_cash_shifts_one_open_per_outlet").using("btree", table.outletId.asc().nullsLast()).where(sql`(status = 'OPEN'::text)`),
+	index("idx_cash_shifts_outlet").using("btree", table.outletId.asc().nullsLast(), table.openedAt.desc().nullsFirst()),
+	index("idx_cash_shifts_outlet_closed").using("btree", table.outletId.asc().nullsLast(), table.closedAt.desc().nullsFirst()).where(sql`(status = 'CLOSED'::text)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "cash_shifts_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1791,10 +1927,10 @@ export const dayEndReports = pgTable("day_end_reports", {
 	closedByName: text("closed_by_name").default('').notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_day_end_reports_outlet").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
-	index("idx_day_end_reports_outlet_bdate").using("btree", table.outletId.asc().nullsLast().op("date_ops"), table.businessDate.desc().nullsFirst().op("date_ops")),
+	index("idx_day_end_reports_outlet").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	index("idx_day_end_reports_outlet_bdate").using("btree", table.outletId.asc().nullsLast(), table.businessDate.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "day_end_reports_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1811,18 +1947,24 @@ export const suppliers = pgTable("suppliers", {
 	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
 	tenantId: uuid("tenant_id").notNull(),
 	name: text().notNull(),
+	thirdPartyType: text("third_party_type").default('SUPPLIER').notNull(),
 	contactPerson: text("contact_person").default('').notNull(),
 	phone: text().default('').notNull(),
 	email: text("email"),
 	gstin: text(),
+	panNumber: text("pan_number"),
+	bankDetails: jsonb("bank_details"),
 	address: text().default('').notNull(),
 	paymentTermsDays: integer("payment_terms_days").default(0).notNull(),
+	leadTimeDays: smallint("lead_time_days").default(0).notNull(),
+	creditLimitMinor: bigint("credit_limit_minor", { mode: "number" }).default(0).notNull(),
+	linkedOutletId: uuid("linked_outlet_id"),
 	notes: text().default('').notNull(),
 	isActive: boolean("is_active").default(true).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_suppliers_tenant_active").using("btree", table.tenantId.asc().nullsLast().op("text_ops"), table.isActive.asc().nullsLast().op("uuid_ops"), table.name.asc().nullsLast().op("uuid_ops")),
+	index("idx_suppliers_tenant_active").using("btree", table.tenantId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.name.asc().nullsLast()),
 	uniqueIndex("idx_suppliers_tenant_name").using("btree", sql`tenant_id`, sql`lower(name)`).where(sql`(is_active = true)`),
 	foreignKey({
 			columns: [table.tenantId],
@@ -1834,6 +1976,10 @@ export const suppliers = pgTable("suppliers", {
 	check("suppliers_gstin_check", sql`(gstin IS NULL) OR (gstin ~ '^[0-9A-Z]{15}$'::text)`),
 	check("suppliers_name_check", sql`char_length(btrim(name)) >= 1`),
 	check("suppliers_payment_terms_days_check", sql`(payment_terms_days >= 0) AND (payment_terms_days <= 365)`),
+	check("suppliers_third_party_type_check", sql`third_party_type = ANY (ARRAY['SUPPLIER'::text, 'BUYER'::text, 'CENTRAL_KITCHEN'::text, 'FRANCHISE'::text, 'OTHER'::text])`),
+	check("suppliers_pan_number_check", sql`(pan_number IS NULL) OR (pan_number ~ '^[A-Z]{5}[0-9]{4}[A-Z]$'::text)`),
+	check("suppliers_lead_time_days_check", sql`(lead_time_days >= 0) AND (lead_time_days <= 365)`),
+	check("suppliers_credit_limit_minor_check", sql`credit_limit_minor >= 0`),
 ]);
 
 export const inventoryItems = pgTable("inventory_items", {
@@ -1841,11 +1987,15 @@ export const inventoryItems = pgTable("inventory_items", {
 	tenantId: uuid("tenant_id").notNull(),
 	outletId: uuid("outlet_id").notNull(),
 	sku: text(),
+	barcode: text(),
 	name: text().notNull(),
 	category: text().default('General').notNull(),
+	department: text(),
 	storageArea: text("storage_area").default('General').notNull(),
 	sortOrder: integer("sort_order").default(0).notNull(),
 	itemClass: text("item_class").default('RAW').notNull(),
+	isSellableRaw: boolean("is_sellable_raw").default(false).notNull(),
+	notes: text().default('').notNull(),
 	baseUnitCode: text("base_unit_code").default('g').notNull(),
 	hsnCode: text("hsn_code"),
 	gstRateBps: integer("gst_rate_bps").default(0).notNull(),
@@ -1871,15 +2021,15 @@ export const inventoryItems = pgTable("inventory_items", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_inventory_items_outlet_active").using("btree", table.outletId.asc().nullsLast().op("text_ops"), table.isActive.asc().nullsLast().op("bool_ops"), table.itemClass.asc().nullsLast().op("text_ops"), table.category.asc().nullsLast().op("uuid_ops"), table.name.asc().nullsLast().op("uuid_ops")),
+	index("idx_inventory_items_outlet_active").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.itemClass.asc().nullsLast(), table.category.asc().nullsLast(), table.name.asc().nullsLast()),
 	uniqueIndex("idx_inventory_items_outlet_name").using("btree", sql`outlet_id`, sql`lower(name)`).where(sql`(is_active = true)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "inventory_items_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.preferredSupplierId],
+			columns: [table.preferredSupplierId, table.tenantId],
 			foreignColumns: [suppliers.id, suppliers.tenantId],
 			name: "inventory_items_preferred_supplier_id_tenant_id_fkey"
 		}).onDelete("set null"),
@@ -1915,9 +2065,9 @@ export const inventoryItemUnits = pgTable("inventory_item_units", {
 	isRecipeDefault: boolean("is_recipe_default").default(false).notNull(),
 	isCountDefault: boolean("is_count_default").default(false).notNull(),
 }, (table) => [
-	index("idx_inventory_item_units_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops")),
+	index("idx_inventory_item_units_outlet").using("btree", table.outletId.asc().nullsLast()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "inventory_item_units_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -1948,9 +2098,9 @@ export const recipes = pgTable("recipes", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	uniqueIndex("idx_recipes_outlet_target_active").using("btree", table.outletId.asc().nullsLast().op("text_ops"), table.targetType.asc().nullsLast().op("uuid_ops"), table.targetId.asc().nullsLast().op("uuid_ops")).where(sql`(is_active = true)`),
+	uniqueIndex("idx_recipes_outlet_target_active").using("btree", table.outletId.asc().nullsLast(), table.targetType.asc().nullsLast(), table.targetId.asc().nullsLast()).where(sql`(is_active = true)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "recipes_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -1985,9 +2135,9 @@ export const stockBatches = pgTable("stock_batches", {
 	grnId: uuid("grn_id"),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_stock_batches_fefo").using("btree", table.outletId.asc().nullsLast().op("date_ops"), table.inventoryItemId.asc().nullsLast().op("uuid_ops"), table.expiryDate.asc().nullsLast().op("uuid_ops")).where(sql`(remaining_qty_th > 0)`),
+	index("idx_stock_batches_fefo").using("btree", table.outletId.asc().nullsLast(), table.inventoryItemId.asc().nullsLast(), table.expiryDate.asc().nullsLast()).where(sql`(remaining_qty_th > 0)`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "stock_batches_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -2001,7 +2151,7 @@ export const stockBatches = pgTable("stock_batches", {
 	check("stock_batches_batch_code_check", sql`char_length(btrim(batch_code)) >= 1`),
 	check("stock_batches_received_qty_th_check", sql`received_qty_th >= 0`),
 	check("stock_batches_remaining_qty_th_check", sql`remaining_qty_th >= 0`),
-	check("stock_batches_source_type_check", sql`source_type = ANY (ARRAY['GRN'::text, 'PRODUCTION'::text, 'OPENING'::text])`),
+	check("stock_batches_source_type_check", sql`source_type = ANY (ARRAY['GRN'::text, 'PRODUCTION'::text, 'OPENING'::text, 'TRANSFER'::text, 'CONVERSION'::text, 'RM_SALE_RETURN'::text])`),
 	check("stock_batches_unit_cost_mp_check", sql`unit_cost_mp >= 0`),
 ]);
 
@@ -2029,9 +2179,9 @@ export const productionBatches = pgTable("production_batches", {
 	producedBy: text("produced_by").default('').notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_prod_batches_outlet_created").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_prod_batches_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "production_batches_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("restrict"),
@@ -2062,12 +2212,12 @@ export const productionBatchInputs = pgTable("production_batch_inputs", {
 	costMinor: bigint("cost_minor", { mode: "number" }).default(0).notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "production_batch_inputs_inventory_item_id_tenant_id_outlet_fkey"
 		}).onDelete("restrict"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.productionBatchId],
+			columns: [table.productionBatchId, table.tenantId, table.outletId],
 			foreignColumns: [productionBatches.id, productionBatches.tenantId, productionBatches.outletId],
 			name: "production_batch_inputs_production_batch_id_tenant_id_outl_fkey"
 		}).onDelete("cascade"),
@@ -2104,16 +2254,16 @@ export const stockLedger = pgTable("stock_ledger", {
 	actorName: text("actor_name").default('').notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_stock_ledger_item_time").using("btree", table.inventoryItemId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
-	index("idx_stock_ledger_outlet_created").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
-	index("idx_stock_ledger_type_time").using("btree", table.outletId.asc().nullsLast().op("text_ops"), table.movementType.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_stock_ledger_item_time").using("btree", table.inventoryItemId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	index("idx_stock_ledger_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	index("idx_stock_ledger_type_time").using("btree", table.outletId.asc().nullsLast(), table.movementType.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "stock_ledger_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "stock_ledger_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -2124,7 +2274,7 @@ export const stockLedger = pgTable("stock_ledger", {
 		}).onDelete("cascade"),
 	unique("stock_ledger_outlet_id_idempotency_key_key").on(table.idempotencyKey, table.outletId),
 	pgPolicy("stock_ledger_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`  }),
-	check("stock_ledger_movement_type_check", sql`movement_type = ANY (ARRAY['OPENING'::text, 'GRN'::text, 'DIRECT_PURCHASE'::text, 'PURCHASE_RETURN'::text, 'SALE_DEPLETION'::text, 'REFUND_RESTOCK'::text, 'PRODUCTION_CONSUME'::text, 'PRODUCTION_OUTPUT'::text, 'PRODUCTION_VOID'::text, 'WASTAGE'::text, 'COUNT_VARIANCE'::text, 'MANUAL_ADJ'::text])`),
+	check("stock_ledger_movement_type_check", sql`movement_type = ANY (ARRAY['OPENING'::text, 'GRN'::text, 'DIRECT_PURCHASE'::text, 'PURCHASE_RETURN'::text, 'SALE_DEPLETION'::text, 'REFUND_RESTOCK'::text, 'PRODUCTION_CONSUME'::text, 'PRODUCTION_OUTPUT'::text, 'PRODUCTION_VOID'::text, 'TRANSFER_OUT'::text, 'TRANSFER_IN'::text, 'RM_SALE'::text, 'RM_SALE_RETURN'::text, 'CONVERSION_OUT'::text, 'CONVERSION_IN'::text, 'WASTAGE'::text, 'STAFF_MEAL'::text, 'COUNT_VARIANCE'::text, 'MANUAL_ADJ'::text])`),
 ]);
 
 export const wastageLogs = pgTable("wastage_logs", {
@@ -2139,20 +2289,24 @@ export const wastageLogs = pgTable("wastage_logs", {
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	baseQtyTh: bigint("base_qty_th", { mode: "number" }).notNull(),
 	reason: text().notNull(),
+	wastageType: text("wastage_type").default('SPOILAGE').notNull(),
+	batchId: uuid("batch_id"),
+	approvalStatus: text("approval_status").default('POSTED').notNull(),
+	approvedBy: text("approved_by"),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	costMinor: bigint("cost_minor", { mode: "number" }).default(0).notNull(),
 	notes: text().default('').notNull(),
 	actorName: text("actor_name").default('').notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_wastage_logs_outlet_created").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.createdAt.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_wastage_logs_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "wastage_logs_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("restrict"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "wastage_logs_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -2177,9 +2331,12 @@ export const stockCounts = pgTable("stock_counts", {
 	storageArea: text("storage_area"),
 	isBlind: boolean("is_blind").default(true).notNull(),
 	countScope: text("count_scope").default('FULL').notNull(),
+	countType: text("count_type").default('PHYSICAL_AUDIT').notNull(),
 	periodStart: timestamp("period_start", { withTimezone: true }),
 	periodEnd: timestamp("period_end", { withTimezone: true }),
 	status: text().default('DRAFT').notNull(),
+	approvedBy: text("approved_by"),
+	lockedAt: timestamp("locked_at", { withTimezone: true }),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	varianceCostMinor: bigint("variance_cost_minor", { mode: "number" }).default(0).notNull(),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
@@ -2189,9 +2346,9 @@ export const stockCounts = pgTable("stock_counts", {
 	postedAt: timestamp("posted_at", { withTimezone: true }),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_stock_counts_outlet_created").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_stock_counts_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "stock_counts_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -2204,7 +2361,7 @@ export const stockCounts = pgTable("stock_counts", {
 	unique("stock_counts_id_tenant_id_outlet_id_key").on(table.id, table.outletId, table.tenantId),
 	pgPolicy("stock_counts_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`  }),
 	check("stock_counts_count_scope_check", sql`count_scope = ANY (ARRAY['FULL'::text, 'AREA'::text, 'CYCLE'::text])`),
-	check("stock_counts_status_check", sql`status = ANY (ARRAY['DRAFT'::text, 'POSTED'::text])`),
+	check("stock_counts_status_check", sql`status = ANY (ARRAY['DRAFT'::text, 'PENDING_APPROVAL'::text, 'POSTED'::text, 'VOIDED'::text])`),
 ]);
 
 export const stockCountItems = pgTable("stock_count_items", {
@@ -2234,12 +2391,12 @@ export const stockCountItems = pgTable("stock_count_items", {
 	unexplainedVarianceMinor: bigint("unexplained_variance_minor", { mode: "number" }).default(0).notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "stock_count_items_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.stockCountId],
+			columns: [table.stockCountId, table.tenantId, table.outletId],
 			foreignColumns: [stockCounts.id, stockCounts.tenantId, stockCounts.outletId],
 			name: "stock_count_items_stock_count_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -2265,14 +2422,14 @@ export const supplierItemPrices = pgTable("supplier_item_prices", {
 	baseUnitCostMp: bigint("base_unit_cost_mp", { mode: "number" }).default(0).notNull(),
 	recordedAt: timestamp("recorded_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_supplier_item_prices_lookup").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.supplierId.asc().nullsLast().op("timestamptz_ops"), table.inventoryItemId.asc().nullsLast().op("uuid_ops"), table.recordedAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_supplier_item_prices_lookup").using("btree", table.outletId.asc().nullsLast(), table.supplierId.asc().nullsLast(), table.inventoryItemId.asc().nullsLast(), table.recordedAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "supplier_item_prices_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.supplierId],
+			columns: [table.supplierId, table.tenantId],
 			foreignColumns: [suppliers.id, suppliers.tenantId],
 			name: "supplier_item_prices_supplier_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -2292,7 +2449,10 @@ export const purchaseOrders = pgTable("purchase_orders", {
 	outletId: uuid("outlet_id").notNull(),
 	poNumber: text("po_number").notNull(),
 	supplierId: uuid("supplier_id").notNull(),
+	indentId: uuid("indent_id"),
 	status: text().default('DRAFT').notNull(),
+	approvedBy: text("approved_by"),
+	approvedAt: timestamp("approved_at", { withTimezone: true }),
 	expectedDate: date("expected_date"),
 	// You can use { mode: "bigint" } if numbers are exceeding js number limitations
 	subtotalMinor: bigint("subtotal_minor", { mode: "number" }).default(0).notNull(),
@@ -2305,14 +2465,14 @@ export const purchaseOrders = pgTable("purchase_orders", {
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_purchase_orders_outlet_created").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_purchase_orders_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "purchase_orders_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.supplierId],
+			columns: [table.supplierId, table.tenantId],
 			foreignColumns: [suppliers.id, suppliers.tenantId],
 			name: "purchase_orders_supplier_id_tenant_id_fkey"
 		}).onDelete("restrict"),
@@ -2324,7 +2484,7 @@ export const purchaseOrders = pgTable("purchase_orders", {
 	unique("purchase_orders_outlet_id_po_number_key").on(table.outletId, table.poNumber),
 	unique("purchase_orders_id_tenant_id_outlet_id_key").on(table.id, table.outletId, table.tenantId),
 	pgPolicy("purchase_orders_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`  }),
-	check("purchase_orders_status_check", sql`status = ANY (ARRAY['DRAFT'::text, 'SENT'::text, 'PARTIAL'::text, 'RECEIVED'::text, 'CANCELLED'::text])`),
+	check("purchase_orders_status_check", sql`status = ANY (ARRAY['DRAFT'::text, 'APPROVED'::text, 'SENT'::text, 'PARTIAL'::text, 'RECEIVED'::text, 'CANCELLED'::text])`),
 	check("purchase_orders_subtotal_minor_check", sql`subtotal_minor >= 0`),
 	check("purchase_orders_tax_minor_check", sql`tax_minor >= 0`),
 	check("purchase_orders_total_minor_check", sql`total_minor >= 0`),
@@ -2351,12 +2511,12 @@ export const purchaseOrderItems = pgTable("purchase_order_items", {
 	notes: text().default('').notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "purchase_order_items_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("restrict"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.poId],
+			columns: [table.poId, table.tenantId, table.outletId],
 			foreignColumns: [purchaseOrders.id, purchaseOrders.tenantId, purchaseOrders.outletId],
 			name: "purchase_order_items_po_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -2412,20 +2572,20 @@ export const goodsReceiptNotes = pgTable("goods_receipt_notes", {
 	receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_grn_outlet_received").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.receivedAt.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_grn_outlet_received").using("btree", table.outletId.asc().nullsLast(), table.receivedAt.desc().nullsFirst()),
 	uniqueIndex("idx_grn_outlet_supplier_invoice").using("btree", sql`outlet_id`, sql`supplier_id`, sql`lower(btrim(invoice_ref))`).where(sql`((supplier_id IS NOT NULL) AND (char_length(btrim(invoice_ref)) > 0))`),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "goods_receipt_notes_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.poId],
+			columns: [table.poId, table.tenantId, table.outletId],
 			foreignColumns: [purchaseOrders.id, purchaseOrders.tenantId, purchaseOrders.outletId],
 			name: "goods_receipt_notes_po_id_tenant_id_outlet_id_fkey"
 		}).onDelete("set null"),
 	foreignKey({
-			columns: [table.tenantId, table.supplierId],
+			columns: [table.supplierId, table.tenantId],
 			foreignColumns: [suppliers.id, suppliers.tenantId],
 			name: "goods_receipt_notes_supplier_id_tenant_id_fkey"
 		}).onDelete("restrict"),
@@ -2481,12 +2641,12 @@ export const grnItems = pgTable("grn_items", {
 	lineTotalMinor: bigint("line_total_minor", { mode: "number" }).default(0).notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.grnId],
+			columns: [table.grnId, table.tenantId, table.outletId],
 			foreignColumns: [goodsReceiptNotes.id, goodsReceiptNotes.tenantId, goodsReceiptNotes.outletId],
 			name: "grn_items_grn_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "grn_items_inventory_item_id_tenant_id_outlet_id_fkey"
 		}).onDelete("restrict"),
@@ -2536,19 +2696,19 @@ export const purchaseReturns = pgTable("purchase_returns", {
 	createdBy: text("created_by").default('').notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_purchase_returns_outlet_created").using("btree", table.outletId.asc().nullsLast().op("uuid_ops"), table.createdAt.desc().nullsFirst().op("uuid_ops")),
+	index("idx_purchase_returns_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.grnId],
+			columns: [table.grnId, table.tenantId, table.outletId],
 			foreignColumns: [goodsReceiptNotes.id, goodsReceiptNotes.tenantId, goodsReceiptNotes.outletId],
 			name: "purchase_returns_grn_id_tenant_id_outlet_id_fkey"
 		}).onDelete("set null"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "purchase_returns_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.supplierId],
+			columns: [table.supplierId, table.tenantId],
 			foreignColumns: [suppliers.id, suppliers.tenantId],
 			name: "purchase_returns_supplier_id_tenant_id_fkey"
 		}).onDelete("restrict"),
@@ -2590,12 +2750,12 @@ export const purchaseReturnItems = pgTable("purchase_return_items", {
 	lineTotalMinor: bigint("line_total_minor", { mode: "number" }).default(0).notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.inventoryItemId],
+			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
 			name: "purchase_return_items_inventory_item_id_tenant_id_outlet_i_fkey"
 		}).onDelete("restrict"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.returnId],
+			columns: [table.returnId, table.tenantId, table.outletId],
 			foreignColumns: [purchaseReturns.id, purchaseReturns.tenantId, purchaseReturns.outletId],
 			name: "purchase_return_items_return_id_tenant_id_outlet_id_fkey"
 		}).onDelete("cascade"),
@@ -2627,19 +2787,19 @@ export const supplierPayments = pgTable("supplier_payments", {
 	paidBy: text("paid_by").default('').notNull(),
 	paidAt: timestamp("paid_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_supplier_payments_outlet_paid").using("btree", table.outletId.asc().nullsLast().op("timestamptz_ops"), table.paidAt.desc().nullsFirst().op("timestamptz_ops")),
+	index("idx_supplier_payments_outlet_paid").using("btree", table.outletId.asc().nullsLast(), table.paidAt.desc().nullsFirst()),
 	foreignKey({
-			columns: [table.tenantId, table.outletId, table.grnId],
+			columns: [table.grnId, table.tenantId, table.outletId],
 			foreignColumns: [goodsReceiptNotes.id, goodsReceiptNotes.tenantId, goodsReceiptNotes.outletId],
 			name: "supplier_payments_grn_id_tenant_id_outlet_id_fkey"
 		}).onDelete("set null"),
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "supplier_payments_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.tenantId, table.supplierId],
+			columns: [table.supplierId, table.tenantId],
 			foreignColumns: [suppliers.id, suppliers.tenantId],
 			name: "supplier_payments_supplier_id_tenant_id_fkey"
 		}).onDelete("restrict"),
@@ -2666,7 +2826,7 @@ export const taxSlabs = pgTable("tax_slabs", {
 	isActive: boolean("is_active").default(true).notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	uniqueIndex("idx_tax_slabs_one_default").using("btree", table.isDefault.asc().nullsLast().op("bool_ops")).where(sql`((is_default = true) AND (is_active = true))`),
+	uniqueIndex("idx_tax_slabs_one_default").using("btree", table.isDefault.asc().nullsLast()).where(sql`((is_default = true) AND (is_active = true))`),
 	check("tax_slabs_cess_bps_check", sql`(cess_bps >= 0) AND (cess_bps <= 10000)`),
 	check("tax_slabs_check", sql`(effective_to IS NULL) OR (effective_from IS NULL) OR (effective_to >= effective_from)`),
 	check("tax_slabs_code_check", sql`(code = upper(btrim(code))) AND ((char_length(code) >= 2) AND (char_length(code) <= 32))`),
@@ -2693,7 +2853,7 @@ export const userOutletPermissions = pgTable("user_outlet_permissions", {
 	permissionCode: text("permission_code").notNull(),
 	tenantId: uuid("tenant_id").notNull(),
 }, (table) => [
-	index("idx_user_outlet_permissions_tenant").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops")),
+	index("idx_user_outlet_permissions_tenant").using("btree", table.tenantId.asc().nullsLast()),
 	foreignKey({
 			columns: [table.tenantId],
 			foreignColumns: [tenants.id],
@@ -2701,7 +2861,7 @@ export const userOutletPermissions = pgTable("user_outlet_permissions", {
 		}).onDelete("cascade"),
 	foreignKey({
 			columns: [table.userId, table.outletId, table.tenantId],
-			foreignColumns: [userOutletAccess.tenantId, userOutletAccess.userId, userOutletAccess.outletId],
+			foreignColumns: [userOutletAccess.userId, userOutletAccess.outletId, userOutletAccess.tenantId],
 			name: "user_outlet_permissions_user_id_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
 	primaryKey({ columns: [table.outletId, table.permissionCode, table.userId], name: "user_outlet_permissions_pkey"}),
@@ -2718,7 +2878,7 @@ export const outletDocSequences = pgTable("outlet_doc_sequences", {
 	lastSeq: bigint("last_seq", { mode: "number" }).default(0).notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.tenantId, table.outletId],
+			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
 			name: "outlet_doc_sequences_outlet_id_tenant_id_fkey"
 		}).onDelete("cascade"),
@@ -2739,10 +2899,14 @@ export const outletOrderChannels = pgTable("outlet_order_channels", {
 	orderChannelCode: text("order_channel_code").notNull(),
 	tenantId: uuid("tenant_id").notNull(),
 	isEnabled: boolean("is_enabled").default(true).notNull(),
+	displayLabel: text("display_label"),
+	paymentTimingOverride: text("payment_timing_override"),
+	autoApplyPackingCharges: boolean("auto_apply_packing_charges"),
+	allowDiscounts: boolean("allow_discounts"),
 	displayOrder: smallint("display_order").default(1).notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_outlet_order_channels_tenant").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops"), table.outletId.asc().nullsLast().op("uuid_ops")),
+	index("idx_outlet_order_channels_tenant").using("btree", table.tenantId.asc().nullsLast(), table.outletId.asc().nullsLast()),
 	foreignKey({
 			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
@@ -2754,7 +2918,7 @@ export const outletOrderChannels = pgTable("outlet_order_channels", {
 			name: "outlet_order_channels_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.orderChannelCode, table.tenantId],
+			columns: [table.tenantId, table.orderChannelCode],
 			foreignColumns: [orderChannels.tenantId, orderChannels.code],
 			name: "outlet_order_channels_tenant_id_order_channel_code_fkey"
 		}).onDelete("cascade"),
@@ -2771,7 +2935,7 @@ export const outletPaymentMethods = pgTable("outlet_payment_methods", {
 	displayOrder: smallint("display_order").default(1).notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [
-	index("idx_outlet_payment_methods_tenant").using("btree", table.tenantId.asc().nullsLast().op("uuid_ops"), table.outletId.asc().nullsLast().op("uuid_ops")),
+	index("idx_outlet_payment_methods_tenant").using("btree", table.tenantId.asc().nullsLast(), table.outletId.asc().nullsLast()),
 	foreignKey({
 			columns: [table.outletId, table.tenantId],
 			foreignColumns: [outlets.id, outlets.tenantId],
@@ -2783,7 +2947,7 @@ export const outletPaymentMethods = pgTable("outlet_payment_methods", {
 			name: "outlet_payment_methods_tenant_id_fkey"
 		}).onDelete("cascade"),
 	foreignKey({
-			columns: [table.paymentMethodCode, table.tenantId],
+			columns: [table.tenantId, table.paymentMethodCode],
 			foreignColumns: [paymentMethods.tenantId, paymentMethods.code],
 			name: "outlet_payment_methods_tenant_id_payment_method_code_fkey"
 		}).onDelete("cascade"),
@@ -2804,7 +2968,7 @@ export const recipeLines = pgTable("recipe_lines", {
 	baseQtyTh: bigint("base_qty_th", { mode: "number" }).notNull(),
 	yieldLossBps: integer("yield_loss_bps").default(0).notNull(),
 }, (table) => [
-	index("idx_recipe_lines_outlet").using("btree", table.outletId.asc().nullsLast().op("uuid_ops")),
+	index("idx_recipe_lines_outlet").using("btree", table.outletId.asc().nullsLast()),
 	foreignKey({
 			columns: [table.inventoryItemId, table.tenantId, table.outletId],
 			foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId],
@@ -2825,6 +2989,379 @@ export const recipeLines = pgTable("recipe_lines", {
 	check("recipe_lines_base_qty_th_check", sql`base_qty_th > 0`),
 	check("recipe_lines_input_qty_th_check", sql`input_qty_th > 0`),
 	check("recipe_lines_yield_loss_bps_check", sql`(yield_loss_bps >= 0) AND (yield_loss_bps <= 9000)`),
+]);
+
+export const terminalProfiles = pgTable("terminal_profiles", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	code: text().notNull(),
+	name: text().notNull(),
+	defaultPosMode: text("default_pos_mode"),
+	defaultChannelCode: text("default_channel_code"),
+	allowedRoutes: jsonb("allowed_routes").default([]).notNull(),
+	allowedStationCodes: jsonb("allowed_station_codes").default([]).notNull(),
+	posDensity: text("pos_density"),
+	isDefault: boolean("is_default").default(false).notNull(),
+	isActive: boolean("is_active").default(true).notNull(),
+	version: bigint({ mode: "number" }).default(1).notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_terminal_profiles_outlet").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast()),
+	foreignKey({
+			columns: [table.outletId, table.tenantId],
+			foreignColumns: [outlets.id, outlets.tenantId],
+			name: "terminal_profiles_outlet_id_tenant_id_fkey"
+		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.tenantId],
+			foreignColumns: [tenants.id],
+			name: "terminal_profiles_tenant_id_fkey"
+		}).onDelete("cascade"),
+	unique("terminal_profiles_outlet_id_code_key").on(table.outletId, table.code),
+	pgPolicy("terminal_profiles_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const virtualBrands = pgTable("virtual_brands", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	code: text().notNull(),
+	name: text().notNull(),
+	channelCodes: jsonb("channel_codes").default(["DELIVERY", "TAKEAWAY"]).notNull(),
+	accentLabel: text("accent_label").default('').notNull(),
+	displayOrder: smallint("display_order").default(1).notNull(),
+	isActive: boolean("is_active").default(true).notNull(),
+	version: bigint({ mode: "number" }).default(1).notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_virtual_brands_outlet").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast(), table.displayOrder.asc().nullsLast()),
+	foreignKey({
+			columns: [table.outletId, table.tenantId],
+			foreignColumns: [outlets.id, outlets.tenantId],
+			name: "virtual_brands_outlet_id_tenant_id_fkey"
+		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.tenantId],
+			foreignColumns: [tenants.id],
+			name: "virtual_brands_tenant_id_fkey"
+		}).onDelete("cascade"),
+	unique("virtual_brands_outlet_id_code_key").on(table.outletId, table.code),
+	pgPolicy("virtual_brands_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const happyHourRules = pgTable("happy_hour_rules", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	name: text().notNull(),
+	daysOfWeek: jsonb("days_of_week").default([1, 2, 3, 4, 5, 6, 7]).notNull(),
+	startTime: text("start_time").notNull(),
+	endTime: text("end_time").notNull(),
+	discountBps: integer("discount_bps").notNull(),
+	categoryIds: jsonb("category_ids").default([]).notNull(),
+	channelCodes: jsonb("channel_codes").default([]).notNull(),
+	isActive: boolean("is_active").default(true).notNull(),
+	version: bigint({ mode: "number" }).default(1).notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_happy_hour_rules_outlet").using("btree", table.outletId.asc().nullsLast(), table.isActive.asc().nullsLast()),
+	foreignKey({
+			columns: [table.outletId, table.tenantId],
+			foreignColumns: [outlets.id, outlets.tenantId],
+			name: "happy_hour_rules_outlet_id_tenant_id_fkey"
+		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.tenantId],
+			foreignColumns: [tenants.id],
+			name: "happy_hour_rules_tenant_id_fkey"
+		}).onDelete("cascade"),
+	pgPolicy("happy_hour_rules_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const invoiceEinvoices = pgTable("invoice_einvoices", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	invoiceId: uuid("invoice_id").notNull(),
+	irn: text(),
+	ackNo: text("ack_no"),
+	ackDate: timestamp("ack_date", { withTimezone: true }),
+	signedInvoice: text("signed_invoice"),
+	signedQrCode: text("signed_qr_code"),
+	status: text().default('PENDING').notNull(),
+	cancelReason: text("cancel_reason"),
+	cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+	lastError: text("last_error"),
+	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_invoice_einvoices_outlet_status").using("btree", table.outletId.asc().nullsLast(), table.status.asc().nullsLast()),
+	foreignKey({
+			columns: [table.tenantId],
+			foreignColumns: [tenants.id],
+			name: "invoice_einvoices_tenant_id_fkey"
+		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.outletId, table.tenantId],
+			foreignColumns: [outlets.id, outlets.tenantId],
+			name: "invoice_einvoices_outlet_id_tenant_id_fkey"
+		}).onDelete("cascade"),
+	foreignKey({
+			columns: [table.invoiceId, table.outletId, table.tenantId],
+			foreignColumns: [invoices.id, invoices.outletId, invoices.tenantId],
+			name: "invoice_einvoices_invoice_id_outlet_id_tenant_id_fkey"
+		}).onDelete("cascade"),
+	unique("invoice_einvoices_invoice_id_key").on(table.invoiceId),
+	unique("invoice_einvoices_irn_key").on(table.irn),
+	pgPolicy("invoice_einvoices_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+	check("invoice_einvoices_status_check", sql`status = ANY (ARRAY['PENDING'::text, 'GENERATED'::text, 'CANCELLED'::text, 'FAILED'::text])`),
+]);
+
+export const inventoryIndents = pgTable("inventory_indents", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	indentNumber: text("indent_number").notNull(),
+	requestType: text("request_type").default('PURCHASE').notNull(),
+	targetOutletId: uuid("target_outlet_id"),
+	status: text().default('DRAFT').notNull(),
+	neededByDate: date("needed_by_date"),
+	notes: text().default('').notNull(),
+	requestedBy: text("requested_by").default('').notNull(),
+	approvedBy: text("approved_by"),
+	approvedAt: timestamp("approved_at", { withTimezone: true }),
+	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_inventory_indents_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	unique("inventory_indents_outlet_id_indent_number_key").on(table.outletId, table.indentNumber),
+	unique("inventory_indents_id_tenant_id_outlet_id_key").on(table.id, table.tenantId, table.outletId),
+	foreignKey({ columns: [table.outletId, table.tenantId], foreignColumns: [outlets.id, outlets.tenantId], name: "inventory_indents_outlet_id_tenant_id_fkey" }).onDelete("cascade"),
+	foreignKey({ columns: [table.tenantId], foreignColumns: [tenants.id], name: "inventory_indents_tenant_id_fkey" }).onDelete("cascade"),
+	pgPolicy("inventory_indents_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+	check("inventory_indents_request_type_check", sql`request_type = ANY (ARRAY['PURCHASE'::text, 'INTERNAL_TRANSFER'::text])`),
+	check("inventory_indents_status_check", sql`status = ANY (ARRAY['DRAFT'::text, 'SUBMITTED'::text, 'APPROVED'::text, 'REJECTED'::text, 'FULFILLED'::text, 'CANCELLED'::text])`),
+]);
+
+export const inventoryIndentItems = pgTable("inventory_indent_items", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	indentId: uuid("indent_id").notNull(),
+	inventoryItemId: uuid("inventory_item_id").notNull(),
+	unitCode: text("unit_code").notNull(),
+	inputQtyTh: bigint("input_qty_th", { mode: "number" }).notNull(),
+	baseQtyTh: bigint("base_qty_th", { mode: "number" }).notNull(),
+	fulfilledBaseTh: bigint("fulfilled_base_th", { mode: "number" }).default(0).notNull(),
+	notes: text().default('').notNull(),
+}, (table) => [
+	foreignKey({ columns: [table.indentId, table.tenantId, table.outletId], foreignColumns: [inventoryIndents.id, inventoryIndents.tenantId, inventoryIndents.outletId], name: "inventory_indent_items_indent_id_fkey" }).onDelete("cascade"),
+	foreignKey({ columns: [table.inventoryItemId, table.tenantId, table.outletId], foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId], name: "inventory_indent_items_inventory_item_id_fkey" }).onDelete("restrict"),
+	pgPolicy("inventory_indent_items_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const stockAreaBalances = pgTable("stock_area_balances", {
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	inventoryItemId: uuid("inventory_item_id").notNull(),
+	storageArea: text("storage_area").notNull(),
+	qtyTh: bigint("qty_th", { mode: "number" }).default(0).notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	primaryKey({ columns: [table.outletId, table.inventoryItemId, table.storageArea], name: "stock_area_balances_pkey" }),
+	foreignKey({ columns: [table.inventoryItemId, table.tenantId, table.outletId], foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId], name: "stock_area_balances_item_fkey" }).onDelete("cascade"),
+	pgPolicy("stock_area_balances_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const stockTransfers = pgTable("stock_transfers", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	transferNumber: text("transfer_number").notNull(),
+	transferScope: text("transfer_scope").default('INTRA_OUTLET').notNull(),
+	fromStorageArea: text("from_storage_area"),
+	toStorageArea: text("to_storage_area"),
+	toOutletId: uuid("to_outlet_id"),
+	indentId: uuid("indent_id"),
+	status: text().default('DRAFT').notNull(),
+	subtotalMinor: bigint("subtotal_minor", { mode: "number" }).default(0).notNull(),
+	markupMinor: bigint("markup_minor", { mode: "number" }).default(0).notNull(),
+	totalMinor: bigint("total_minor", { mode: "number" }).default(0).notNull(),
+	notes: text().default('').notNull(),
+	dispatchedBy: text("dispatched_by").default('').notNull(),
+	dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
+	receivedBy: text("received_by"),
+	receivedAt: timestamp("received_at", { withTimezone: true }),
+	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+	updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_stock_transfers_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	unique("stock_transfers_outlet_id_transfer_number_key").on(table.outletId, table.transferNumber),
+	unique("stock_transfers_id_tenant_id_outlet_id_key").on(table.id, table.tenantId, table.outletId),
+	foreignKey({ columns: [table.outletId, table.tenantId], foreignColumns: [outlets.id, outlets.tenantId], name: "stock_transfers_outlet_id_fkey" }).onDelete("cascade"),
+	pgPolicy("stock_transfers_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const stockTransferItems = pgTable("stock_transfer_items", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	transferId: uuid("transfer_id").notNull(),
+	inventoryItemId: uuid("inventory_item_id").notNull(),
+	targetInventoryItemId: uuid("target_inventory_item_id"),
+	unitCode: text("unit_code").notNull(),
+	inputQtyTh: bigint("input_qty_th", { mode: "number" }).notNull(),
+	baseQtyTh: bigint("base_qty_th", { mode: "number" }).notNull(),
+	receivedBaseTh: bigint("received_base_th", { mode: "number" }).default(0).notNull(),
+	discrepancyBaseTh: bigint("discrepancy_base_th", { mode: "number" }).default(0).notNull(),
+	unitCostMp: bigint("unit_cost_mp", { mode: "number" }).default(0).notNull(),
+	transferPriceMinor: bigint("transfer_price_minor", { mode: "number" }).default(0).notNull(),
+	batchId: uuid("batch_id"),
+	notes: text().default('').notNull(),
+}, (table) => [
+	foreignKey({ columns: [table.transferId, table.tenantId, table.outletId], foreignColumns: [stockTransfers.id, stockTransfers.tenantId, stockTransfers.outletId], name: "stock_transfer_items_transfer_id_fkey" }).onDelete("cascade"),
+	foreignKey({ columns: [table.inventoryItemId, table.tenantId, table.outletId], foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId], name: "stock_transfer_items_item_id_fkey" }).onDelete("restrict"),
+	pgPolicy("stock_transfer_items_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const rawMaterialSales = pgTable("raw_material_sales", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	invoiceNumber: text("invoice_number").notNull(),
+	buyerId: uuid("buyer_id"),
+	buyerName: text("buyer_name").default('').notNull(),
+	buyerGstin: text("buyer_gstin"),
+	placeOfSupplyState: text("place_of_supply_state"),
+	paymentStatus: text("payment_status").default('UNPAID').notNull(),
+	paymentMode: text("payment_mode"),
+	paidMinor: bigint("paid_minor", { mode: "number" }).default(0).notNull(),
+	subtotalMinor: bigint("subtotal_minor", { mode: "number" }).default(0).notNull(),
+	discountMinor: bigint("discount_minor", { mode: "number" }).default(0).notNull(),
+	taxMinor: bigint("tax_minor", { mode: "number" }).default(0).notNull(),
+	cgstMinor: bigint("cgst_minor", { mode: "number" }).default(0).notNull(),
+	sgstMinor: bigint("sgst_minor", { mode: "number" }).default(0).notNull(),
+	igstMinor: bigint("igst_minor", { mode: "number" }).default(0).notNull(),
+	totalMinor: bigint("total_minor", { mode: "number" }).default(0).notNull(),
+	status: text().default('POSTED').notNull(),
+	notes: text().default('').notNull(),
+	createdBy: text("created_by").default('').notNull(),
+	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_rm_sales_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	unique("raw_material_sales_outlet_id_invoice_number_key").on(table.outletId, table.invoiceNumber),
+	unique("raw_material_sales_id_tenant_id_outlet_id_key").on(table.id, table.tenantId, table.outletId),
+	foreignKey({ columns: [table.outletId, table.tenantId], foreignColumns: [outlets.id, outlets.tenantId], name: "raw_material_sales_outlet_id_fkey" }).onDelete("cascade"),
+	pgPolicy("raw_material_sales_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const rawMaterialSaleItems = pgTable("raw_material_sale_items", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	saleId: uuid("sale_id").notNull(),
+	inventoryItemId: uuid("inventory_item_id").notNull(),
+	batchId: uuid("batch_id"),
+	unitCode: text("unit_code").notNull(),
+	inputQtyTh: bigint("input_qty_th", { mode: "number" }).notNull(),
+	baseQtyTh: bigint("base_qty_th", { mode: "number" }).notNull(),
+	unitPriceMinor: bigint("unit_price_minor", { mode: "number" }).default(0).notNull(),
+	taxRateBps: integer("tax_rate_bps").default(0).notNull(),
+	cgstMinor: bigint("cgst_minor", { mode: "number" }).default(0).notNull(),
+	sgstMinor: bigint("sgst_minor", { mode: "number" }).default(0).notNull(),
+	igstMinor: bigint("igst_minor", { mode: "number" }).default(0).notNull(),
+	lineTotalMinor: bigint("line_total_minor", { mode: "number" }).default(0).notNull(),
+}, (table) => [
+	foreignKey({ columns: [table.saleId, table.tenantId, table.outletId], foreignColumns: [rawMaterialSales.id, rawMaterialSales.tenantId, rawMaterialSales.outletId], name: "raw_material_sale_items_sale_id_fkey" }).onDelete("cascade"),
+	foreignKey({ columns: [table.inventoryItemId, table.tenantId, table.outletId], foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId], name: "raw_material_sale_items_item_id_fkey" }).onDelete("restrict"),
+	pgPolicy("raw_material_sale_items_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const rawMaterialSaleReturns = pgTable("raw_material_sale_returns", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	returnNumber: text("return_number").notNull(),
+	saleId: uuid("sale_id"),
+	buyerId: uuid("buyer_id"),
+	restockMode: text("restock_mode").default('RESTOCK').notNull(),
+	subtotalMinor: bigint("subtotal_minor", { mode: "number" }).default(0).notNull(),
+	taxMinor: bigint("tax_minor", { mode: "number" }).default(0).notNull(),
+	cgstMinor: bigint("cgst_minor", { mode: "number" }).default(0).notNull(),
+	sgstMinor: bigint("sgst_minor", { mode: "number" }).default(0).notNull(),
+	igstMinor: bigint("igst_minor", { mode: "number" }).default(0).notNull(),
+	totalMinor: bigint("total_minor", { mode: "number" }).default(0).notNull(),
+	status: text().default('POSTED').notNull(),
+	reason: text().default('').notNull(),
+	createdBy: text("created_by").default('').notNull(),
+	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_rm_sale_returns_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	unique("raw_material_sale_returns_outlet_id_return_number_key").on(table.outletId, table.returnNumber),
+	unique("raw_material_sale_returns_id_tenant_id_outlet_id_key").on(table.id, table.tenantId, table.outletId),
+	foreignKey({ columns: [table.outletId, table.tenantId], foreignColumns: [outlets.id, outlets.tenantId], name: "raw_material_sale_returns_outlet_id_fkey" }).onDelete("cascade"),
+	pgPolicy("raw_material_sale_returns_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const rawMaterialSaleReturnItems = pgTable("raw_material_sale_return_items", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	returnId: uuid("return_id").notNull(),
+	inventoryItemId: uuid("inventory_item_id").notNull(),
+	unitCode: text("unit_code").notNull(),
+	inputQtyTh: bigint("input_qty_th", { mode: "number" }).notNull(),
+	baseQtyTh: bigint("base_qty_th", { mode: "number" }).notNull(),
+	unitPriceMinor: bigint("unit_price_minor", { mode: "number" }).default(0).notNull(),
+	taxRateBps: integer("tax_rate_bps").default(0).notNull(),
+	taxMinor: bigint("tax_minor", { mode: "number" }).default(0).notNull(),
+	lineTotalMinor: bigint("line_total_minor", { mode: "number" }).default(0).notNull(),
+}, (table) => [
+	foreignKey({ columns: [table.returnId, table.tenantId, table.outletId], foreignColumns: [rawMaterialSaleReturns.id, rawMaterialSaleReturns.tenantId, rawMaterialSaleReturns.outletId], name: "raw_material_sale_return_items_return_id_fkey" }).onDelete("cascade"),
+	foreignKey({ columns: [table.inventoryItemId, table.tenantId, table.outletId], foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId], name: "raw_material_sale_return_items_item_id_fkey" }).onDelete("restrict"),
+	pgPolicy("raw_material_sale_return_items_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const stockConversions = pgTable("stock_conversions", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	conversionNumber: text("conversion_number").notNull(),
+	conversionType: text("conversion_type").default('UNIT_REPACK').notNull(),
+	totalInputCostMinor: bigint("total_input_cost_minor", { mode: "number" }).default(0).notNull(),
+	yieldLossBps: integer("yield_loss_bps").default(0).notNull(),
+	status: text().default('POSTED').notNull(),
+	notes: text().default('').notNull(),
+	createdBy: text("created_by").default('').notNull(),
+	createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+	index("idx_stock_conversions_outlet_created").using("btree", table.outletId.asc().nullsLast(), table.createdAt.desc().nullsFirst()),
+	unique("stock_conversions_outlet_id_conversion_number_key").on(table.outletId, table.conversionNumber),
+	unique("stock_conversions_id_tenant_id_outlet_id_key").on(table.id, table.tenantId, table.outletId),
+	foreignKey({ columns: [table.outletId, table.tenantId], foreignColumns: [outlets.id, outlets.tenantId], name: "stock_conversions_outlet_id_fkey" }).onDelete("cascade"),
+	pgPolicy("stock_conversions_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
+]);
+
+export const stockConversionLines = pgTable("stock_conversion_lines", {
+	id: uuid().default(sql`uuidv7()`).primaryKey().notNull(),
+	tenantId: uuid("tenant_id").notNull(),
+	outletId: uuid("outlet_id").notNull(),
+	conversionId: uuid("conversion_id").notNull(),
+	direction: text().notNull(),
+	inventoryItemId: uuid("inventory_item_id").notNull(),
+	unitCode: text("unit_code").notNull(),
+	inputQtyTh: bigint("input_qty_th", { mode: "number" }).notNull(),
+	baseQtyTh: bigint("base_qty_th", { mode: "number" }).notNull(),
+	costShareBps: integer("cost_share_bps").default(10000).notNull(),
+	allocatedCostMinor: bigint("allocated_cost_minor", { mode: "number" }).default(0).notNull(),
+	unitCostMp: bigint("unit_cost_mp", { mode: "number" }).default(0).notNull(),
+	batchId: uuid("batch_id"),
+	expiryDate: date("expiry_date"),
+}, (table) => [
+	foreignKey({ columns: [table.conversionId, table.tenantId, table.outletId], foreignColumns: [stockConversions.id, stockConversions.tenantId, stockConversions.outletId], name: "stock_conversion_lines_conversion_id_fkey" }).onDelete("cascade"),
+	foreignKey({ columns: [table.inventoryItemId, table.tenantId, table.outletId], foreignColumns: [inventoryItems.id, inventoryItems.tenantId, inventoryItems.outletId], name: "stock_conversion_lines_item_id_fkey" }).onDelete("restrict"),
+	pgPolicy("stock_conversion_lines_isolation", { as: "permissive", for: "all", to: ["public"], using: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))`, withCheck: sql`((current_setting('app.is_super_admin'::text, true) = 'true'::text) OR (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))` }),
 ]);
 
 // Drizzle adapter schema export keyed by Better Auth modelName values

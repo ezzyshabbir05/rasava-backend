@@ -34,41 +34,64 @@ export function LinkStationClient({
   async function onLookup(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setReplaceExisting(false);
     setLoading(true);
-    const res = await lookupPairingCodeAction(outletId, code);
-    setLoading(false);
-    if (!res.ok || !res.data) {
-      setLookup(null);
-      setError(res.ok ? 'Pairing code not found.' : res.error);
-      return;
+    try {
+      const res = await lookupPairingCodeAction(outletId, code);
+      if (!res.ok || !res.data) {
+        setLookup(null);
+        setError(res.ok ? 'Pairing code not found.' : res.error);
+        return;
+      }
+      setLookup(res.data);
+    } catch {
+      setError('Unable to look up pairing code. Please try again.');
+    } finally {
+      setLoading(false);
     }
-    setLookup(res.data);
   }
 
   async function onApprove() {
+    setError(null);
     setLoading(true);
-    const res = await approvePairingCodeAction({
-      outletId,
-      rawCode: code,
-      replaceExisting,
-    });
-    setLoading(false);
-    if (!res.ok) {
-      setError(res.error);
-      return;
+    try {
+      const res = await approvePairingCodeAction({
+        outletId,
+        rawCode: code,
+        replaceExisting,
+      });
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      toast.success(res.message ?? 'Host Terminal linked.');
+      router.push('/devices');
+      router.refresh();
+    } catch {
+      setError('Unable to approve pairing code. Please try again.');
+    } finally {
+      setLoading(false);
     }
-    toast.success(res.message ?? 'Host Terminal linked.');
-    router.push('/devices');
-    router.refresh();
   }
 
   async function onReject() {
+    setError(null);
     setLoading(true);
-    await rejectPairingCodeAction(outletId, code);
-    setLoading(false);
-    toast.success('Pairing request declined.');
-    setLookup(null);
-    setCode('');
+    try {
+      const res = await rejectPairingCodeAction(outletId, code);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      toast.success(res.message ?? 'Pairing request declined.');
+      setLookup(null);
+      setReplaceExisting(false);
+      setCode('');
+    } catch {
+      setError('Unable to reject pairing code. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -132,6 +155,12 @@ export function LinkStationClient({
                 />
                 <span>
                   Replace currently active terminal <strong>{lookup.currentStationCode}</strong>.
+                  {lookup.activeLanClientsCount > 0 && (
+                    <>
+                      {' '}
+                      <strong>{lookup.activeLanClientsCount}</strong> paired Node Terminal(s) will need to be re-paired with the new Host Terminal.
+                    </>
+                  )}
                 </span>
               </label>
             )}
@@ -140,7 +169,7 @@ export function LinkStationClient({
               <Button className="flex-1" disabled={loading} onClick={() => void onApprove()}>
                 Approve link
               </Button>
-              <Button variant="outline" disabled={loading} onClick={() => void onReject()}>
+              <Button variant="destructive" disabled={loading} onClick={() => void onReject()}>
                 Reject
               </Button>
             </div>

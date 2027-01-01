@@ -157,9 +157,31 @@ export async function readJsonBodyLimited<T = Record<string, unknown>>(req: Requ
   if (lenHeader && Number(lenHeader) > MAX_BODY_BYTES) {
     throw new StationError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 1MB limit.');
   }
-  const text = await req.text();
-  if (Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) {
-    throw new StationError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 1MB limit.');
+  let text = '';
+  if (req.body) {
+    const reader = req.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_BODY_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw new StationError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 1MB limit.');
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    text = await req.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) {
+      throw new StationError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 1MB limit.');
+    }
   }
   if (!text.trim()) {
     throw StationError.badRequest('INVALID_JSON', 'Request body is required.');

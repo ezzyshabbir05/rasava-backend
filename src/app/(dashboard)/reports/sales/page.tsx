@@ -1,4 +1,4 @@
-import { and, count, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { invoices } from '@/db/schema';
 import { requireOutletPermission, requireWebAccess } from '@/lib/authz';
 import { withTenantTx } from '@/db/rls';
@@ -15,17 +15,16 @@ export default async function ReportsSalesPage() {
   const summary = await withTenantTx(ctx.tenantId, async (tx) => {
     const [row] = await tx
       .select({
-        bills: count(),
-        revenue: sql<string>`COALESCE(SUM(${invoices.grandTotalMinor}), 0)`,
-        tax: sql<string>`COALESCE(SUM(${invoices.taxMinor}), 0)`,
-        discount: sql<string>`COALESCE(SUM(${invoices.discountMinor}), 0)`,
+        bills: sql<number>`COUNT(*) FILTER (WHERE ${invoices.invoiceType} <> 'CREDIT_NOTE')::int`,
+        revenue: sql<string>`COALESCE(SUM(CASE WHEN ${invoices.invoiceType} = 'CREDIT_NOTE' THEN -${invoices.grandTotalMinor} ELSE ${invoices.grandTotalMinor} END), 0)`,
+        tax: sql<string>`COALESCE(SUM(CASE WHEN ${invoices.invoiceType} = 'CREDIT_NOTE' THEN -${invoices.taxMinor} ELSE ${invoices.taxMinor} END), 0)`,
+        discount: sql<string>`COALESCE(SUM(CASE WHEN ${invoices.invoiceType} = 'CREDIT_NOTE' THEN -${invoices.discountMinor} ELSE ${invoices.discountMinor} END), 0)`,
       })
       .from(invoices)
       .where(
         and(
           eq(invoices.outletId, outlet.outletId),
           ne(invoices.status, 'CANCELLED'),
-          ne(invoices.invoiceType, 'CREDIT_NOTE'),
         ),
       );
     return row ?? { bills: 0, revenue: '0', tax: '0', discount: '0' };

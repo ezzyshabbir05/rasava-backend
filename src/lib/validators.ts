@@ -6,6 +6,7 @@ const GSTIN_REGEX = /^[0-9A-Z]{15}$/;
 const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const FSSAI_REGEX = /^[0-9]{14}$/;
 const PINCODE_REGEX = /^[0-9]{6}$/;
+const POS_PIN_REGEX = /^[0-9]{6}$/;
 
 export function normalizeUsername(raw: string): string {
   return raw
@@ -65,6 +66,11 @@ export function isValidFssai(raw: string): boolean {
 
 export function isValidPincode(raw: string): boolean {
   return PINCODE_REGEX.test(raw.trim());
+}
+
+/** Validates a strictly 6-digit numeric POS PIN. Never checks uniqueness across users. */
+export function isValidPosPin(raw: string): boolean {
+  return POS_PIN_REGEX.test(raw.trim());
 }
 
 export function isValidPairingCode(raw: string): boolean {

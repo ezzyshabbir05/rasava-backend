@@ -51,6 +51,9 @@ export async function GET(req: Request) {
               ts: ev.ts,
             })}\n\n`,
           );
+          if (ev.event_type === 'STATION_REVOKED') {
+            cleanup();
+          }
         });
 
         const keepAlive = setInterval(() => {

@@ -8,7 +8,9 @@ import {
   menuItemPriceOverrides,
   menuItems,
   menuItemVariations,
+  menuSchedules,
   outletSyncCursors,
+  variationTemplates,
 } from '@/db/schema';
 
 function num(v: string | number | null | undefined): number {
@@ -22,7 +24,7 @@ function isoOpt(v: Date | string | null | undefined): string | null {
   return v instanceof Date ? v.toISOString() : new Date(v).toISOString();
 }
 
-async function autoRestoreAvailabilityTx(tx: DbOrTx, outletId: string): Promise<number> {
+async function autoRestoreAvailabilityTx(tx: DbOrTx, outletId: string): Promise<number | null> {
   const r1 = await tx
     .update(menuItems)
     .set({ isAvailable: true, autoTurnOnAt: null, version: sql`${menuItems.version} + 1` })
@@ -64,12 +66,14 @@ async function autoRestoreAvailabilityTx(tx: DbOrTx, outletId: string): Promise<
 
   const total = r1.length + r2.length + r3.length;
   if (total > 0) {
-    await tx
+    const [cur] = await tx
       .update(outletSyncCursors)
       .set({ catalogVersion: sql`${outletSyncCursors.catalogVersion} + 1` })
-      .where(eq(outletSyncCursors.outletId, outletId));
+      .where(eq(outletSyncCursors.outletId, outletId))
+      .returning({ ver: outletSyncCursors.catalogVersion });
+    return Number(cur?.ver ?? 0) || null;
   }
-  return total;
+  return null;
 }
 
 export async function loadCatalogBundle(
@@ -77,7 +81,34 @@ export async function loadCatalogBundle(
   tenantId: string,
   outletId: string,
 ) {
-  await autoRestoreAvailabilityTx(tx, outletId);
+  const newCatalogVersion = await autoRestoreAvailabilityTx(tx, outletId);
+
+  const schedules = await tx
+    .select({
+      id: menuSchedules.id,
+      outlet_id: menuSchedules.outletId,
+      name: menuSchedules.name,
+      windows: menuSchedules.windows,
+      is_active: menuSchedules.isActive,
+      version: menuSchedules.version,
+    })
+    .from(menuSchedules)
+    .where(and(eq(menuSchedules.tenantId, tenantId), eq(menuSchedules.outletId, outletId)))
+    .orderBy(asc(menuSchedules.name));
+
+  const templates = await tx
+    .select({
+      id: variationTemplates.id,
+      outlet_id: variationTemplates.outletId,
+      department: variationTemplates.department,
+      name: variationTemplates.name,
+      display_order: variationTemplates.displayOrder,
+      is_active: variationTemplates.isActive,
+      version: variationTemplates.version,
+    })
+    .from(variationTemplates)
+    .where(and(eq(variationTemplates.tenantId, tenantId), eq(variationTemplates.outletId, outletId)))
+    .orderBy(asc(variationTemplates.department), asc(variationTemplates.displayOrder), asc(variationTemplates.name));
 
   const categories = await tx
     .select({
@@ -86,9 +117,8 @@ export async function loadCatalogBundle(
       name: menuCategories.name,
       description: menuCategories.description,
       image_url: menuCategories.imageUrl,
-      default_kitchen_station: menuCategories.defaultKitchenStation,
-      default_gst_rate_bps: menuCategories.defaultGstRateBps,
-      availability_schedule: menuCategories.availabilitySchedule,
+      schedule_id: menuCategories.scheduleId,
+      default_course_code: menuCategories.defaultCourseCode,
       display_order: menuCategories.displayOrder,
       is_active: menuCategories.isActive,
       version: menuCategories.version,
@@ -102,16 +132,20 @@ export async function loadCatalogBundle(
       id: addonGroups.id,
       outlet_id: addonGroups.outletId,
       name: addonGroups.name,
+      description: addonGroups.description,
       is_required: addonGroups.isRequired,
+      min_choices: addonGroups.minChoices,
       max_choices: addonGroups.maxChoices,
       allow_repeat: addonGroups.allowRepeat,
+      max_qty_per_option: addonGroups.maxQtyPerOption,
+      display_order: addonGroups.displayOrder,
       is_active: addonGroups.isActive,
       version: addonGroups.version,
       used_by_count: sql<number>`(SELECT COUNT(DISTINCT ${menuItemAddonGroups.menuItemId})::int FROM ${menuItemAddonGroups} WHERE ${menuItemAddonGroups.addonGroupId} = ${addonGroups.id})`,
     })
     .from(addonGroups)
     .where(and(eq(addonGroups.tenantId, tenantId), eq(addonGroups.outletId, outletId)))
-    .orderBy(asc(addonGroups.name));
+    .orderBy(asc(addonGroups.displayOrder), asc(addonGroups.name));
 
   const options = await tx
     .select({
@@ -119,6 +153,7 @@ export async function loadCatalogBundle(
       outlet_id: addonOptions.outletId,
       addon_group_id: addonOptions.addonGroupId,
       name: addonOptions.name,
+      short_code: addonOptions.shortCode,
       dietary_type: addonOptions.dietaryType,
       price_minor: addonOptions.priceMinor,
       is_default: addonOptions.isDefault,
@@ -139,6 +174,9 @@ export async function loadCatalogBundle(
       menu_item_id: menuItemAddonGroups.menuItemId,
       menu_item_variation_id: menuItemAddonGroups.menuItemVariationId,
       addon_group_id: menuItemAddonGroups.addonGroupId,
+      min_choices_override: menuItemAddonGroups.minChoicesOverride,
+      max_choices_override: menuItemAddonGroups.maxChoicesOverride,
+      allow_repeat_override: menuItemAddonGroups.allowRepeatOverride,
       display_order: menuItemAddonGroups.displayOrder,
     })
     .from(menuItemAddonGroups)
@@ -158,23 +196,22 @@ export async function loadCatalogBundle(
       mrp_minor: menuItems.mrpMinor,
       description: menuItems.description,
       image_url: menuItems.imageUrl,
-      item_kind: menuItems.itemKind,
       dietary_type: menuItems.dietaryType,
       tags: menuItems.tags,
-      order_types: menuItems.orderTypes,
       prep_time_minutes: menuItems.prepTimeMinutes,
       allow_decimals: menuItems.allowDecimals,
-      unit_label: menuItems.unitLabel,
       base_price_minor: menuItems.basePriceMinor,
       packing_charge_minor: menuItems.packingChargeMinor,
       packing_charge_mode: menuItems.packingChargeMode,
       gst_rate_bps: menuItems.gstRateBps,
+      tax_regime: menuItems.taxRegime,
+      vat_rate_bps: menuItems.vatRateBps,
+      liquor_peg_ml: menuItems.liquorPegMl,
       is_tax_inclusive: menuItems.isTaxInclusive,
       hsn_sac_code: menuItems.hsnSacCode,
       kitchen_station: menuItems.kitchenStation,
-      availability_schedule: menuItems.availabilitySchedule,
+      schedule_id: menuItems.scheduleId,
       has_variations: menuItems.hasVariations,
-      is_favorite: menuItems.isFavorite,
       is_discountable: menuItems.isDiscountable,
       is_open_price: menuItems.isOpenPrice,
       is_available: menuItems.isAvailable,
@@ -194,6 +231,8 @@ export async function loadCatalogBundle(
       id: menuItemVariations.id,
       outlet_id: menuItemVariations.outletId,
       menu_item_id: menuItemVariations.menuItemId,
+      template_id: menuItemVariations.templateId,
+      department: menuItemVariations.department,
       name: menuItemVariations.name,
       short_code: menuItemVariations.shortCode,
       barcode: menuItemVariations.barcode,
@@ -202,6 +241,7 @@ export async function loadCatalogBundle(
       packing_charge_minor: menuItemVariations.packingChargeMinor,
       gst_rate_bps: menuItemVariations.gstRateBps,
       kitchen_station: menuItemVariations.kitchenStation,
+      schedule_id: menuItemVariations.scheduleId,
       is_default: menuItemVariations.isDefault,
       is_available: menuItemVariations.isAvailable,
       auto_turn_on_at: menuItemVariations.autoTurnOnAt,
@@ -222,43 +262,50 @@ export async function loadCatalogBundle(
       section_id: menuItemPriceOverrides.sectionId,
       channel_code: menuItemPriceOverrides.channelCode,
       price_minor: menuItemPriceOverrides.priceMinor,
+      is_visible: menuItemPriceOverrides.isVisible,
     })
     .from(menuItemPriceOverrides)
     .where(eq(menuItemPriceOverrides.outletId, outletId));
 
   return {
-    categories: categories.map((r) => ({ ...r, version: num(r.version) })),
-    addon_groups: groups.map((r) => ({
-      ...r,
-      version: num(r.version),
-      used_by_count: num(r.used_by_count),
-    })),
-    addon_options: options.map((r) => ({
-      ...r,
-      price_minor: num(r.price_minor),
-      auto_turn_on_at: isoOpt(r.auto_turn_on_at),
-      version: num(r.version),
-    })),
-    menu_item_addon_groups: links,
-    items: items.map((r) => ({
-      ...r,
-      mrp_minor: numOpt(r.mrp_minor),
-      base_price_minor: num(r.base_price_minor),
-      packing_charge_minor: num(r.packing_charge_minor),
-      auto_turn_on_at: isoOpt(r.auto_turn_on_at),
-      version: num(r.version),
-    })),
-    menu_item_variations: variations.map((r) => ({
-      ...r,
-      mrp_minor: numOpt(r.mrp_minor),
-      price_minor: num(r.price_minor),
-      packing_charge_minor: numOpt(r.packing_charge_minor),
-      auto_turn_on_at: isoOpt(r.auto_turn_on_at),
-      version: num(r.version),
-    })),
-    price_overrides: overrides.map((r) => ({
-      ...r,
-      price_minor: num(r.price_minor),
-    })),
+    newCatalogVersion,
+    bundle: {
+      menu_schedules: schedules.map((r) => ({ ...r, version: num(r.version) })),
+      variation_templates: templates.map((r) => ({ ...r, version: num(r.version) })),
+      categories: categories.map((r) => ({ ...r, version: num(r.version) })),
+      addon_groups: groups.map((r) => ({
+        ...r,
+        version: num(r.version),
+        used_by_count: num(r.used_by_count),
+      })),
+      addon_options: options.map((r) => ({
+        ...r,
+        price_minor: num(r.price_minor),
+        auto_turn_on_at: isoOpt(r.auto_turn_on_at),
+        version: num(r.version),
+      })),
+      menu_item_addon_groups: links,
+      items: items.map((r) => ({
+        ...r,
+        mrp_minor: numOpt(r.mrp_minor),
+        base_price_minor: num(r.base_price_minor),
+        packing_charge_minor: num(r.packing_charge_minor),
+        auto_turn_on_at: isoOpt(r.auto_turn_on_at),
+        version: num(r.version),
+      })),
+      menu_item_variations: variations.map((r) => ({
+        ...r,
+        mrp_minor: numOpt(r.mrp_minor),
+        price_minor: num(r.price_minor),
+        packing_charge_minor: numOpt(r.packing_charge_minor),
+        auto_turn_on_at: isoOpt(r.auto_turn_on_at),
+        version: num(r.version),
+      })),
+      price_overrides: overrides.map((r) => ({
+        ...r,
+        price_minor: numOpt(r.price_minor),
+        is_visible: r.is_visible,
+      })),
+    },
   };
 }

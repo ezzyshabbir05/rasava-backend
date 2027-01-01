@@ -42,7 +42,7 @@ export default async function CrmKhataPage() {
           <Table>
             <TableHeader><TableRow>
               <TableHead>Guest</TableHead><TableHead>Phone</TableHead><TableHead>Outstanding</TableHead>
-              <TableHead>Limit</TableHead><TableHead>Status</TableHead>
+              <TableHead>Limit</TableHead><TableHead className="text-center">Status</TableHead>
             </TableRow></TableHeader>
             <TableBody>
               {rows.length === 0 ? (
@@ -55,7 +55,7 @@ export default async function CrmKhataPage() {
                     <TableCell className="font-mono text-xs">{c.phone}</TableCell>
                     <TableCell className="tabular-nums font-medium">{formatINR(Number(c.creditBalanceMinor))}</TableCell>
                     <TableCell className="tabular-nums">{formatINR(Number(c.creditLimitMinor))}</TableCell>
-                    <TableCell>
+                    <TableCell className="text-center">
                       <Badge variant={over ? 'destructive' : 'success'}>{over ? 'Over limit' : 'Active'}</Badge>
                     </TableCell>
                   </TableRow>

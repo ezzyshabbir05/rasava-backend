@@ -42,6 +42,9 @@ export default async function DevicesPage() {
         hostname: outletMasterStations.hostname,
         osInfo: outletMasterStations.osInfo,
         appVersion: outletMasterStations.appVersion,
+        protocolVersion: outletMasterStations.protocolVersion,
+        lastCompatStatus: outletMasterStations.lastCompatStatus,
+        lanClientsSnapshot: outletMasterStations.lanClientsSnapshot,
         lastIp: outletMasterStations.lastIp,
         lastSeenAt: outletMasterStations.lastSeenAt,
         pairedAt: outletMasterStations.pairedAt,
@@ -125,6 +128,68 @@ export default async function DevicesPage() {
 
       <Card>
         <CardHeader>
+          <CardTitle>Connected Node Terminals</CardTitle>
+          <CardDescription>
+            Secondary Wi-Fi terminals paired with this Host Terminal (token-free summary synced via heartbeat).
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Terminal</TableHead>
+                <TableHead>Version / Protocol</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Last Seen</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(() => {
+                const nodes = Array.isArray(data.station?.lanClientsSnapshot)
+                  ? (data.station.lanClientsSnapshot as Array<{
+                      id: string;
+                      device_name: string;
+                      status: string;
+                      app_version?: string | null;
+                      protocol_version?: number | null;
+                      last_compat_status?: string | null;
+                      last_seen_at: number;
+                    }>)
+                  : [];
+                if (nodes.length === 0) {
+                  return (
+                    <TableRow>
+                      <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
+                        No Node Terminals reported yet.
+                      </TableCell>
+                    </TableRow>
+                  );
+                }
+                return nodes.map((n) => (
+                  <TableRow key={n.id}>
+                    <TableCell className="font-medium">{n.device_name}</TableCell>
+                    <TableCell className="text-xs">
+                      {n.app_version ?? '—'} · v{n.protocol_version ?? '?'}
+                      {n.last_compat_status && n.last_compat_status !== 'COMPATIBLE' ? ` (${n.last_compat_status})` : ''}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={n.status === 'ACTIVE' ? 'success' : 'secondary'}>
+                        {n.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {n.last_seen_at ? formatISTDateTime(new Date(n.last_seen_at * 1000)) : '—'}
+                    </TableCell>
+                  </TableRow>
+                ));
+              })()}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle>Station Audit History</CardTitle>
         </CardHeader>
         <CardContent>
@@ -148,9 +213,7 @@ export default async function DevicesPage() {
               ) : (
                 data.events.map((ev) => (
                   <TableRow key={ev.id}>
-                    <TableCell>
-                      <Badge variant="outline">{ev.eventType}</Badge>
-                    </TableCell>
+                    <TableCell className="font-mono text-xs">{ev.eventType}</TableCell>
                     <TableCell>{ev.hostname ?? '—'}</TableCell>
                     <TableCell className="font-mono text-xs">{ev.ipAddress ?? '—'}</TableCell>
                     <TableCell>{ev.reason ?? '—'}</TableCell>

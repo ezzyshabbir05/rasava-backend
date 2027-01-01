@@ -18,7 +18,6 @@ export async function loadOutletDiscountsTx(
       min_order_minor: discounts.minOrderMinor,
       order_types: discounts.orderTypes,
       schedule: discounts.schedule,
-      requires_manager_approval: discounts.requiresManagerApproval,
       is_active: discounts.isActive,
       version: discounts.version,
       updated_at: discounts.updatedAt,

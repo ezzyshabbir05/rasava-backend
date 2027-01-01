@@ -1,7 +1,6 @@
-import { and, asc, eq, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../../db/index.ts';
 import {
-  authAccounts,
   userOutletAccess,
   userOutletPermissions,
   users,
@@ -18,8 +17,8 @@ export interface StaffOwnerInput {
   id: string;
   username: string;
   fullName: string;
-  password: string;
-  updatedAt: Date;
+  posPinHash: string;
+  updatedAt: Date | string;
 }
 
 export interface StaffAccessInput {
@@ -27,7 +26,7 @@ export interface StaffAccessInput {
   userId: string;
   username: string;
   fullName: string;
-  password: string;
+  posPinHash: string;
   title: string;
   maxDiscountBps: number;
   maxVoidMinor: number;
@@ -54,7 +53,11 @@ export function filterPosPermissions(
   return { hasPosAccess, posPermissions };
 }
 
-/** Pure builder implementing strict hash-sync minimization. */
+/**
+ * Pure builder for offline POS SQLite sync.
+ * Strict credential separation: ONLY independent 6-digit POS PIN Argon2id hashes are synced.
+ * Web dashboard password hashes (`auth_accounts.password`) NEVER enter this bundle.
+ */
 export function buildStaffSyncBundle(
   owner: StaffOwnerInput | null,
   accessRows: StaffAccessInput[],
@@ -74,13 +77,20 @@ export function buildStaffSyncBundle(
     role_id: string;
     username: string;
     full_name: string;
-    password_hash: string;
+    pos_pin_hash: string;
     is_active: boolean;
     version: number;
   }> = [];
 
-  if (owner) {
-    const ownerVersion = Math.max(1, Math.floor(owner.updatedAt.getTime() / 1000));
+  if (owner && owner.posPinHash) {
+    const ownerUpdatedMs =
+      owner.updatedAt instanceof Date
+        ? owner.updatedAt.getTime()
+        : new Date(owner.updatedAt).getTime();
+    const ownerVersion = Math.max(
+      1,
+      Number.isFinite(ownerUpdatedMs) ? Math.floor(ownerUpdatedMs / 1000) : 1,
+    );
     roles.push({
       id: owner.id,
       name: 'Owner',
@@ -96,15 +106,16 @@ export function buildStaffSyncBundle(
       role_id: owner.id,
       username: owner.username,
       full_name: owner.fullName,
-      password_hash: owner.password,
+      pos_pin_hash: owner.posPinHash,
       is_active: true,
       version: ownerVersion,
     });
   }
 
   for (const row of accessRows) {
+    if (!row.posPinHash) continue;
     const { hasPosAccess, posPermissions } = filterPosPermissions(false, row.permissions);
-    if (!hasPosAccess) continue; // Web-only user: NEVER sync password hash to POS SQLite.
+    if (!hasPosAccess) continue; // Web-only user: NEVER sync to POS SQLite.
     roles.push({
       id: row.accessId,
       name: row.title,
@@ -120,7 +131,7 @@ export function buildStaffSyncBundle(
       role_id: row.accessId,
       username: row.username,
       full_name: row.fullName,
-      password_hash: row.password,
+      pos_pin_hash: row.posPinHash,
       is_active: true,
       version: Number(row.version),
     });
@@ -130,8 +141,8 @@ export function buildStaffSyncBundle(
 }
 
 /**
- * Builds the backward-compatible `{ roles, staff }` bundle for offline POS SQLite sync
- * using Drizzle ORM.
+ * Builds the `{ roles, staff }` bundle for offline POS SQLite sync using Drizzle ORM.
+ * Reads ONLY `users.posPinHash` — never touches `auth_accounts.password`.
  */
 export async function loadStaffSyncBundle(
   tx: DbOrTx,
@@ -143,19 +154,18 @@ export async function loadStaffSyncBundle(
       id: users.id,
       username: users.username,
       fullName: users.name,
-      password: authAccounts.password,
-      updatedAt: authAccounts.updatedAt,
+      posPinHash: users.posPinHash,
+      updatedAt: sql<Date | string>`GREATEST(${users.updatedAt}, COALESCE(${users.posPinUpdatedAt}, ${users.updatedAt}))`,
     })
     .from(users)
-    .innerJoin(
-      authAccounts,
+    .where(
       and(
-        eq(authAccounts.userId, users.id),
-        eq(authAccounts.providerId, 'credential'),
-        isNotNull(authAccounts.password),
+        eq(users.tenantId, tenantId),
+        eq(users.isOwner, true),
+        eq(users.isActive, true),
+        isNotNull(users.posPinHash),
       ),
     )
-    .where(and(eq(users.tenantId, tenantId), eq(users.isOwner, true), eq(users.isActive, true)))
     .limit(1);
 
   const accessRows = await tx
@@ -164,7 +174,7 @@ export async function loadStaffSyncBundle(
       userId: users.id,
       username: users.username,
       fullName: users.name,
-      password: authAccounts.password,
+      posPinHash: users.posPinHash,
       title: userOutletAccess.title,
       maxDiscountBps: userOutletAccess.maxDiscountBps,
       maxVoidMinor: userOutletAccess.maxVoidMinor,
@@ -172,14 +182,6 @@ export async function loadStaffSyncBundle(
     })
     .from(userOutletAccess)
     .innerJoin(users, and(eq(users.id, userOutletAccess.userId), eq(users.tenantId, userOutletAccess.tenantId)))
-    .innerJoin(
-      authAccounts,
-      and(
-        eq(authAccounts.userId, users.id),
-        eq(authAccounts.providerId, 'credential'),
-        isNotNull(authAccounts.password),
-      ),
-    )
     .where(
       and(
         eq(userOutletAccess.tenantId, tenantId),
@@ -187,6 +189,7 @@ export async function loadStaffSyncBundle(
         eq(userOutletAccess.isActive, true),
         eq(users.isActive, true),
         eq(users.isOwner, false),
+        isNotNull(users.posPinHash),
       ),
     )
     .orderBy(asc(users.name), asc(users.username));
@@ -207,15 +210,15 @@ export async function loadStaffSyncBundle(
   }
 
   return buildStaffSyncBundle(
-    owner && owner.password ? { ...owner, password: owner.password } : null,
+    owner && owner.posPinHash ? { ...owner, posPinHash: owner.posPinHash } : null,
     accessRows
-      .filter((r): r is typeof r & { password: string } => Boolean(r.password))
+      .filter((r): r is typeof r & { posPinHash: string } => Boolean(r.posPinHash))
       .map((r) => ({
         accessId: r.accessId,
         userId: r.userId,
         username: r.username,
         fullName: r.fullName,
-        password: r.password,
+        posPinHash: r.posPinHash,
         title: r.title,
         maxDiscountBps: Number(r.maxDiscountBps),
         maxVoidMinor: Number(r.maxVoidMinor),

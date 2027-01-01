@@ -4,10 +4,14 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   Analytics01Icon,
+  ArrowLeftRightIcon,
   Award01Icon,
   ChefHatIcon,
+  ClipboardIcon,
   ComputerIcon,
+  Delete02Icon,
   DeliveryTruck01Icon,
+  FactoryIcon,
   File01Icon,
   GridViewIcon,
   Home01Icon,
@@ -18,9 +22,11 @@ import {
   Settings01Icon,
   ShieldUserIcon,
   SlidersHorizontalIcon,
+  Store01Icon,
   Tag01Icon,
   UserGroupIcon,
   Wallet01Icon,
+  WeightScale01Icon,
 } from '@hugeicons/core-free-icons';
 import type { NavIconKey } from './nav-config';
 
@@ -44,6 +50,12 @@ const MAP = {
   wallet: Wallet01Icon,
   chef: ChefHatIcon,
   tag: Tag01Icon,
+  transfer: ArrowLeftRightIcon,
+  scale: WeightScale01Icon,
+  trash: Delete02Icon,
+  clipboard: ClipboardIcon,
+  factory: FactoryIcon,
+  store: Store01Icon,
 } as const;
 
 export function NavIcon({

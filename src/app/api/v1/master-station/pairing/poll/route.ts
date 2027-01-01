@@ -1,18 +1,20 @@
 import { and, eq, ne, sql } from 'drizzle-orm';
+import { db } from '@/db';
 import {
   masterStationTokens,
   outletLicenses,
   outletMasterStations,
   pairingRequests,
 } from '@/db/schema';
-import { recordAudit, withAdminTx } from '@/db/rls';
+import { notifyOutletEvent, recordAudit, withAdminTx } from '@/db/rls';
 import { generateDeviceToken } from '@/lib/station/crypto';
 import { getStationConfig } from '@/lib/station/env';
-import { emitOutletEvent } from '@/lib/station/events';
 import {
+  deriveEffectiveStatus,
   fetchOutletLicense,
   issueSignedLease,
   loadOutletSnapshot,
+  parseLicenseStatus,
 } from '@/lib/station/licensing';
 import { hashPollSecret } from '@/lib/station/pairing-code';
 import {
@@ -23,7 +25,11 @@ import {
   stationErrorResponse,
   stationJson,
 } from '@/lib/station/protocol';
-import { recordStationEvent } from '@/lib/station/station-ops';
+import {
+  checkPairingRateLimit,
+  recordPairingAttempt,
+  recordStationEvent,
+} from '@/lib/station/station-ops';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -31,11 +37,20 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
   try {
     checkProtocolCompat(req.headers);
-    const body = await readJsonBodyLimited<{ poll_secret?: string }>(req);
+    const body = await readJsonBodyLimited<{ poll_secret?: string; device_pubkey_b64?: string }>(req);
     const ip = extractClientIp(req.headers);
+    const ipKey = ip ?? 'unknown';
+
+    await checkPairingRateLimit(db, 'POLL', ipKey, 5, 30, 180);
+
     const pollRaw = (body.poll_secret ?? '').trim();
     if (!pollRaw) {
       throw StationError.badRequest('MISSING_SESSION_TOKEN', 'Pairing session token is missing.');
+    }
+    const pubkeyClaim = (body.device_pubkey_b64 ?? '').trim();
+    if (!pubkeyClaim) {
+      await recordPairingAttempt(db, 'POLL', ipKey, null, 'BAD_PUBKEY', null);
+      throw StationError.badRequest('INVALID_TERMINAL_KEY', 'Device public key is required to complete pairing.');
     }
     const pollHash = hashPollSecret(pollRaw);
     const now = new Date();
@@ -62,7 +77,12 @@ export async function POST(req: Request) {
         .for('update');
 
       if (!row) {
+        await recordPairingAttempt(db, 'POLL', ipKey, null, 'NOT_FOUND', null);
         throw StationError.notFound('PAIRING_NOT_FOUND', 'Pairing session not found.');
+      }
+      if (row.devicePubkeyB64 !== pubkeyClaim) {
+        await recordPairingAttempt(db, 'POLL', ipKey, null, 'PUBKEY_MISMATCH', row.approvedOutletId);
+        throw StationError.forbidden('PAIRING_KEY_MISMATCH', 'Device key does not match this pairing session.');
       }
       if (row.status === 'CONSUMED') {
         throw StationError.conflict('PAIRING_ALREADY_CONSUMED', 'Pairing session already completed.');
@@ -104,11 +124,33 @@ export async function POST(req: Request) {
       const tenantId = row.approvedTenantId;
       const outletId = row.approvedOutletId;
 
-      await tx
-        .select({ id: outletLicenses.id })
+      const [licRow] = await tx
+        .select({
+          id: outletLicenses.id,
+          status: outletLicenses.status,
+          validUntil: outletLicenses.validUntil,
+          graceUntil: outletLicenses.graceUntil,
+        })
         .from(outletLicenses)
         .where(eq(outletLicenses.outletId, outletId))
         .for('update');
+
+      if (!licRow) {
+        throw StationError.conflict('LICENSE_NOT_ACTIVE', 'Outlet licensing is not active.');
+      }
+      const effLic = deriveEffectiveStatus(
+        parseLicenseStatus(licRow.status),
+        licRow.validUntil,
+        licRow.graceUntil,
+        now,
+      );
+      if (effLic !== 'ACTIVE' && effLic !== 'GRACE_PERIOD') {
+        await tx
+          .update(pairingRequests)
+          .set({ status: 'EXPIRED' })
+          .where(eq(pairingRequests.id, row.id));
+        throw StationError.conflict('LICENSE_NOT_ACTIVE', 'Outlet licensing is no longer active.');
+      }
 
       const [st] = await tx
         .select({
@@ -223,6 +265,10 @@ export async function POST(req: Request) {
       const license = await fetchOutletLicense(tx, outletId, now);
       const leaseJwt = issueSignedLease(cfg, st.id, st.stationCode, tenantId, outletId, license, now);
 
+      if (prevStatus === 'ACTIVE') {
+        await notifyOutletEvent(tx, outletId, 'STATION_REVOKED');
+      }
+
       return {
         payload: {
           status: 'APPROVED',
@@ -236,13 +282,9 @@ export async function POST(req: Request) {
           license_lease_jwt: leaseJwt,
           server_time_utc: now.toISOString(),
         },
-        revokedOutletId: prevStatus === 'ACTIVE' ? outletId : null,
       };
     });
 
-    if (outcome.revokedOutletId) {
-      emitOutletEvent(outcome.revokedOutletId, 'STATION_REVOKED');
-    }
     return stationJson(outcome.payload, 200, req);
   } catch (err) {
     return stationErrorResponse(err, req);

@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
 
 export default function InventoryIndexPage() {
-  redirect('/inventory/items');
+  redirect('/inventory/raw-materials');
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
@@ -27,14 +27,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb';
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -50,7 +42,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {
-  buildBreadcrumbs,
+  findActiveLeaf,
   findActiveSection,
   NAV_ACCOUNT,
   type NavLeafItem,
@@ -150,8 +142,8 @@ export function AppShell({
     [sections, activeSectionId],
   );
 
-  const breadcrumbs = useMemo(
-    () => buildBreadcrumbs(pathname, sections),
+  const activeLeaf = useMemo(
+    () => findActiveLeaf(pathname, sections),
     [pathname, sections],
   );
 
@@ -253,6 +245,25 @@ export function AppShell({
               ))}
             </SelectContent>
           </Select>
+        </div>
+      )}
+
+      {/* Back button (pinned above search, matching Cloudflare drill-down layout) */}
+      {currentSection && (
+        <div className="shrink-0 px-3 pt-3">
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            className="group w-full justify-start"
+            onClick={goBack}
+          >
+            <HugeiconsIcon
+              icon={ArrowLeft01Icon}
+              className="size-4 shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5"
+            />
+            <span className="truncate">Back</span>
+          </Button>
         </div>
       )}
 
@@ -413,21 +424,6 @@ export function AppShell({
                 transition={SLIDE_SPRING}
                 className="space-y-2"
               >
-                {/* Back button */}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="group w-full justify-start text-muted-foreground hover:text-foreground"
-                  onClick={goBack}
-                >
-                  <HugeiconsIcon
-                    icon={ArrowLeft01Icon}
-                    className="size-4 shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5"
-                  />
-                  <span className="truncate">Back</span>
-                </Button>
-
                 {/* Child Links */}
                 <div className="space-y-0.5">
                   {currentSection.children.map((child) => {
@@ -491,8 +487,8 @@ export function AppShell({
 
       {/* Right Column: Sticky Header + Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 border-b bg-background/95 backdrop-blur">
-          <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
+        <header className="sticky top-0 z-30 h-14 border-b bg-background/95 backdrop-blur">
+          <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
             <div className="flex min-w-0 items-center gap-3">
               <Button
                 variant="ghost"
@@ -507,29 +503,11 @@ export function AppShell({
                 orientation="vertical"
                 className="hidden data-[orientation=vertical]:h-4 sm:block lg:hidden"
               />
-              <Breadcrumb className="min-w-0">
-                <BreadcrumbList className="flex-nowrap overflow-hidden">
-                  {breadcrumbs.map((crumb, idx) => {
-                    const isLast = idx === breadcrumbs.length - 1;
-                    return (
-                      <Fragment key={`${crumb.label}-${idx}`}>
-                        {idx > 0 && <BreadcrumbSeparator />}
-                        <BreadcrumbItem className="min-w-0 truncate">
-                          {isLast || !crumb.href ? (
-                            <BreadcrumbPage className="truncate">{crumb.label}</BreadcrumbPage>
-                          ) : (
-                            <BreadcrumbLink asChild>
-                              <Link href={crumb.href} className="truncate">
-                                {crumb.label}
-                              </Link>
-                            </BreadcrumbLink>
-                          )}
-                        </BreadcrumbItem>
-                      </Fragment>
-                    );
-                  })}
-                </BreadcrumbList>
-              </Breadcrumb>
+              {activeLeaf && (
+                <h1 className="truncate text-sm font-semibold tracking-tight">
+                  {activeLeaf.label}
+                </h1>
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
@@ -539,10 +517,8 @@ export function AppShell({
                 onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
                 aria-label="Toggle theme"
               >
-                <HugeiconsIcon
-                  icon={resolvedTheme === 'dark' ? Sun03Icon : Moon02Icon}
-                  className="size-4"
-                />
+                <HugeiconsIcon icon={Moon02Icon} className="size-4 dark:hidden" />
+                <HugeiconsIcon icon={Sun03Icon} className="hidden size-4 dark:block" />
               </Button>
 
               {/* Profile dropdown */}
@@ -609,7 +585,7 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-4 sm:px-6">
           {children}
         </main>
       </div>

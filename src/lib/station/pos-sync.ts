@@ -16,6 +16,7 @@ import {
   payments,
   posAuditLogs,
   reservations,
+  stockAreaBalances,
   stockLedger,
   syncEventReceipts,
   waitlistEntries,
@@ -113,12 +114,19 @@ class SyncApplyError extends Error {
   }
 }
 
+function getPgErrorCode(err: unknown): string | undefined {
+  const e = err as { code?: string; cause?: { code?: string } };
+  if (typeof e?.code === 'string' && e.code) return e.code;
+  if (typeof e?.cause?.code === 'string' && e.cause.code) return e.cause.code;
+  return undefined;
+}
+
 function mapPgSyncError(ctx: string, err: unknown): SyncApplyError {
-  const pgErr = err as { code?: string; message?: string };
-  const code = pgErr?.code;
-  console.error(`[pos-sync] event failed (${ctx}):`, pgErr?.message ?? err);
+  const pgErr = err as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+  const code = getPgErrorCode(err);
+  console.error(`[pos-sync] event failed (${ctx}, code=${code ?? 'none'}):`, pgErr?.cause?.message ?? pgErr?.message ?? err);
   if (code === '23505') return new SyncApplyError('quarantine', `${ctx}: duplicate record`);
-  if (code === '23503') return new SyncApplyError('quarantine', `${ctx}: referenced record missing`);
+  if (code === '23503') return new SyncApplyError('deferred', `${ctx}: referenced record missing`);
   if (code === '23514') return new SyncApplyError('quarantine', `${ctx}: invalid value`);
   if (code === '22001' || code === '22003' || code === '22P02') {
     return new SyncApplyError('quarantine', `${ctx}: malformed field value`);
@@ -186,8 +194,8 @@ async function applyEvent(
         }
         const amountMinor = asOptInt(payload.amount_minor);
         if (amountMinor === null) throw new SyncApplyError('quarantine', 'Missing amount_minor');
-        if ((entryType === 'DEBIT_SALE' || entryType === 'CREDIT_PAYMENT') && amountMinor < 0) {
-          throw new SyncApplyError('quarantine', `${entryType} amount_minor must be non-negative`);
+        if ((entryType === 'DEBIT_SALE' || entryType === 'CREDIT_PAYMENT') && amountMinor <= 0) {
+          throw new SyncApplyError('quarantine', `${entryType} amount_minor must be positive`);
         }
         const createdAt = parseTs(payload.created_at);
         const inserted = await tx
@@ -315,7 +323,23 @@ async function applyEvent(
             outletId: device.outletId,
             stationId: device.stationId,
             orderNumber: asStr(payload.order_number),
-            orderChannelCode: asStr(payload.order_channel_code, 'DINE_IN'),
+            tokenNumber: asOptStr(payload.token_number),
+            tokenDate: asOptStr(payload.token_date),
+            tabLabel: asOptStr(payload.tab_label),
+            guestCount: asOptInt(payload.guest_count),
+            scheduledFor:
+              payload.scheduled_for !== undefined && payload.scheduled_for !== null
+                ? parseTs(payload.scheduled_for)
+                : null,
+            depositMinor: Math.max(0, asInt(payload.deposit_minor, 0)),
+            virtualBrandId: parseUuid(payload.virtual_brand_id),
+            advanceNotes: asStr(payload.advance_notes),
+            advanceStatus: ['NONE', 'BOOKED', 'READY_FOR_PICKUP', 'FULFILLED', 'CANCELLED'].includes(
+              asStr(payload.advance_status, 'NONE'),
+            )
+              ? asStr(payload.advance_status, 'NONE')
+              : 'NONE',
+            orderChannelCode: asStr(payload.order_channel_code, 'DINE_IN').trim().toUpperCase() || 'DINE_IN',
             tableId: parseUuid(payload.table_id),
             tableCode: asOptStr(payload.table_code),
             customerId: parseUuid(payload.customer_id),
@@ -339,6 +363,15 @@ async function applyEvent(
             set: {
               tableId: sql`EXCLUDED.table_id`,
               tableCode: sql`EXCLUDED.table_code`,
+              tokenNumber: sql`COALESCE(EXCLUDED.token_number, ${orders.tokenNumber})`,
+              tokenDate: sql`COALESCE(EXCLUDED.token_date, ${orders.tokenDate})`,
+              tabLabel: sql`EXCLUDED.tab_label`,
+              guestCount: sql`EXCLUDED.guest_count`,
+              scheduledFor: sql`EXCLUDED.scheduled_for`,
+              depositMinor: sql`EXCLUDED.deposit_minor`,
+              virtualBrandId: sql`EXCLUDED.virtual_brand_id`,
+              advanceNotes: sql`EXCLUDED.advance_notes`,
+              advanceStatus: sql`EXCLUDED.advance_status`,
               customerId: sql`EXCLUDED.customer_id`,
               guestName: sql`EXCLUDED.guest_name`,
               guestPhone: sql`EXCLUDED.guest_phone`,
@@ -390,6 +423,9 @@ async function applyEvent(
                 note: asStr(it.note),
                 isComplimentary: asBool(it.is_complimentary, false),
                 kitchenStatus: asStr(it.kitchen_status, 'PENDING'),
+                courseCode: asOptStr(it.course_code),
+                fireStatus: asStr(it.fire_status, 'IMMEDIATE'),
+                seatNumber: asOptInt(it.seat_number),
                 voidReason: asOptStr(it.void_reason),
                 approvedByName: asOptStr(it.approved_by_name),
                 kotId: parseUuid(it.kot_id),
@@ -412,6 +448,9 @@ async function applyEvent(
                   note: sql`EXCLUDED.note`,
                   isComplimentary: sql`EXCLUDED.is_complimentary`,
                   kitchenStatus: sql`EXCLUDED.kitchen_status`,
+                  courseCode: sql`EXCLUDED.course_code`,
+                  fireStatus: sql`EXCLUDED.fire_status`,
+                  seatNumber: sql`EXCLUDED.seat_number`,
                   voidReason: sql`EXCLUDED.void_reason`,
                   approvedByName: sql`EXCLUDED.approved_by_name`,
                   kotId: sql`COALESCE(EXCLUDED.kot_id, ${orderItems.kotId})`,
@@ -483,8 +522,8 @@ async function applyEvent(
         if (grandTotal === null) {
           throw new SyncApplyError('quarantine', 'Partial INVOICE_RECORD missing grand_total_minor');
         }
-        if (invoiceType !== 'CREDIT_NOTE' && grandTotal < 0) {
-          throw new SyncApplyError('quarantine', 'Non-credit-note invoice grand_total_minor cannot be negative');
+        if (grandTotal < 0) {
+          throw new SyncApplyError('quarantine', 'Invoice grand_total_minor cannot be negative');
         }
         let buyerGstin: string | null = null;
         const rawGstin = asOptStr(payload.buyer_gstin)?.trim();
@@ -529,6 +568,7 @@ async function applyEvent(
             refundReason: asOptStr(payload.refund_reason),
             reprintCount: asInt(payload.reprint_count, 0),
             originalPrintedAt: origPrintedAt,
+            zReportId: parseUuid(payload.z_report_id),
             createdByName: asStr(payload.created_by_name),
             createdAt: invCreatedAt,
           })
@@ -539,7 +579,8 @@ async function applyEvent(
               refundedMinor: sql`GREATEST(${invoices.refundedMinor}, EXCLUDED.refunded_minor)`,
               status: sql`CASE
                 WHEN ${invoices.status} = 'CANCELLED' THEN 'CANCELLED'
-                WHEN ${invoices.status} = 'PAID' AND EXCLUDED.status IN ('UNPAID', 'OPEN') THEN 'PAID'
+                WHEN ${invoices.status} = 'REFUNDED' THEN 'REFUNDED'
+                WHEN ${invoices.status} = 'PAID' AND EXCLUDED.status IN ('UNPAID', 'OPEN', 'PARTIAL') THEN 'PAID'
                 ELSE EXCLUDED.status
               END`,
               supplyType: sql`EXCLUDED.supply_type`,
@@ -549,6 +590,7 @@ async function applyEvent(
               refundReason: sql`COALESCE(EXCLUDED.refund_reason, ${invoices.refundReason})`,
               reprintCount: sql`GREATEST(${invoices.reprintCount}, EXCLUDED.reprint_count)`,
               originalPrintedAt: sql`COALESCE(${invoices.originalPrintedAt}, EXCLUDED.original_printed_at)`,
+              zReportId: sql`COALESCE(${invoices.zReportId}, EXCLUDED.z_report_id)`,
             },
             setWhere: and(
               eq(invoices.tenantId, device.tenantId),
@@ -575,7 +617,7 @@ async function applyEvent(
             invoiceId,
             orderId,
             paymentType: asStr(payload.payment_type, 'PAYMENT'),
-            tenderType: asStr(payload.tender_type, 'CASH'),
+            tenderType: asStr(payload.tender_type, 'CASH').trim().toUpperCase() || 'CASH',
             amountMinor: Math.max(0, asInt(payload.amount_minor, 0)),
             tenderedMinor: asOptInt(payload.tendered_minor),
             tipMinor: Math.max(0, asInt(payload.tip_minor, 0)),
@@ -746,7 +788,34 @@ async function applyEvent(
               version: sql`${inventoryItems.version} + 1`,
             })
             .where(and(eq(inventoryItems.id, itemId), eq(inventoryItems.outletId, device.outletId)))
-            .returning({ currentStockTh: inventoryItems.currentStockTh });
+            .returning({
+              currentStockTh: inventoryItems.currentStockTh,
+              storageArea: inventoryItems.storageArea,
+            });
+
+          if (upd) {
+            const area = upd.storageArea || 'Dry Store';
+            await tx
+              .insert(stockAreaBalances)
+              .values({
+                tenantId: device.tenantId,
+                outletId: device.outletId,
+                inventoryItemId: itemId,
+                storageArea: area,
+                qtyTh: baseDelta,
+              })
+              .onConflictDoUpdate({
+                target: [
+                  stockAreaBalances.outletId,
+                  stockAreaBalances.inventoryItemId,
+                  stockAreaBalances.storageArea,
+                ],
+                set: {
+                  qtyTh: sql`${stockAreaBalances.qtyTh} + ${baseDelta}`,
+                  updatedAt: sql`now()`,
+                },
+              });
+          }
 
           if (baseDelta < 0 && (mvType === 'SALE_DEPLETION' || mvType === 'WASTAGE')) {
             await consumeFefoBatchesTx(tx, device.outletId, itemId, Math.abs(baseDelta), null);
@@ -767,7 +836,7 @@ async function applyEvent(
                   .update(inventoryItems)
                   .set({ autoDisabledByStock: true })
                   .where(and(eq(inventoryItems.id, itemId), eq(inventoryItems.outletId, device.outletId)));
-                await tx
+                const disabledDishes = await tx
                   .update(menuItems)
                   .set({ isAvailable: false, version: sql`${menuItems.version} + 1` })
                   .where(
@@ -776,7 +845,21 @@ async function applyEvent(
                       eq(menuItems.directInventoryItemId, itemId),
                       eq(menuItems.isAvailable, true),
                     ),
+                  )
+                  .returning({ id: menuItems.id });
+                if (disabledDishes.length > 0) {
+                  await tx
+                    .update(outletSyncCursors)
+                    .set({ catalogVersion: sql`${outletSyncCursors.catalogVersion} + 1` })
+                    .where(eq(outletSyncCursors.outletId, device.outletId));
+                  await tx.execute(
+                    sql`SELECT pg_notify('outlet_events', ${JSON.stringify({
+                      outlet_id: device.outletId,
+                      event_type: 'CATALOG_UPDATED',
+                      ts: Math.floor(Date.now() / 1000),
+                    })})`,
                   );
+                }
               }
             } else if (baseDelta > 0) {
               await autoRestoreDishesForItemTx(tx, device.outletId, itemId, ns);
@@ -794,6 +877,12 @@ async function applyEvent(
       case 'WASTAGE_LOG': {
         const id = parseUuid(payload.id);
         if (!id) throw new SyncApplyError('quarantine', 'Missing wastage id');
+        const invItemId = parseUuid(payload.inventory_item_id);
+        const menuItemId = parseUuid(payload.menu_item_id);
+        if (!invItemId && !menuItemId) {
+          throw new SyncApplyError('quarantine', 'WASTAGE_LOG requires inventory_item_id or menu_item_id');
+        }
+        const reason = asStr(payload.reason, 'OTHER').trim() || 'OTHER';
         const inputQty = Math.max(1, asInt(payload.input_qty_th, 1000));
         const baseQty = Math.max(1, asInt(payload.base_qty_th, inputQty));
         const createdAt = parseTs(payload.created_at);
@@ -803,12 +892,12 @@ async function applyEvent(
             id,
             tenantId: device.tenantId,
             outletId: device.outletId,
-            inventoryItemId: parseUuid(payload.inventory_item_id),
-            menuItemId: parseUuid(payload.menu_item_id),
+            inventoryItemId: invItemId,
+            menuItemId,
             unitCode: asStr(payload.unit_code, 'g'),
             inputQtyTh: inputQty,
             baseQtyTh: baseQty,
-            reason: asStr(payload.reason, 'OTHER'),
+            reason,
             costMinor: Math.max(0, asInt(payload.cost_minor, 0)),
             notes: asStr(payload.notes),
             actorName: asStr(payload.actor_name),
@@ -823,10 +912,11 @@ async function applyEvent(
     }
   } catch (err) {
     if (err instanceof SyncApplyError) throw err;
-    if (err instanceof Error && !('code' in err)) {
-      throw new SyncApplyError('quarantine', err.message);
+    if (getPgErrorCode(err)) {
+      throw mapPgSyncError(eventType, err);
     }
-    throw mapPgSyncError(eventType, err);
+    console.error(`[pos-sync] unexpected error (${eventType}):`, err);
+    throw new SyncApplyError('deferred', `${eventType}: internal sync error`);
   }
 }
 
@@ -897,38 +987,44 @@ export async function processSyncPushBatch(
         await applyEvent(spTx, device, ev.event_type, ev.payload ?? {});
       });
       if (ev.event_type === 'STOCK_LEDGER_ENTRY') inventoryTouched = true;
-      await tx.insert(syncEventReceipts).values({
-        clientEventId: ev.event_id,
-        tenantId: device.tenantId,
-        outletId: device.outletId,
-        stationId: device.stationId,
-        eventType: ev.event_type,
-        status: 'ACK',
-        eventVersion,
-        appVersion: clientApp,
-        protocolVersion,
-        updatedAt: sql`now()`,
-      });
+      await tx
+        .insert(syncEventReceipts)
+        .values({
+          clientEventId: ev.event_id,
+          tenantId: device.tenantId,
+          outletId: device.outletId,
+          stationId: device.stationId,
+          eventType: ev.event_type,
+          status: 'ACK',
+          eventVersion,
+          appVersion: clientApp,
+          protocolVersion,
+          updatedAt: sql`now()`,
+        })
+        .onConflictDoNothing({ target: syncEventReceipts.clientEventId });
       results.push({ event_id: ev.event_id, status: 'ACK' });
     } catch (err) {
       if (err instanceof SyncApplyError && err.kind === 'deferred') {
         results.push({ event_id: ev.event_id, status: 'DEFERRED', error: err.message });
       } else {
         const msg = err instanceof Error ? err.message : 'Unknown sync error';
-        await tx.insert(syncEventReceipts).values({
-          clientEventId: ev.event_id,
-          tenantId: device.tenantId,
-          outletId: device.outletId,
-          stationId: device.stationId,
-          eventType: ev.event_type,
-          status: 'DEAD_LETTER',
-          errorMessage: msg,
-          payload: ev.payload ?? {},
-          eventVersion,
-          appVersion: clientApp,
-          protocolVersion,
-          updatedAt: sql`now()`,
-        });
+        await tx
+          .insert(syncEventReceipts)
+          .values({
+            clientEventId: ev.event_id,
+            tenantId: device.tenantId,
+            outletId: device.outletId,
+            stationId: device.stationId,
+            eventType: ev.event_type,
+            status: 'DEAD_LETTER',
+            errorMessage: msg,
+            payload: ev.payload ?? {},
+            eventVersion,
+            appVersion: clientApp,
+            protocolVersion,
+            updatedAt: sql`now()`,
+          })
+          .onConflictDoNothing({ target: syncEventReceipts.clientEventId });
         results.push({ event_id: ev.event_id, status: 'QUARANTINED', error: msg });
       }
     }

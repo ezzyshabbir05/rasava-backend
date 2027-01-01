@@ -39,7 +39,7 @@ export default async function InvoicesPage() {
           <Table>
             <TableHeader><TableRow>
               <TableHead>Invoice #</TableHead><TableHead>Type</TableHead><TableHead>Tax</TableHead>
-              <TableHead>Total</TableHead><TableHead>Status</TableHead><TableHead>Date</TableHead>
+              <TableHead>Total</TableHead><TableHead className="text-center">Status</TableHead><TableHead>Date</TableHead>
             </TableRow></TableHeader>
             <TableBody>
               {invoices.length === 0 ? (
@@ -50,7 +50,21 @@ export default async function InvoicesPage() {
                   <TableCell>{inv.invoiceType}</TableCell>
                   <TableCell className="tabular-nums">{formatINR(Number(inv.taxMinor))}</TableCell>
                   <TableCell className="tabular-nums font-medium">{formatINR(Number(inv.grandTotalMinor))}</TableCell>
-                  <TableCell><Badge variant={inv.status === 'PAID' ? 'success' : 'secondary'}>{inv.status}</Badge></TableCell>
+                  <TableCell className="text-center">
+                    <Badge
+                      variant={
+                        inv.status === 'PAID'
+                          ? 'success'
+                          : inv.status === 'CANCELLED'
+                            ? 'destructive'
+                            : inv.status === 'REFUNDED' || inv.status === 'PARTIAL'
+                              ? 'warning'
+                              : 'secondary'
+                      }
+                    >
+                      {inv.status}
+                    </Badge>
+                  </TableCell>
                   <TableCell>{formatISTDateTime(inv.createdAt)}</TableCell>
                 </TableRow>
               ))}

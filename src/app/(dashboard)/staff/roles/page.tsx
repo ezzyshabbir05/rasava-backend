@@ -15,9 +15,9 @@ export default async function StaffRolesPage() {
         description="Starter permission templates and full permission registry across Web and POS."
       />
       <StaffClient
+        key={outlet.outletId}
         activeOutletId={outlet.outletId}
         actorUserId={ctx.userId}
-        actorIsOwner={ctx.isOwner}
         actorCanMultiOutlet={ctx.canAccessMultipleOutlets}
         manageableOutlets={data.manageableOutlets}
         members={data.members}

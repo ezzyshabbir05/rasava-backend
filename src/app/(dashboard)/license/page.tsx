@@ -75,7 +75,17 @@ export default async function LicensePage() {
           <CardTitle>{data.license?.planName ?? 'No plan assigned'}</CardTitle>
           <CardDescription>License version #{data.license?.licenseVersion ?? 1}</CardDescription>
           <CardAction>
-            <Badge variant={data.license?.status === 'ACTIVE' ? 'success' : 'warning'}>
+            <Badge
+              variant={
+                data.license?.status === 'ACTIVE'
+                  ? 'success'
+                  : data.license?.status === 'EXPIRED' ||
+                      data.license?.status === 'SUSPENDED' ||
+                      data.license?.status === 'CANCELLED'
+                    ? 'destructive'
+                    : 'warning'
+              }
+            >
               {licenseStatusLabel(data.license?.status ?? 'PENDING_ACTIVATION')}
             </Badge>
           </CardAction>

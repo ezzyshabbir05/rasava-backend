@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { withTenantTx } from '@/db/rls';
 import {
   authenticateStation,
@@ -5,7 +6,6 @@ import {
   verifyStationPop,
 } from '@/lib/station/auth';
 import { getStationConfig } from '@/lib/station/env';
-import { emitOutletEvent } from '@/lib/station/events';
 import {
   MAX_SYNC_BATCH,
   processSyncPushBatch,
@@ -35,6 +35,10 @@ export async function POST(req: Request) {
   try {
     const now = new Date();
     const compat = checkProtocolCompat(req.headers);
+    const station = await authenticateStation(req.headers);
+    verifyStationPop(req.headers, station.stationId, station.pubkeyB64, Math.floor(now.getTime() / 1000));
+    requireStationActive(station);
+
     const body = await readJsonBodyLimited<SyncPushBody>(req);
     const cfg = getStationConfig();
 
@@ -53,10 +57,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const station = await authenticateStation(req.headers);
-    verifyStationPop(req.headers, station.stationId, station.pubkeyB64, Math.floor(now.getTime() / 1000));
-    requireStationActive(station);
-
     const events = Array.isArray(body.events) ? body.events : [];
     if (events.length > MAX_SYNC_BATCH) {
       throw StationError.badRequest(
@@ -68,13 +68,20 @@ export async function POST(req: Request) {
     const clientApp = body.app_version ?? compat.clientAppVersion ?? null;
     const protoVer = typeof body.protocol_version === 'number' ? body.protocol_version : compat.clientProto;
 
-    const { results, inventoryTouched } = await withTenantTx(station.tenantId, (client) =>
-      processSyncPushBatch(client, station, events, clientApp, protoVer),
-    );
-
-    if (inventoryTouched) {
-      emitOutletEvent(station.outletId, 'INVENTORY_UPDATED');
-    }
+    const { results, inventoryTouched } = await withTenantTx(station.tenantId, async (client) => {
+      const res = await processSyncPushBatch(client, station, events, clientApp, protoVer);
+      if (res.inventoryTouched) {
+        await client.execute(
+          sql`SELECT pg_notify('outlet_events', ${JSON.stringify({
+            outlet_id: station.outletId,
+            event_type: 'INVENTORY_UPDATED',
+            ts: Math.floor(Date.now() / 1000),
+          })})`,
+        );
+      }
+      return res;
+    });
+    void inventoryTouched;
 
     return stationJson(
       {

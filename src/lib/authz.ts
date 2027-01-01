@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { and, asc, eq, inArray } from 'drizzle-orm';
@@ -52,10 +53,10 @@ export interface AuthContext {
   activeOutlet: OutletAssignmentSummary;
 }
 
-export async function getRawSession() {
+export const getRawSession = cache(async () => {
   const hdrs = await headers();
   return auth.api.getSession({ headers: hdrs });
-}
+});
 
 /**
  * Loads active outlet access & direct per-outlet permissions via Drizzle ORM.
@@ -181,9 +182,7 @@ export async function loadUserAssignments(
  *   3. `users.can_access_multiple_outlets` -> main multi-outlet visibility gate.
  *      When false, non-owners are hard-locked to their single primary outlet.
  */
-export async function requireWebAccess(opts?: {
-  allowPasswordChangePending?: boolean;
-}): Promise<AuthContext> {
+const loadWebAccess = cache(async (allowPasswordChangePending: boolean): Promise<AuthContext> => {
   const session = await getRawSession();
   if (!session?.user) {
     redirect('/login');
@@ -216,7 +215,7 @@ export async function requireWebAccess(opts?: {
     redirect('/login?reason=disabled');
   }
 
-  if (u.mustChangePassword && !opts?.allowPasswordChangePending) {
+  if (u.mustChangePassword && !allowPasswordChangePending) {
     redirect('/setup-account');
   }
 
@@ -259,6 +258,12 @@ export async function requireWebAccess(opts?: {
     assignments: visibleAssignments,
     activeOutlet,
   };
+});
+
+export async function requireWebAccess(opts?: {
+  allowPasswordChangePending?: boolean;
+}): Promise<AuthContext> {
+  return loadWebAccess(Boolean(opts?.allowPasswordChangePending));
 }
 
 export class AuthorizationError extends Error {

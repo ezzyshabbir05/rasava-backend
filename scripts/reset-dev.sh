@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Rasava VPS Stack — Clean Dev Reset
-# Wipes the PostgreSQL 19 volume, applies the clean consolidated 0001_baseline_schema.sql,
+# Wipes the PostgreSQL 19 volume, applies all SQL migrations (0001..latest),
 # provisions the non-superuser `rasava_app` role (FORCE RLS), seeds demo outlets/menu/accounts,
 # and rebuilds/starts the 2-container stack (`postgres` + `web`).
 #
@@ -47,7 +47,7 @@ done
 echo "Rebuilding web image..."
 docker compose build web
 
-echo "Applying clean baseline migration (0001_baseline_schema.sql)..."
+echo "Applying SQL migrations (src/db/migrations)..."
 docker compose run --rm \
   -e DATABASE_URL="$SUPER_DB_URL" \
   -v "${VPS_DIR}/src/db:/app/db:ro" \

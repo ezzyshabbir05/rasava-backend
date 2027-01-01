@@ -9,13 +9,13 @@
  *   • Orders (6 per outlet: closed/open/billed), Order Items, KOTs, Invoices, Payments
  *   • Closed Cash Shift + Day-End (Z) Report per outlet
  *
- * Seeded Login Credentials:
- *   • owner@rasava.in    (owner)       / Rasava@1234  — Immutable Owner · All Outlets · Web + POS
- *   • manager1@rasava.in (manager1)    / Manager@123  — Multi-Outlet · IND1 Full · KOR1 Reports Only
- *   • accounts@rasava.in (accountant1) / Account@123  — Multi-Outlet · Web Only (never synced to POS)
- *   • biller1            (synthetic)   / Biller@123   — IND1 Only · POS Only
+ * Seeded Login Credentials (One Identity, Two Credentials — Web Password vs 6-digit POS PIN):
+ *   • owner@rasava.in    (owner)       — Web: Rasava@1234  | POS PIN: 112233  (Immutable Owner · All Outlets · Web + POS)
+ *   • manager1@rasava.in (manager1)    — Web: Manager@123  | POS PIN: 223344  (Multi-Outlet · IND1 Full · KOR1 Reports Only)
+ *   • accounts@rasava.in (accountant1) — Web: Account@123  | POS PIN: (none)  (Multi-Outlet · Web Only — never synced to POS)
+ *   • biller1            (synthetic)   — Web: (none)       | POS PIN: 334455  (IND1 Only · POS Only)
  *
- * Run: node --env-file=backend/web/.env.local --experimental-strip-types backend/web/src/db/seed.ts
+ * Run: node --env-file=backend/.env.local --experimental-strip-types backend/src/db/seed.ts
  */
 import { hash as argon2Hash } from '@node-rs/argon2';
 import { and, eq, sql } from 'drizzle-orm';
@@ -241,8 +241,6 @@ async function seedStarterFloorAndMenu(tx: Tx, tenantId: string, outletId: strin
             tenantId,
             outletId,
             name: group.category,
-            defaultKitchenStation: group.station,
-            defaultGstRateBps: 500,
             displayOrder: cIdx + 1,
           })
           .returning({ id: schema.menuCategories.id })
@@ -277,6 +275,7 @@ async function seedStarterFloorAndMenu(tx: Tx, tenantId: string, outletId: strin
               dietaryType: dietary,
               basePriceMinor: priceMinor,
               gstRateBps: 500,
+              hsnSacCode: '996331',
               kitchenStation: group.station,
               displayOrder: i + 1,
             })
@@ -397,6 +396,23 @@ async function seedInventoryAndProcurement(
           .returning({ id: schema.inventoryItems.id })
       )[0]!.id;
     invIds.set(sku, id);
+
+    await tx
+      .insert(schema.stockAreaBalances)
+      .values({
+        tenantId,
+        outletId,
+        inventoryItemId: id,
+        storageArea: category,
+        qtyTh: stockTh,
+      })
+      .onConflictDoNothing({
+        target: [
+          schema.stockAreaBalances.outletId,
+          schema.stockAreaBalances.inventoryItemId,
+          schema.stockAreaBalances.storageArea,
+        ],
+      });
   }
 
   const po1No = `PO-${outletCode}-0001`;
@@ -733,7 +749,15 @@ async function seedOrdersInvoicesKots(
       const lineSub = m.priceMinor * qty;
       subtotal += lineSub;
       kotItems.push({ name: m.name, qty, station: m.station });
-      invoiceLines.push({ name: m.name, qty, unit_price_minor: m.priceMinor, line_total_minor: lineSub });
+      invoiceLines.push({
+        item_name: m.name,
+        hsn_sac_code: '996331',
+        quantity_thousandths: qty * 1000,
+        unit_price_minor: m.priceMinor,
+        amount_minor: lineSub,
+        tax_rate_bps: 500,
+        is_complimentary: false,
+      });
     }
 
     const [kot] = await tx
@@ -793,8 +817,8 @@ async function seedOrdersInvoicesKots(
           grandTotalMinor: grandTotal,
           paidMinor,
           taxBreakdown: [
-            { code: 'CGST', rate_bps: 250, amount_minor: halfTax },
-            { code: 'SGST', rate_bps: 250, amount_minor: taxMinor - halfTax },
+            { code: 'CGST', name: 'CGST', rate_bps: 250, taxable_minor: subtotal, amount_minor: halfTax },
+            { code: 'SGST', name: 'SGST', rate_bps: 250, taxable_minor: subtotal, amount_minor: taxMinor - halfTax },
           ],
           lineItems: invoiceLines,
           status: s.invStatus,
@@ -979,8 +1003,9 @@ async function main() {
       await seedOrdersInvoicesKots(tx, tenantId, korId, 'KOR1', korFloorMenu.tablesByCode, korFloorMenu.itemsByCode, korCustomers);
 
       const now = new Date();
-      // 1. Immutable Owner
+      // 1. Immutable Owner (Web password + independent 6-digit POS PIN)
       const ownerHash = await argon2Hash('Rasava@1234', ARGON2_OPTS);
+      const ownerPinHash = await argon2Hash('112233', ARGON2_OPTS);
       const [owner] = await tx
         .insert(schema.users)
         .values({
@@ -994,11 +1019,19 @@ async function main() {
           platformRole: 'USER',
           isOwner: true,
           canAccessMultipleOutlets: true,
+          posPinHash: ownerPinHash,
+          posPinUpdatedAt: now,
           setupCompletedAt: now,
         })
         .onConflictDoUpdate({
           target: schema.users.username,
-          set: { name: 'Rasava Owner', isOwner: true, canAccessMultipleOutlets: true },
+          set: {
+            name: 'Rasava Owner',
+            isOwner: true,
+            canAccessMultipleOutlets: true,
+            posPinHash: ownerPinHash,
+            posPinUpdatedAt: now,
+          },
         })
         .returning({ id: schema.users.id });
       await tx
@@ -1009,8 +1042,9 @@ async function main() {
           set: { password: ownerHash },
         });
 
-      // 2. Multi-outlet Manager
+      // 2. Multi-outlet Manager (Web password + independent 6-digit POS PIN)
       const mgrHash = await argon2Hash('Manager@123', ARGON2_OPTS);
+      const mgrPinHash = await argon2Hash('223344', ARGON2_OPTS);
       const [mgr] = await tx
         .insert(schema.users)
         .values({
@@ -1024,11 +1058,19 @@ async function main() {
           isOwner: false,
           canAccessMultipleOutlets: true,
           primaryOutletId: indId,
+          posPinHash: mgrPinHash,
+          posPinUpdatedAt: now,
           setupCompletedAt: now,
         })
         .onConflictDoUpdate({
           target: schema.users.username,
-          set: { name: 'Demo Manager', canAccessMultipleOutlets: true, primaryOutletId: indId },
+          set: {
+            name: 'Demo Manager',
+            canAccessMultipleOutlets: true,
+            primaryOutletId: indId,
+            posPinHash: mgrPinHash,
+            posPinUpdatedAt: now,
+          },
         })
         .returning({ id: schema.users.id });
       await tx
@@ -1049,7 +1091,7 @@ async function main() {
         permissions: ['web.access', 'web.overview.view', 'web.reports.view'],
       });
 
-      // 3. Web-only Accountant
+      // 3. Web-only Accountant (Web password only; NO POS PIN, never synced to POS)
       const acctHash = await argon2Hash('Account@123', ARGON2_OPTS);
       const [acct] = await tx
         .insert(schema.users)
@@ -1064,11 +1106,19 @@ async function main() {
           isOwner: false,
           canAccessMultipleOutlets: true,
           primaryOutletId: indId,
+          posPinHash: null,
+          posPinUpdatedAt: null,
           setupCompletedAt: now,
         })
         .onConflictDoUpdate({
           target: schema.users.username,
-          set: { name: 'Demo Accountant', canAccessMultipleOutlets: true, primaryOutletId: indId },
+          set: {
+            name: 'Demo Accountant',
+            canAccessMultipleOutlets: true,
+            primaryOutletId: indId,
+            posPinHash: null,
+            posPinUpdatedAt: null,
+          },
         })
         .returning({ id: schema.users.id });
       await tx
@@ -1086,8 +1136,8 @@ async function main() {
         });
       }
 
-      // 4. POS-only Biller
-      const billerHash = await argon2Hash('Biller@123', ARGON2_OPTS);
+      // 4. POS-only Biller (6-digit POS PIN only; NO web password / auth_accounts row)
+      const billerPinHash = await argon2Hash('334455', ARGON2_OPTS);
       const [biller] = await tx
         .insert(schema.users)
         .values({
@@ -1101,20 +1151,29 @@ async function main() {
           isOwner: false,
           canAccessMultipleOutlets: false,
           primaryOutletId: indId,
+          posPinHash: billerPinHash,
+          posPinUpdatedAt: now,
           setupCompletedAt: now,
         })
         .onConflictDoUpdate({
           target: schema.users.username,
-          set: { name: 'Demo Biller', canAccessMultipleOutlets: false, primaryOutletId: indId },
+          set: {
+            name: 'Demo Biller',
+            canAccessMultipleOutlets: false,
+            primaryOutletId: indId,
+            posPinHash: billerPinHash,
+            posPinUpdatedAt: now,
+          },
         })
         .returning({ id: schema.users.id });
       await tx
-        .insert(schema.authAccounts)
-        .values({ userId: biller!.id, accountId: biller!.id, providerId: 'credential', password: billerHash })
-        .onConflictDoUpdate({
-          target: [schema.authAccounts.providerId, schema.authAccounts.accountId],
-          set: { password: billerHash },
-        });
+        .delete(schema.authAccounts)
+        .where(
+          and(
+            eq(schema.authAccounts.userId, biller!.id),
+            eq(schema.authAccounts.providerId, 'credential'),
+          ),
+        );
       await grantOutletAccess(tx, {
         tenantId, userId: biller!.id, outletId: indId, title: 'Biller',
         maxDiscountBps: 1000, maxVoidMinor: 0,
@@ -1123,6 +1182,10 @@ async function main() {
     });
 
     console.log('Complete Drizzle ORM dev seed finished (IND1 + KOR1).');
+    console.log('  owner       | Web: Rasava@1234 | POS PIN: 112233');
+    console.log('  manager1    | Web: Manager@123 | POS PIN: 223344');
+    console.log('  accountant1 | Web: Account@123 | POS PIN: (none — Web only)');
+    console.log('  biller1     | Web: (none)      | POS PIN: 334455 (POS only)');
   } finally {
     await pool.end();
   }

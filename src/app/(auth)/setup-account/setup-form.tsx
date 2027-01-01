@@ -36,15 +36,20 @@ export function SetupAccountForm({
       return;
     }
     setLoading(true);
-    const res = await completeAccountSetupAction({ fullName, phone, newPassword });
-    setLoading(false);
-    if (!res.ok) {
-      setError(res.error);
-      return;
+    try {
+      const res = await completeAccountSetupAction({ fullName, phone, newPassword });
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      toast.success('Security setup complete');
+      router.push('/');
+      router.refresh();
+    } catch {
+      setError('Unable to complete setup. Please try again.');
+    } finally {
+      setLoading(false);
     }
-    toast.success('Security setup complete');
-    router.push('/');
-    router.refresh();
   }
 
   return (

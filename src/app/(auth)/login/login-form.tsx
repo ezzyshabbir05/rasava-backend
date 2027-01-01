@@ -57,8 +57,11 @@ export function LoginForm({
         return;
       }
 
-      const target = nextPath && nextPath.startsWith('/') ? nextPath : '/';
-      router.push(target);
+      const safeNext =
+        nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//') && !nextPath.startsWith('/\\')
+          ? nextPath
+          : '/';
+      router.push(safeNext);
       router.refresh();
     } catch {
       setError('Unable to sign in right now. Please try again.');

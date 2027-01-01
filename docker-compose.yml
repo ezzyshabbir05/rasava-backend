@@ -42,7 +42,7 @@ services:
       HOSTNAME: 0.0.0.0
       NODE_OPTIONS: "--max-old-space-size=1024"
       # Use non-superuser role (rasava_app) so PostgreSQL FORCE RLS is enforced.
-      DATABASE_URL: ${APP_DATABASE_URL:-postgres://${POSTGRES_USER:-rasava}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rasava_pos}}
+      DATABASE_URL: ${APP_DATABASE_URL:?APP_DATABASE_URL is required (do not run web app as postgres superuser)}
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-https://app.rasava.in}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://app.rasava.in}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}

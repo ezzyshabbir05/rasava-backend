@@ -1,4 +1,4 @@
-import { and, count, desc, eq, sql } from 'drizzle-orm';
+import { count, desc, eq, sql } from 'drizzle-orm';
 import { payments } from '@/db/schema';
 import { requireOutletPermission, requireWebAccess } from '@/lib/authz';
 import { withTenantTx } from '@/db/rls';
@@ -17,13 +17,13 @@ export default async function ReportsTendersPage() {
     tx
       .select({
         tenderType: payments.tenderType,
-        total: sql<string>`SUM(${payments.amountMinor})`,
+        total: sql<string>`SUM(CASE WHEN ${payments.paymentType} = 'REFUND' THEN -${payments.amountMinor} ELSE ${payments.amountMinor} END)`,
         cnt: count(),
       })
       .from(payments)
-      .where(and(eq(payments.outletId, outlet.outletId), eq(payments.paymentType, 'PAYMENT')))
+      .where(eq(payments.outletId, outlet.outletId))
       .groupBy(payments.tenderType)
-      .orderBy(desc(sql`SUM(${payments.amountMinor})`)),
+      .orderBy(desc(sql`SUM(CASE WHEN ${payments.paymentType} = 'REFUND' THEN -${payments.amountMinor} ELSE ${payments.amountMinor} END)`)),
   );
 
   return (

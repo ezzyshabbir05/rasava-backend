@@ -7,6 +7,7 @@ import {
   createUserWithOutletAccessAction,
   removeOutletAccessAction,
   setUserGlobalActiveAction,
+  setUserPosPinAction,
   updateUserAccountSettingsAction,
   upsertOutletAccessAction,
 } from '@/app/actions/staff-actions';
@@ -86,6 +87,7 @@ export interface MemberView {
   isOwner: boolean;
   canAccessMultipleOutlets: boolean;
   primaryOutletId: string | null;
+  hasPosPin: boolean;
   isActive: boolean;
   outletAccess: MemberOutletAccess[];
 }
@@ -95,7 +97,6 @@ const GROUPS = Array.from(new Set(PERMISSION_REGISTRY.map((p) => p.category)));
 export function StaffClient({
   activeOutletId,
   actorUserId,
-  actorIsOwner,
   actorCanMultiOutlet,
   manageableOutlets,
   members,
@@ -103,7 +104,6 @@ export function StaffClient({
 }: {
   activeOutletId: string;
   actorUserId: string;
-  actorIsOwner: boolean;
   actorCanMultiOutlet: boolean;
   manageableOutlets: ManageableOutlet[];
   members: MemberView[];
@@ -119,6 +119,7 @@ export function StaffClient({
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [newPosPin, setNewPosPin] = useState('');
   const [newOutletId, setNewOutletId] = useState(activeOutletId);
   const [newMultiOutlet, setNewMultiOutlet] = useState(false);
   const [newTitle, setNewTitle] = useState('Biller');
@@ -139,6 +140,7 @@ export function StaffClient({
   const [mMultiOutlet, setMMultiOutlet] = useState(false);
   const [mPrimaryOutletId, setMPrimaryOutletId] = useState('');
   const [mResetPassword, setMResetPassword] = useState('');
+  const [mNewPosPin, setMNewPosPin] = useState('');
 
   const actorOutletForNew = useMemo(
     () => manageableOutlets.find((o) => o.outletId === newOutletId) ?? manageableOutlets[0],
@@ -199,6 +201,7 @@ export function StaffClient({
       user.primaryOutletId ?? user.outletAccess[0]?.outletId ?? activeOutletId,
     );
     setMResetPassword('');
+    setMNewPosPin('');
     const initialOutletId = user.outletAccess[0]?.outletId ?? activeOutletId;
     loadManageOutletForm(user, initialOutletId);
   }
@@ -231,6 +234,16 @@ export function StaffClient({
 
   async function handleAddMember(e: React.FormEvent) {
     e.preventDefault();
+    const wantsWeb = newPerms.has('web.access');
+    const wantsPos = newPerms.has('pos.access');
+    if (wantsPos && !/^\d{6}$/.test(newPosPin)) {
+      toast.error('Enter a strictly 6-digit numeric POS PIN.');
+      return;
+    }
+    if (wantsWeb && password.length < 8) {
+      toast.error('Enter a web dashboard password (min 8 characters).');
+      return;
+    }
     setSubmitting(true);
     const res = await createUserWithOutletAccessAction({
       outletId: newOutletId,
@@ -238,7 +251,8 @@ export function StaffClient({
       username: username || undefined,
       email: email || undefined,
       phone: phone || undefined,
-      password,
+      password: password || undefined,
+      posPin: newPosPin || undefined,
       canAccessMultipleOutlets: newMultiOutlet,
       title: newTitle,
       permissions: Array.from(newPerms),
@@ -257,7 +271,27 @@ export function StaffClient({
     setEmail('');
     setPhone('');
     setPassword('');
+    setNewPosPin('');
     setNewMultiOutlet(false);
+    router.refresh();
+  }
+
+  async function handleSavePosPin() {
+    if (!managingUser) return;
+    if (!/^\d{6}$/.test(mNewPosPin)) {
+      toast.error('POS PIN must be strictly 6 numeric digits.');
+      return;
+    }
+    setSubmitting(true);
+    const res = await setUserPosPinAction({ userId: managingUser.userId, pin: mNewPosPin });
+    setSubmitting(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    toast.success(res.message ?? 'POS PIN updated.');
+    setMNewPosPin('');
+    setManagingUser((prev) => (prev ? { ...prev, hasPosPin: true } : null));
     router.refresh();
   }
 
@@ -317,6 +351,15 @@ export function StaffClient({
     }
     toast.success(res.message ?? 'Account settings saved.');
     setMResetPassword('');
+    setManagingUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            canAccessMultipleOutlets: mMultiOutlet,
+            primaryOutletId: mPrimaryOutletId || null,
+          }
+        : null,
+    );
     router.refresh();
   }
 
@@ -428,13 +471,30 @@ export function StaffClient({
                   <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+91…" />
                 </div>
                 <div className="space-y-2">
-                  <Label>Password</Label>
+                  <Label>
+                    Web password {newPerms.has('web.access') ? '' : '(optional)'}
+                  </Label>
                   <Input
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    minLength={6}
-                    required
+                    minLength={8}
+                    required={newPerms.has('web.access')}
+                    placeholder={newPerms.has('web.access') ? 'Min 8 chars' : 'POS-only if blank'}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>
+                    POS PIN (6 digits) {newPerms.has('pos.access') ? '' : '(optional)'}
+                  </Label>
+                  <Input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={newPosPin}
+                    onChange={(e) => setNewPosPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    required={newPerms.has('pos.access')}
+                    placeholder="6 numeric digits"
                   />
                 </div>
               </div>
@@ -539,17 +599,21 @@ export function StaffClient({
                   <TableHead>Name</TableHead>
                   <TableHead>Username</TableHead>
                   <TableHead>Outlets &amp; Permissions</TableHead>
-                  <TableHead>Account</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
+                  <TableHead className="text-center">Account</TableHead>
+                  <TableHead className="text-center">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {members.map((m) => (
                   <TableRow key={m.userId}>
                     <TableCell>
-                      <div className="flex items-center gap-2 font-medium">
-                        <span>{m.fullName}</span>
-                        {m.isOwner && <Badge>Owner · Locked</Badge>}
+                      <div className="font-medium">
+                        {m.fullName}
+                        {m.isOwner && (
+                          <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                            · Owner
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-muted-foreground">
                         {m.hasRealEmail ? m.email : 'POS-only (synthetic email)'}
@@ -558,38 +622,40 @@ export function StaffClient({
                     <TableCell className="font-mono text-xs">@{m.username}</TableCell>
                     <TableCell>
                       {m.isOwner ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          <Badge variant="success">All Outlets</Badge>
-                          <Badge variant="outline">Web + POS · Full Control</Badge>
+                        <div className="text-sm">
+                          All outlets
+                          <span className="text-muted-foreground"> · Web + POS</span>
                         </div>
                       ) : (
-                        <div className="flex flex-wrap gap-1.5">
+                        <div className="space-y-1">
                           {m.canAccessMultipleOutlets && (
-                            <Badge variant="secondary">Multi-Outlet</Badge>
+                            <div className="text-xs text-muted-foreground">Multi-outlet access</div>
                           )}
-                          {m.outletAccess.length === 0 ? (
-                            <Badge variant="destructive">No Outlets</Badge>
-                          ) : (
-                            m.outletAccess.map((oa) => (
-                              <Badge
-                                key={oa.outletId}
-                                variant={oa.isActive ? 'outline' : 'destructive'}
-                              >
-                                {oa.outletCode}: {oa.title}
-                                {oa.hasWebAccess && oa.hasPosAccess
-                                  ? ' (Web+POS)'
-                                  : oa.hasWebAccess
-                                    ? ' (Web)'
-                                    : oa.hasPosAccess
-                                      ? ' (POS)'
-                                      : ' (None)'}
-                              </Badge>
-                            ))
-                          )}
+                          <div className="flex flex-wrap gap-1.5">
+                            {m.outletAccess.length === 0 ? (
+                              <Badge variant="destructive">No Outlets</Badge>
+                            ) : (
+                              m.outletAccess.map((oa) => (
+                                <Badge
+                                  key={oa.outletId}
+                                  variant={oa.isActive ? 'outline' : 'destructive'}
+                                >
+                                  {oa.outletCode}: {oa.title}
+                                  {oa.hasWebAccess && oa.hasPosAccess
+                                    ? ' (Web+POS)'
+                                    : oa.hasWebAccess
+                                      ? ' (Web)'
+                                      : oa.hasPosAccess
+                                        ? ' (POS)'
+                                        : ' (None)'}
+                                </Badge>
+                              ))
+                            )}
+                          </div>
                         </div>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="text-center">
                       {m.isOwner ? (
                         <Badge variant="success">Protected</Badge>
                       ) : m.isActive ? (
@@ -598,7 +664,7 @@ export function StaffClient({
                         <Badge variant="destructive">Suspended</Badge>
                       )}
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-center">
                       {m.isOwner ? (
                         <span className="text-xs text-muted-foreground">Cannot remove</span>
                       ) : (
@@ -624,20 +690,25 @@ export function StaffClient({
                   <CardTitle>{preset.label}</CardTitle>
                   <CardDescription>{preset.description}</CardDescription>
                   <CardAction>
-                    <Badge variant="secondary">{preset.permissions.length} perms</Badge>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {preset.permissions.length} perms
+                    </span>
                   </CardAction>
                 </CardHeader>
                 <CardContent>
                   <div className="space-y-2 text-xs">
-                    <div className="flex flex-wrap gap-1.5">
-                      {preset.permissions.includes('web.access') && (
-                        <Badge variant="success">Web Access</Badge>
-                      )}
-                      {preset.permissions.includes('pos.access') ? (
-                        <Badge variant="outline">POS Synced</Badge>
-                      ) : (
-                        <Badge variant="secondary">Not on POS SQLite</Badge>
-                      )}
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Access</span>
+                      <span className="font-medium text-foreground">
+                        {preset.permissions.includes('web.access') &&
+                        preset.permissions.includes('pos.access')
+                          ? 'Web + POS'
+                          : preset.permissions.includes('web.access')
+                            ? 'Web only'
+                            : preset.permissions.includes('pos.access')
+                              ? 'POS only'
+                              : 'None'}
+                      </span>
                     </div>
                     <div className="flex justify-between text-muted-foreground">
                       <span>Max Discount</span>
@@ -726,23 +797,53 @@ export function StaffClient({
                         <SelectValue placeholder="Choose outlet" />
                       </SelectTrigger>
                       <SelectContent>
-                        {manageableOutlets.map((o) => (
-                          <SelectItem key={o.outletId} value={o.outletId}>
-                            {o.tradeName}
-                          </SelectItem>
-                        ))}
+                        {managingUser.outletAccess
+                          .filter((a) => a.isActive)
+                          .map((a) => (
+                            <SelectItem key={a.outletId} value={a.outletId}>
+                              {manageableOutlets.find((o) => o.outletId === a.outletId)?.tradeName ?? a.tradeName}
+                            </SelectItem>
+                          ))}
                       </SelectContent>
                     </Select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-xs">Reset password (optional)</Label>
+                    <Label className="text-xs">Reset web password (optional)</Label>
                     <Input
                       type="password"
                       value={mResetPassword}
                       onChange={(e) => setMResetPassword(e.target.value)}
-                      placeholder="Leave blank to keep"
+                      minLength={8}
+                      placeholder="Min 8 chars (leave blank to keep)"
                     />
                   </div>
+                </div>
+                <div className="flex flex-wrap items-end justify-between gap-2 rounded-md border bg-background p-2.5">
+                  <div className="flex-1 min-w-[180px] space-y-1">
+                    <div className="flex items-center gap-2">
+                      <Label className="text-xs">POS Terminal PIN (6 digits)</Label>
+                      <Badge variant={managingUser.hasPosPin ? 'success' : 'secondary'}>
+                        {managingUser.hasPosPin ? 'PIN set' : 'No PIN'}
+                      </Badge>
+                    </div>
+                    <Input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={mNewPosPin}
+                      onChange={(e) => setMNewPosPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="Enter new 6-digit PIN"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={submitting || mNewPosPin.length !== 6}
+                    onClick={() => void handleSavePosPin()}
+                  >
+                    {managingUser.hasPosPin ? 'Reset POS PIN' : 'Set POS PIN'}
+                  </Button>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   {managingUser.userId !== actorUserId ? (

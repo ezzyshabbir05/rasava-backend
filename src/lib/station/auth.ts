@@ -1,4 +1,4 @@
-import { and, eq, gt, isNotNull, or, sql } from 'drizzle-orm';
+import { and, eq, gt, or, sql } from 'drizzle-orm';
 import { masterStationTokens, outletMasterStations } from '@/db/schema';
 import { withAdminTx } from '@/db/rls';
 import { hashTokenSha256, verifyEd25519Signature } from './crypto.ts';
@@ -59,19 +59,6 @@ export async function authenticateStation(headers: Headers): Promise<StationAuth
     }
     if (!row.devicePubkeyB64) {
       throw StationError.forbidden('STATION_REVOKED', 'This device is no longer active.');
-    }
-
-    if (!row.usedPrev) {
-      await tx
-        .update(masterStationTokens)
-        .set({ prevTokenHash: null, prevTokenGraceUntil: null })
-        .where(
-          and(
-            eq(masterStationTokens.stationId, row.id),
-            isNotNull(masterStationTokens.prevTokenHash),
-          ),
-        )
-        .catch(() => undefined);
     }
 
     return {

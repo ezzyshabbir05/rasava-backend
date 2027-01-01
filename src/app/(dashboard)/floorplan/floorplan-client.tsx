@@ -19,7 +19,6 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
 import {
   Select,
   SelectContent,
@@ -157,7 +156,9 @@ export function FloorplanClient({
               <CardHeader>
                 <CardTitle>{sec.name}</CardTitle>
                 <CardAction>
-                  <Badge variant="secondary">{secTables.length} table(s)</Badge>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {secTables.length} table(s)
+                  </span>
                 </CardAction>
               </CardHeader>
               <CardContent className="space-y-2">

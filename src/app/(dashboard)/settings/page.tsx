@@ -1,16 +1,23 @@
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { db } from '@/db';
-import { authSessions } from '@/db/schema';
+import { authSessions, users } from '@/db/schema';
 import { requireWebAccess } from '@/lib/authz';
 import { PageHeader } from '@/components/shell/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
 import { SecurityPanel } from './security-panel';
 
 export const metadata = { title: 'Account & Security' };
 
 export default async function SettingsPage() {
   const ctx = await requireWebAccess();
+
+  const [userMeta] = await db
+    .select({ posPinHash: users.posPinHash })
+    .from(users)
+    .where(eq(users.id, ctx.userId))
+    .limit(1);
+  const canUsePos =
+    ctx.isOwner || ctx.assignments.some((a) => a.permissions.includes('pos.access'));
 
   const rows = await db
     .select({
@@ -47,16 +54,17 @@ export default async function SettingsPage() {
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Email</dt>
-              <dd className="flex items-center gap-2 font-medium">
-                <span className="truncate">{ctx.hasRealEmail ? ctx.email : 'Internal (POS-only)'}</span>
-                {!ctx.hasRealEmail && <Badge variant="secondary">Synthetic</Badge>}
+              <dd className="truncate font-medium">
+                {ctx.hasRealEmail ? ctx.email : 'Internal (POS-only)'}
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Active Role</dt>
-              <dd className="flex items-center gap-2 font-medium">
-                <span>{ctx.activeOutlet.title}</span>
-                {ctx.isOwner && <Badge>Immutable Owner</Badge>}
+              <dd className="font-medium">
+                {ctx.activeOutlet.title}
+                {ctx.isOwner && (
+                  <span className="ml-1.5 text-xs font-normal text-muted-foreground">· Owner</span>
+                )}
               </dd>
             </div>
           </dl>
@@ -64,6 +72,8 @@ export default async function SettingsPage() {
       </Card>
 
       <SecurityPanel
+        canUsePos={canUsePos}
+        hasPosPin={Boolean(userMeta?.posPinHash)}
         sessions={rows.map((r) => ({
           id: r.id,
           ipAddress: r.ipAddress,

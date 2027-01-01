@@ -1,4 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { masterStationTokens, outletMasterStations, outletSyncCursors } from '@/db/schema';
 import { withAdminTx } from '@/db/rls';
 import {
@@ -32,10 +33,21 @@ export const dynamic = 'force-dynamic';
 const TOKEN_ROTATE_DAYS = 30;
 const TOKEN_GRACE_MINUTES = 10;
 
+const lanClientSummarySchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  device_name: z.string().trim().min(1).max(64),
+  status: z.enum(['ACTIVE', 'REVOKED']),
+  app_version: z.string().trim().max(40).nullable().optional(),
+  protocol_version: z.number().int().min(1).max(100).nullable().optional(),
+  last_compat_status: z.string().trim().max(32).nullable().optional(),
+  last_seen_at: z.number().int().min(0),
+});
+
 interface HeartbeatBody {
   app_version?: string | null;
   os_info?: string | null;
   hostname?: string | null;
+  lan_clients?: unknown;
 }
 
 export async function POST(req: Request) {
@@ -53,6 +65,10 @@ export async function POST(req: Request) {
     const hostname = cleanOpt(body.hostname, 80);
     const cfg = getStationConfig();
 
+    const parsedLanClients = Array.isArray(body.lan_clients)
+      ? z.array(lanClientSummarySchema).max(50).safeParse(body.lan_clients)
+      : null;
+
     const result = await withAdminTx(async (tx) => {
       await tx
         .update(outletMasterStations)
@@ -64,26 +80,34 @@ export async function POST(req: Request) {
           hostname: hostname ?? sql`${outletMasterStations.hostname}`,
           protocolVersion: compat.clientProto,
           lastCompatStatus: compat.serverIsOlder ? 'SERVER_OLDER' : 'COMPATIBLE',
+          ...(parsedLanClients?.success ? { lanClientsSnapshot: parsedLanClients.data } : {}),
         })
         .where(eq(outletMasterStations.id, station.stationId));
 
       const ageMs = now.getTime() - station.rotatedAt.getTime();
-      const needsRotation =
-        station.usedPreviousToken || ageMs >= TOKEN_ROTATE_DAYS * 86_400_000;
+      const needsRotation = ageMs >= TOKEN_ROTATE_DAYS * 86_400_000;
       let newStationToken: string | undefined;
       if (needsRotation) {
-        const { raw, hash } = generateDeviceToken();
-        const graceUntil = new Date(now.getTime() + TOKEN_GRACE_MINUTES * 60_000);
-        await tx
-          .update(masterStationTokens)
-          .set({
-            prevTokenHash: sql`${masterStationTokens.tokenHash}`,
-            prevTokenGraceUntil: graceUntil,
-            tokenHash: hash,
-            rotatedAt: sql`now()`,
-          })
-          .where(eq(masterStationTokens.stationId, station.stationId));
-        newStationToken = raw;
+        const [tokRow] = await tx
+          .select({ rotatedAt: masterStationTokens.rotatedAt })
+          .from(masterStationTokens)
+          .where(eq(masterStationTokens.stationId, station.stationId))
+          .for('update');
+        const currentAgeMs = tokRow ? now.getTime() - tokRow.rotatedAt.getTime() : ageMs;
+        if (currentAgeMs >= TOKEN_ROTATE_DAYS * 86_400_000) {
+          const { raw, hash } = generateDeviceToken();
+          const graceUntil = new Date(now.getTime() + TOKEN_GRACE_MINUTES * 60_000);
+          await tx
+            .update(masterStationTokens)
+            .set({
+              prevTokenHash: sql`${masterStationTokens.tokenHash}`,
+              prevTokenGraceUntil: graceUntil,
+              tokenHash: hash,
+              rotatedAt: sql`now()`,
+            })
+            .where(eq(masterStationTokens.stationId, station.stationId));
+          newStationToken = raw;
+        }
       }
 
       const outlet = await loadOutletSnapshot(tx, station.outletId);

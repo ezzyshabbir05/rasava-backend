@@ -39,7 +39,7 @@ export default async function OrdersPage() {
           <Table>
             <TableHeader><TableRow>
               <TableHead>Order #</TableHead><TableHead>Channel</TableHead><TableHead>Table</TableHead>
-              <TableHead>Status</TableHead><TableHead>Staff</TableHead><TableHead>Created</TableHead>
+              <TableHead className="text-center">Status</TableHead><TableHead>Staff</TableHead><TableHead>Created</TableHead>
             </TableRow></TableHeader>
             <TableBody>
               {orders.length === 0 ? (
@@ -49,7 +49,7 @@ export default async function OrdersPage() {
                   <TableCell className="font-mono text-xs">{o.orderNumber}</TableCell>
                   <TableCell>{o.orderChannelCode}</TableCell>
                   <TableCell>{o.tableCode ?? '—'}</TableCell>
-                  <TableCell><Badge variant="outline">{o.status}</Badge></TableCell>
+                  <TableCell className="text-center"><Badge variant="outline">{o.status}</Badge></TableCell>
                   <TableCell>{o.createdByName || '—'}</TableCell>
                   <TableCell>{formatISTDateTime(o.createdAt)}</TableCell>
                 </TableRow>

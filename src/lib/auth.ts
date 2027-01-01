@@ -5,6 +5,7 @@ import { nextCookies } from 'better-auth/next-js';
 import { hash as argon2Hash, verify as argon2Verify } from '@node-rs/argon2';
 import { db } from '@/db';
 import { authSchema } from '@/db/schema';
+import { generateUuidV7 } from '@/lib/station/crypto';
 
 /**
  * Shared Argon2id parameters matching Rust `argon2::Argon2::default()` format
@@ -33,31 +34,21 @@ export async function verifyPasswordArgon2(data: {
   }
 }
 
-function generateUuidV7(): string {
-  // RFC 9562 UUIDv7 using Web Crypto (zero extra deps)
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  const ts = BigInt(Date.now());
-  bytes[0] = Number((ts >> 40n) & 0xffn);
-  bytes[1] = Number((ts >> 32n) & 0xffn);
-  bytes[2] = Number((ts >> 24n) & 0xffn);
-  bytes[3] = Number((ts >> 16n) & 0xffn);
-  bytes[4] = Number((ts >> 8n) & 0xffn);
-  bytes[5] = Number(ts & 0xffn);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x70;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+const rawAuthSecret = process.env.BETTER_AUTH_SECRET;
+if (process.env.NODE_ENV === 'production' && (!rawAuthSecret || rawAuthSecret.length < 32)) {
+  throw new Error('BETTER_AUTH_SECRET (>= 32 characters) is required in production.');
 }
 
+const defaultPublicOrigin = process.env.PUBLIC_WEB_URL ?? 'http://localhost:3000';
+const trustedOrigins =
+  process.env.NODE_ENV === 'production'
+    ? [defaultPublicOrigin].filter(Boolean)
+    : [defaultPublicOrigin, 'http://localhost:3000', 'http://127.0.0.1:3000'].filter(Boolean);
+
 export const auth = betterAuth({
-  baseURL: process.env.BETTER_AUTH_URL ?? process.env.PUBLIC_WEB_URL ?? 'http://localhost:3000',
-  secret: process.env.BETTER_AUTH_SECRET ?? 'dev-only-change-me-to-32-plus-random-chars',
-  trustedOrigins: [
-    process.env.PUBLIC_WEB_URL ?? 'http://localhost:3000',
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
-  ].filter(Boolean),
+  baseURL: process.env.BETTER_AUTH_URL ?? defaultPublicOrigin,
+  secret: rawAuthSecret ?? 'dev-only-change-me-to-32-plus-random-chars',
+  trustedOrigins,
   database: drizzleAdapter(db, {
     provider: 'pg',
     schema: authSchema,
@@ -87,7 +78,7 @@ export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
     disableSignUp: true,
-    minPasswordLength: 6,
+    minPasswordLength: 8,
     password: {
       hash: hashPasswordArgon2,
       verify: verifyPasswordArgon2,

@@ -38,7 +38,7 @@ export default async function KotsPage() {
           <Table>
             <TableHeader><TableRow>
               <TableHead>KOT #</TableHead><TableHead>Station</TableHead><TableHead>Type</TableHead>
-              <TableHead>Status</TableHead><TableHead>Time</TableHead>
+              <TableHead className="text-center">Status</TableHead><TableHead>Time</TableHead>
             </TableRow></TableHeader>
             <TableBody>
               {kots.length === 0 ? (
@@ -48,7 +48,7 @@ export default async function KotsPage() {
                   <TableCell className="font-mono text-xs">{k.kotNumber}</TableCell>
                   <TableCell>{k.stationCode}</TableCell>
                   <TableCell>{k.kotType}</TableCell>
-                  <TableCell><Badge variant="secondary">{k.kitchenStatus}</Badge></TableCell>
+                  <TableCell className="text-center"><Badge variant="secondary">{k.kitchenStatus}</Badge></TableCell>
                   <TableCell>{formatISTDateTime(k.createdAt)}</TableCell>
                 </TableRow>
               ))}

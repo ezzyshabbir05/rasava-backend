@@ -21,6 +21,7 @@ import {
 import {
   buildSyntheticEmail,
   deriveUsernameBase,
+  isValidPosPin,
   isValidUsername,
   normalizePhone,
   normalizeUsername,
@@ -33,7 +34,8 @@ const createMemberSchema = z.object({
   username: z.string().trim().optional(),
   email: z.string().trim().optional(),
   phone: z.string().trim().optional(),
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(128).optional().or(z.literal('')),
+  posPin: z.string().trim().optional().or(z.literal('')),
   canAccessMultipleOutlets: z.boolean().default(false),
   title: z.string().trim().min(1, 'Role title is required.').max(64).default('Staff'),
   permissions: z.array(z.string()),
@@ -90,26 +92,69 @@ async function assertNotOwnerUser(tenantId: string, userId: string): Promise<{
 }
 
 /**
- * Verifies non-owner actor holds `web.staff.manage` on every outlet the target user belongs to.
+ * Verifies non-owner actor holds `web.staff.manage` on every outlet the target user belongs to,
+ * and dominates the target's permissions and discount/void caps on each of those outlets.
  */
 async function canAdminTargetGlobally(
   ctx: Awaited<ReturnType<typeof requireWebAccess>>,
   targetUserId: string,
 ): Promise<boolean> {
   if (ctx.isOwner) return true;
-  const targetOutlets = await withTenantTx(ctx.tenantId, async (tx) => {
-    const rows = await tx
-      .select({ outletId: userOutletAccess.outletId })
+  const targetAccessRows = await withTenantTx(ctx.tenantId, async (tx) => {
+    const accessRows = await tx
+      .select({
+        outletId: userOutletAccess.outletId,
+        maxDiscountBps: userOutletAccess.maxDiscountBps,
+        maxVoidMinor: userOutletAccess.maxVoidMinor,
+      })
       .from(userOutletAccess)
       .where(and(eq(userOutletAccess.tenantId, ctx.tenantId), eq(userOutletAccess.userId, targetUserId)));
-    return rows.map((r) => r.outletId);
+    const permRows = await tx
+      .select({
+        outletId: userOutletPermissions.outletId,
+        permissionCode: userOutletPermissions.permissionCode,
+      })
+      .from(userOutletPermissions)
+      .where(
+        and(
+          eq(userOutletPermissions.tenantId, ctx.tenantId),
+          eq(userOutletPermissions.userId, targetUserId),
+        ),
+      );
+    const permsByOutlet = new Map<string, string[]>();
+    for (const p of permRows) {
+      const list = permsByOutlet.get(p.outletId) ?? [];
+      list.push(p.permissionCode);
+      permsByOutlet.set(p.outletId, list);
+    }
+    return accessRows.map((r) => ({
+      ...r,
+      permissions: permsByOutlet.get(r.outletId) ?? [],
+    }));
   });
-  const manageableSet = new Set(
-    ctx.assignments
-      .filter((a) => a.isOwner || a.permissions.includes('web.staff.manage'))
-      .map((a) => a.outletId),
-  );
-  return targetOutlets.every((oid) => manageableSet.has(oid));
+  if (targetAccessRows.length === 0) return false;
+  const actorByOutlet = new Map(ctx.assignments.map((a) => [a.outletId, a]));
+  return targetAccessRows.every((t) => {
+    const actor = actorByOutlet.get(t.outletId);
+    if (!actor || (!actor.isOwner && !actor.permissions.includes('web.staff.manage'))) {
+      return false;
+    }
+    if (findEscalatedPermissions(actor.isOwner, actor.permissions, t.permissions).length > 0) {
+      return false;
+    }
+    if (
+      checkCapsEscalation(
+        actor.isOwner,
+        actor.maxDiscountBps,
+        actor.maxVoidMinor,
+        Number(t.maxDiscountBps),
+        Number(t.maxVoidMinor),
+      ) !== null
+    ) {
+      return false;
+    }
+    return true;
+  });
 }
 
 export async function createUserWithOutletAccessAction(
@@ -123,6 +168,7 @@ export async function createUserWithOutletAccessAction(
     outletId,
     fullName,
     password,
+    posPin,
     canAccessMultipleOutlets,
     title,
     permissions,
@@ -177,7 +223,7 @@ export async function createUserWithOutletAccessAction(
       .where(eq(users.username, username))
       .limit(1);
     if (dup) {
-      return { ok: false, error: `Username "@${username}" is already taken.` };
+      return { ok: false, error: 'That username is unavailable. Choose a different username.' };
     }
   }
 
@@ -193,16 +239,38 @@ export async function createUserWithOutletAccessAction(
       .where(eq(users.email, email))
       .limit(1);
     if (dupEmail) {
-      return { ok: false, error: `Email "${email}" is already registered.` };
+      return { ok: false, error: 'That email address is unavailable. Choose a different email.' };
     }
   }
 
-  const phone = parsed.data.phone ? normalizePhone(parsed.data.phone) : null;
-  const passwordHash = await hashPasswordArgon2(password);
+  const rawPhone = parsed.data.phone?.trim() ?? '';
+  const phone = rawPhone ? normalizePhone(rawPhone) : null;
+  if (rawPhone && !phone) {
+    return { ok: false, error: 'Enter a valid phone number.' };
+  }
+  const wantsWebAccess = validated.permissions.includes('web.access');
+  const wantsPosAccess = validated.permissions.includes('pos.access');
+  if (!wantsWebAccess && !wantsPosAccess) {
+    return { ok: false, error: 'Grant Web Dashboard access, POS Terminal access, or both.' };
+  }
+  const cleanWebPassword = (password ?? '').trim();
+  const cleanPosPin = (posPin ?? '').trim();
+  if (wantsWebAccess && cleanWebPassword.length < 8) {
+    return { ok: false, error: 'Web dashboard password must be at least 8 characters.' };
+  }
+  if (wantsPosAccess && !isValidPosPin(cleanPosPin)) {
+    return { ok: false, error: 'POS PIN must be strictly 6 numeric digits.' };
+  }
+  if (cleanPosPin && !isValidPosPin(cleanPosPin)) {
+    return { ok: false, error: 'POS PIN must be strictly 6 numeric digits.' };
+  }
+
+  const passwordHash = cleanWebPassword ? await hashPasswordArgon2(cleanWebPassword) : null;
+  const posPinHash = cleanPosPin ? await hashPasswordArgon2(cleanPosPin) : null;
 
   let userId = '';
   try {
-    userId = await db.transaction(async (tx) => {
+    userId = await withTenantTx(ctx.tenantId, async (tx) => {
       const [inserted] = await tx
         .insert(users)
         .values({
@@ -218,18 +286,62 @@ export async function createUserWithOutletAccessAction(
           isOwner: false,
           canAccessMultipleOutlets,
           primaryOutletId: outletId,
+          posPinHash,
+          posPinUpdatedAt: posPinHash ? sql`now()` : null,
           isActive: true,
         })
         .returning({ id: users.id });
 
-      await tx.insert(authAccounts).values({
-        userId: inserted!.id,
-        accountId: inserted!.id,
-        providerId: 'credential',
-        password: passwordHash,
+      const newUserId = inserted!.id;
+
+      if (passwordHash) {
+        await tx.insert(authAccounts).values({
+          userId: newUserId,
+          accountId: newUserId,
+          providerId: 'credential',
+          password: passwordHash,
+        });
+      }
+
+      await tx.insert(userOutletAccess).values({
+        tenantId: ctx.tenantId,
+        userId: newUserId,
+        outletId,
+        title,
+        maxDiscountBps,
+        maxVoidMinor,
+        isActive: true,
+        updatedByUserId: ctx.userId,
+      });
+      if (validated.permissions.length > 0) {
+        await tx.insert(userOutletPermissions).values(
+          validated.permissions.map((permissionCode) => ({
+            userId: newUserId,
+            outletId,
+            permissionCode,
+            tenantId: ctx.tenantId,
+          })),
+        );
+      }
+      await bumpCursorAndNotify(tx, ctx.tenantId, outletId, 'staff_version', 'STAFF_UPDATED');
+      await recordAudit(tx, {
+        tenantId: ctx.tenantId,
+        outletId,
+        actorUserId: ctx.userId,
+        actorRole: outlet.title,
+        action: 'STAFF_CREATE',
+        entityType: 'user',
+        entityId: newUserId,
+        metadata: {
+          username,
+          title,
+          hasRealEmail,
+          canAccessMultipleOutlets,
+          permissionsCount: validated.permissions.length,
+        },
       });
 
-      return inserted!.id;
+      return newUserId;
     });
   } catch (err) {
     if ((err as { code?: string }).code === '23505') {
@@ -237,46 +349,6 @@ export async function createUserWithOutletAccessAction(
     }
     throw err;
   }
-
-  await withTenantTx(ctx.tenantId, async (tx) => {
-    await tx.insert(userOutletAccess).values({
-      tenantId: ctx.tenantId,
-      userId,
-      outletId,
-      title,
-      maxDiscountBps,
-      maxVoidMinor,
-      isActive: true,
-      updatedByUserId: ctx.userId,
-    });
-    if (validated.permissions.length > 0) {
-      await tx.insert(userOutletPermissions).values(
-        validated.permissions.map((permissionCode) => ({
-          userId,
-          outletId,
-          permissionCode,
-          tenantId: ctx.tenantId,
-        })),
-      );
-    }
-    await bumpCursorAndNotify(tx, ctx.tenantId, outletId, 'staff_version', 'STAFF_UPDATED');
-    await recordAudit(tx, {
-      tenantId: ctx.tenantId,
-      outletId,
-      actorUserId: ctx.userId,
-      actorRole: outlet.title,
-      action: 'STAFF_CREATE',
-      entityType: 'user',
-      entityId: userId,
-      metadata: {
-        username,
-        title,
-        hasRealEmail,
-        canAccessMultipleOutlets,
-        permissionsCount: validated.permissions.length,
-      },
-    });
-  });
 
   revalidatePath('/staff');
   revalidatePath('/');
@@ -315,6 +387,16 @@ export async function upsertOutletAccessAction(
   }
   if (userId === ctx.userId && !isActive) {
     return { ok: false, error: 'You cannot revoke your own access on your active outlet.' };
+  }
+  if (
+    userId === ctx.userId &&
+    !outlet.isOwner &&
+    (!permissions.includes('web.access') || !permissions.includes('web.staff.manage'))
+  ) {
+    return {
+      ok: false,
+      error: 'You cannot remove your own web.access or web.staff.manage permission on this outlet.',
+    };
   }
 
   const validated = normalizeAndValidatePermissions(permissions);
@@ -404,12 +486,11 @@ export async function upsertOutletAccessAction(
         hasPosAccess: validated.permissions.includes('pos.access'),
       },
     });
+    await tx
+      .update(users)
+      .set({ primaryOutletId: sql`COALESCE(${users.primaryOutletId}, ${outletId})` })
+      .where(and(eq(users.id, userId), eq(users.tenantId, ctx.tenantId)));
   });
-
-  await db
-    .update(users)
-    .set({ primaryOutletId: sql`COALESCE(${users.primaryOutletId}, ${outletId})` })
-    .where(and(eq(users.id, userId), eq(users.tenantId, ctx.tenantId)));
 
   revalidatePath('/staff');
   revalidatePath('/');
@@ -493,7 +574,7 @@ const accountSettingsSchema = z.object({
   phone: z.string().trim().optional(),
   canAccessMultipleOutlets: z.boolean().optional(),
   primaryOutletId: z.string().uuid().optional().nullable(),
-  newPassword: z.string().min(6).max(128).optional().or(z.literal('')),
+  newPassword: z.string().min(8, 'Password must be at least 8 characters.').max(128).optional().or(z.literal('')),
 });
 
 export async function updateUserAccountSettingsAction(
@@ -513,6 +594,9 @@ export async function updateUserAccountSettingsAction(
     return { ok: false, error: 'Manage the Owner account from Account & Security.' };
   }
 
+  if (userId === ctx.userId && newPassword) {
+    return { ok: false, error: 'Use Account & Security to change your own password.' };
+  }
   const canManageGlobally = await canAdminTargetGlobally(ctx, userId);
   if (!canManageGlobally) {
     return {
@@ -528,13 +612,42 @@ export async function updateUserAccountSettingsAction(
     if (!validOutlet && !ctx.isOwner) {
       return { ok: false, error: 'Selected primary outlet is outside your access.' };
     }
+    const [assigned] = await withTenantTx(ctx.tenantId, async (tx) =>
+      tx
+        .select({ outletId: userOutletAccess.outletId })
+        .from(userOutletAccess)
+        .where(
+          and(
+            eq(userOutletAccess.tenantId, ctx.tenantId),
+            eq(userOutletAccess.userId, userId),
+            eq(userOutletAccess.outletId, primaryOutletId),
+            eq(userOutletAccess.isActive, true),
+          ),
+        )
+        .limit(1),
+    );
+    if (!assigned) {
+      return { ok: false, error: 'Primary outlet must be one of the user’s assigned outlets.' };
+    }
+  }
+
+  let normalizedPhone: string | null | undefined;
+  if (phone !== undefined) {
+    const trimmed = phone.trim();
+    if (!trimmed) {
+      normalizedPhone = null;
+    } else {
+      const p = normalizePhone(trimmed);
+      if (!p) return { ok: false, error: 'Enter a valid phone number.' };
+      normalizedPhone = p;
+    }
   }
 
   const newHash = newPassword ? await hashPasswordArgon2(newPassword) : null;
-  await db.transaction(async (tx) => {
+  await withTenantTx(ctx.tenantId, async (tx) => {
     const patch: Partial<typeof users.$inferInsert> = {};
     if (fullName !== undefined) patch.name = fullName;
-    if (phone !== undefined) patch.phone = phone ? normalizePhone(phone) : null;
+    if (normalizedPhone !== undefined) patch.phone = normalizedPhone;
     if (canAccessMultipleOutlets !== undefined) {
       patch.canAccessMultipleOutlets = canAccessMultipleOutlets;
     }
@@ -548,10 +661,29 @@ export async function updateUserAccountSettingsAction(
     }
     if (newHash) {
       await tx
-        .update(authAccounts)
-        .set({ password: newHash, updatedAt: sql`now()` })
-        .where(and(eq(authAccounts.userId, userId), eq(authAccounts.providerId, 'credential')));
+        .insert(authAccounts)
+        .values({
+          userId,
+          accountId: userId,
+          providerId: 'credential',
+          password: newHash,
+        })
+        .onConflictDoUpdate({
+          target: [authAccounts.providerId, authAccounts.accountId],
+          set: { password: newHash, updatedAt: sql`now()` },
+        });
       await tx.delete(authSessions).where(eq(authSessions.userId, userId));
+    }
+    const outs = await tx
+      .select({ outletId: userOutletAccess.outletId })
+      .from(userOutletAccess)
+      .where(and(eq(userOutletAccess.tenantId, ctx.tenantId), eq(userOutletAccess.userId, userId)));
+    for (const o of outs) {
+      await tx
+        .update(userOutletAccess)
+        .set({ version: sql`${userOutletAccess.version} + 1` })
+        .where(and(eq(userOutletAccess.userId, userId), eq(userOutletAccess.outletId, o.outletId)));
+      await bumpCursorAndNotify(tx, ctx.tenantId, o.outletId, 'staff_version', 'STAFF_UPDATED');
     }
     await recordAudit(tx, {
       tenantId: ctx.tenantId,
@@ -569,7 +701,54 @@ export async function updateUserAccountSettingsAction(
     });
   });
 
+  revalidatePath('/staff');
+  return { ok: true, message: 'Account settings updated.' };
+}
+
+const setPosPinSchema = z.object({
+  userId: z.string().uuid(),
+  pin: z.string().trim().refine(isValidPosPin, 'POS PIN must be strictly 6 numeric digits.'),
+});
+
+/**
+ * Sets or resets a user's independent 6-digit POS PIN.
+ * Intentionally performs NO uniqueness check across users so PINs are never disclosed.
+ * Updates `users.pos_pin_hash` and bumps `staff_version` atomically in a single transaction.
+ */
+export async function setUserPosPinAction(
+  input: z.infer<typeof setPosPinSchema>,
+): Promise<ActionResult> {
+  const parsed = setPosPinSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'POS PIN must be strictly 6 numeric digits.' };
+  }
+  const { userId, pin } = parsed.data;
+  const ctx = await requireWebAccess();
+
+  const target = await assertNotOwnerUser(ctx.tenantId, userId);
+  if (!target.found) return { ok: false, error: 'User not found.' };
+  if (target.isOwner) {
+    return { ok: false, error: 'Manage the Owner POS PIN from Account & Security.' };
+  }
+  const canManageGlobally = await canAdminTargetGlobally(ctx, userId);
+  if (!canManageGlobally) {
+    return {
+      ok: false,
+      error: 'You can only set POS PINs for staff strictly within outlets you manage.',
+    };
+  }
+
+  const posPinHash = await hashPasswordArgon2(pin);
   await withTenantTx(ctx.tenantId, async (tx) => {
+    await tx
+      .update(users)
+      .set({
+        posPinHash,
+        posPinUpdatedAt: sql`now()`,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(users.id, userId), eq(users.tenantId, ctx.tenantId)));
+
     const outs = await tx
       .select({ outletId: userOutletAccess.outletId })
       .from(userOutletAccess)
@@ -581,10 +760,20 @@ export async function updateUserAccountSettingsAction(
         .where(and(eq(userOutletAccess.userId, userId), eq(userOutletAccess.outletId, o.outletId)));
       await bumpCursorAndNotify(tx, ctx.tenantId, o.outletId, 'staff_version', 'STAFF_UPDATED');
     }
+
+    await recordAudit(tx, {
+      tenantId: ctx.tenantId,
+      outletId: ctx.activeOutlet.outletId,
+      actorUserId: ctx.userId,
+      actorRole: ctx.activeOutlet.title,
+      action: 'STAFF_POS_PIN_UPDATE',
+      entityType: 'user',
+      entityId: userId,
+    });
   });
 
   revalidatePath('/staff');
-  return { ok: true, message: 'Account settings updated.' };
+  return { ok: true, message: 'POS PIN updated and synced to terminals.' };
 }
 
 const globalActiveSchema = z.object({
@@ -617,7 +806,7 @@ export async function setUserGlobalActiveAction(
     };
   }
 
-  await db.transaction(async (tx) => {
+  await withTenantTx(ctx.tenantId, async (tx) => {
     await tx
       .update(users)
       .set({ isActive })
@@ -625,18 +814,6 @@ export async function setUserGlobalActiveAction(
     if (!isActive) {
       await tx.delete(authSessions).where(eq(authSessions.userId, userId));
     }
-    await recordAudit(tx, {
-      tenantId: ctx.tenantId,
-      outletId: ctx.activeOutlet.outletId,
-      actorUserId: ctx.userId,
-      actorRole: ctx.activeOutlet.title,
-      action: isActive ? 'STAFF_GLOBAL_REACTIVATE' : 'STAFF_GLOBAL_SUSPEND',
-      entityType: 'user',
-      entityId: userId,
-    });
-  });
-
-  await withTenantTx(ctx.tenantId, async (tx) => {
     const outs = await tx
       .select({ outletId: userOutletAccess.outletId })
       .from(userOutletAccess)
@@ -648,6 +825,15 @@ export async function setUserGlobalActiveAction(
         .where(and(eq(userOutletAccess.userId, userId), eq(userOutletAccess.outletId, o.outletId)));
       await bumpCursorAndNotify(tx, ctx.tenantId, o.outletId, 'staff_version', 'STAFF_UPDATED');
     }
+    await recordAudit(tx, {
+      tenantId: ctx.tenantId,
+      outletId: ctx.activeOutlet.outletId,
+      actorUserId: ctx.userId,
+      actorRole: ctx.activeOutlet.title,
+      action: isActive ? 'STAFF_GLOBAL_REACTIVATE' : 'STAFF_GLOBAL_SUSPEND',
+      entityType: 'user',
+      entityId: userId,
+    });
   });
 
   revalidatePath('/staff');

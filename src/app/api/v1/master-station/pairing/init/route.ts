@@ -1,4 +1,4 @@
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { pairingRequests } from '@/db/schema';
 import { generateUuidV7, publicKeyFromRawB64 } from '@/lib/station/crypto';
@@ -43,6 +43,7 @@ interface PairingInitBody {
 export async function POST(req: Request) {
   try {
     checkProtocolCompat(req.headers);
+    const cfg = getStationConfig();
     const body = await readJsonBodyLimited<PairingInitBody>(req);
     const ip = extractClientIp(req.headers);
     const ipKey = ip ?? 'unknown';
@@ -74,12 +75,7 @@ export async function POST(req: Request) {
       .where(
         and(
           eq(pairingRequests.status, 'PENDING'),
-          hwHash
-            ? or(
-                eq(pairingRequests.devicePubkeyB64, pubkeyTrimmed),
-                eq(pairingRequests.hardwareIdHash, hwHash),
-              )
-            : eq(pairingRequests.devicePubkeyB64, pubkeyTrimmed),
+          eq(pairingRequests.devicePubkeyB64, pubkeyTrimmed),
         ),
       );
 
@@ -115,7 +111,6 @@ export async function POST(req: Request) {
     }
 
     await recordPairingAttempt(db, 'INIT', ipKey, codePrefix(userCode), 'SUCCESS', null);
-    const cfg = getStationConfig();
     const verifyUrl = `${cfg.publicWebUrl}/link?code=${userCode}`;
 
     return stationJson(

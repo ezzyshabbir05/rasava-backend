@@ -1,6 +1,6 @@
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { db, type DbOrTx, type DbTx } from './index';
-import { outletSyncCursors, platformAuditLogs } from './schema';
+import { platformAuditLogs } from './schema';
 
 export type SyncCursorColumn =
   | 'settings_version'
@@ -15,7 +15,6 @@ export type OutletEventType =
   | 'STAFF_UPDATED'
   | 'TABLES_UPDATED'
   | 'INVENTORY_UPDATED'
-  | 'OUTLET_UPDATED'
   | 'LICENSE_UPDATED'
   | 'STATION_REVOKED'
   | 'RESYNC';
@@ -60,52 +59,17 @@ export async function bumpCursorAndNotify(
   cursorCol: SyncCursorColumn,
   eventType: OutletEventType,
 ): Promise<number> {
-  await tx
-    .insert(outletSyncCursors)
-    .values({ outletId, tenantId })
-    .onConflictDoNothing({ target: outletSyncCursors.outletId });
-
-  const cursorField = {
-    settings_version: {
-      settingsVersion: sql`${outletSyncCursors.settingsVersion} + 1`,
-      returning: outletSyncCursors.settingsVersion,
-    },
-    staff_version: {
-      staffVersion: sql`${outletSyncCursors.staffVersion} + 1`,
-      returning: outletSyncCursors.staffVersion,
-    },
-    catalog_version: {
-      catalogVersion: sql`${outletSyncCursors.catalogVersion} + 1`,
-      returning: outletSyncCursors.catalogVersion,
-    },
-    tables_version: {
-      tablesVersion: sql`${outletSyncCursors.tablesVersion} + 1`,
-      returning: outletSyncCursors.tablesVersion,
-    },
-    inventory_version: {
-      inventoryVersion: sql`${outletSyncCursors.inventoryVersion} + 1`,
-      returning: outletSyncCursors.inventoryVersion,
-    },
-  }[cursorCol];
-
-  const [updated] = await tx
-    .update(outletSyncCursors)
-    .set(
-      cursorCol === 'settings_version'
-        ? { settingsVersion: sql`${outletSyncCursors.settingsVersion} + 1` }
-        : cursorCol === 'staff_version'
-          ? { staffVersion: sql`${outletSyncCursors.staffVersion} + 1` }
-          : cursorCol === 'catalog_version'
-            ? { catalogVersion: sql`${outletSyncCursors.catalogVersion} + 1` }
-            : cursorCol === 'tables_version'
-              ? { tablesVersion: sql`${outletSyncCursors.tablesVersion} + 1` }
-              : { inventoryVersion: sql`${outletSyncCursors.inventoryVersion} + 1` },
-    )
-    .where(eq(outletSyncCursors.outletId, outletId))
-    .returning({ ver: cursorField.returning });
+  const res = await tx.execute<{ ver: string }>(sql`
+    INSERT INTO outlet_sync_cursors (outlet_id, tenant_id, ${sql.raw(cursorCol)})
+    VALUES (${outletId}::uuid, ${tenantId}::uuid, 1)
+    ON CONFLICT (outlet_id) DO UPDATE
+      SET ${sql.raw(cursorCol)} = outlet_sync_cursors.${sql.raw(cursorCol)} + 1
+    RETURNING ${sql.raw(cursorCol)}::text AS ver
+  `);
 
   await tx.execute(sql`SELECT notify_outlet_event(${outletId}, ${eventType})`);
-  return Number(updated?.ver ?? 1);
+  const firstRow = (res as { rows?: Array<{ ver?: string }> }).rows?.[0];
+  return Number(firstRow?.ver ?? 1);
 }
 
 /** Emits a post-COMMIT event without bumping a sync cursor (e.g. STATION_REVOKED). */

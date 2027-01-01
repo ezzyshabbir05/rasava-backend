@@ -19,7 +19,13 @@ export type NavIconKey =
   | 'alert'
   | 'wallet'
   | 'chef'
-  | 'tag';
+  | 'tag'
+  | 'transfer'
+  | 'scale'
+  | 'trash'
+  | 'clipboard'
+  | 'factory'
+  | 'store';
 
 export interface NavLeafItem {
   id: string;
@@ -93,8 +99,8 @@ export const NAV_SECTIONS: NavSection[] = [
   },
   {
     id: 'menu',
-    label: 'Menu',
-    description: 'Dishes, categories & availability',
+    label: 'Menu Management',
+    description: 'Base catalog, add-ons, scheduling & channels',
     iconKey: 'menu',
     group: 'Catalog & Stock',
     matchPrefixes: ['/menu'],
@@ -102,11 +108,11 @@ export const NAV_SECTIONS: NavSection[] = [
       {
         id: 'menu-dishes',
         href: '/menu/dishes',
-        label: 'Dishes',
-        description: 'Create & price menu items',
+        label: 'Base Menu',
+        description: 'Dishes, prices, GST slabs, kitchen routing & CSV tools',
         permission: 'web.menu.manage',
         iconKey: 'menu',
-        keywords: ['items', 'food', 'price', 'catalog'],
+        keywords: ['items', 'dishes', 'food', 'price', 'catalog', 'base menu', 'gst', 'tax', 'routing', 'csv', 'import', 'export'],
       },
       {
         id: 'menu-categories',
@@ -115,81 +121,179 @@ export const NAV_SECTIONS: NavSection[] = [
         description: 'Organize menu sections',
         permission: 'web.menu.manage',
         iconKey: 'tag',
-        keywords: ['groups', 'starters', 'mains'],
+        keywords: ['groups', 'starters', 'mains', 'sections'],
+      },
+      {
+        id: 'menu-addons',
+        href: '/menu/addons',
+        label: 'Add-on Groups',
+        description: 'Reusable modifiers & toppings',
+        permission: 'web.menu.manage',
+        iconKey: 'grid',
+        keywords: ['addons', 'modifiers', 'toppings', 'extras', 'options'],
       },
       {
         id: 'menu-availability',
         href: '/menu/availability',
-        label: 'Availability',
-        description: 'Quick 86 & stock toggles',
+        label: 'Availability & Scheduling',
+        description: 'Item ON/OFF & timed schedules',
         permission: 'web.menu.manage',
         iconKey: 'sliders',
-        keywords: ['86', 'out of stock', 'toggle', 'live'],
+        keywords: ['out of stock', 'unavailable', 'toggle', 'schedule', 'timing'],
+      },
+      {
+        id: 'menu-notes',
+        href: '/menu/notes',
+        label: 'Special Notes Presets',
+        description: 'POS autofill kitchen instructions',
+        permission: 'web.menu.manage',
+        iconKey: 'file',
+        keywords: ['notes', 'instructions', 'kitchen', 'kot', 'presets', 'suggestions'],
+      },
+      {
+        id: 'menu-channels',
+        href: '/menu/channels',
+        label: 'Multi-Menu & Channels',
+        description: 'Area & channel price overrides',
+        permission: 'web.menu.manage',
+        iconKey: 'link',
+        keywords: ['channels', 'order type', 'delivery', 'takeaway', 'dine-in', 'markup'],
       },
     ],
   },
   {
     id: 'inventory',
     label: 'Inventory',
-    description: 'Raw stock & reorder alerts',
+    description: 'Raw materials, recipes, purchasing, transfers & audits',
     iconKey: 'box',
     group: 'Catalog & Stock',
     matchPrefixes: ['/inventory'],
     children: [
       {
-        id: 'inv-items',
-        href: '/inventory/items',
-        label: 'Stock Items',
-        description: 'All tracked raw materials',
+        id: 'inv-raw-materials',
+        href: '/inventory/raw-materials',
+        label: 'Raw Materials',
+        description: 'Stock master, multi-unit factors & quick adjustments',
         permission: 'web.inventory.manage',
         iconKey: 'box',
-        keywords: ['ingredients', 'on hand', 'store'],
+        keywords: ['ingredients', 'on hand', 'store', 'stock items', 'units'],
+      },
+      {
+        id: 'inv-recipes',
+        href: '/inventory/recipes',
+        label: 'Recipes & Semi-Finished',
+        description: 'Dish BOMs, sub-recipes & production batches',
+        permission: 'web.inventory.manage',
+        iconKey: 'factory',
+        keywords: ['bom', 'sub-recipe', 'semi-finished', 'food cost', 'production'],
+      },
+      {
+        id: 'inv-conversions',
+        href: '/inventory/conversions',
+        label: 'Conversions',
+        description: 'Bulk repack & raw-to-prepped yield conversions',
+        permission: 'web.inventory.manage',
+        iconKey: 'scale',
+        keywords: ['bulk', 'repack', 'yield', 'unit conversion'],
+      },
+      {
+        id: 'inv-indents',
+        href: '/inventory/indents',
+        label: 'Indents / Requests',
+        description: 'Raise purchase or central kitchen stock requests',
+        permission: 'web.inventory.manage',
+        iconKey: 'clipboard',
+        keywords: ['requisition', 'request', 'indent', 'central kitchen'],
+      },
+      {
+        id: 'inv-po',
+        href: '/inventory/purchase-orders',
+        label: 'Purchase Orders',
+        description: 'Draft, approve & send vendor POs',
+        permission: 'web.procurement.manage',
+        iconKey: 'file',
+        keywords: ['po', 'orders', 'buy', 'vendor'],
+      },
+      {
+        id: 'inv-purchases',
+        href: '/inventory/purchases',
+        label: 'Purchases / GRN',
+        description: 'Receive stock against PO or direct cash/credit buy',
+        permission: 'web.procurement.manage',
+        iconKey: 'truck',
+        keywords: ['grn', 'receiving', 'bills', 'purchase'],
+      },
+      {
+        id: 'inv-purchase-returns',
+        href: '/inventory/purchase-returns',
+        label: 'Purchase Returns',
+        description: 'Supplier debit notes & GST reversals',
+        permission: 'web.procurement.manage',
+        iconKey: 'transfer',
+        keywords: ['debit note', 'return', 'vendor return'],
+      },
+      {
+        id: 'inv-suppliers',
+        href: '/inventory/suppliers',
+        label: 'Suppliers & Parties',
+        description: 'Vendors, buyers, price matrix & AP payments',
+        permission: 'web.procurement.manage',
+        iconKey: 'users',
+        keywords: ['vendors', 'third party', 'buyers', 'payments', 'ap'],
+      },
+      {
+        id: 'inv-transfers',
+        href: '/inventory/transfers',
+        label: 'Internal Transfers',
+        description: 'Storage area & inter-outlet CK transfers',
+        permission: 'web.inventory.manage',
+        iconKey: 'transfer',
+        keywords: ['transfer', 'challan', 'dispatch', 'receive', 'area'],
+      },
+      {
+        id: 'inv-sales',
+        href: '/inventory/sales',
+        label: 'Raw Material Sales',
+        description: 'B2B / franchise raw sales & credit returns',
+        permission: 'web.inventory.manage',
+        iconKey: 'store',
+        keywords: ['raw sale', 'b2b', 'franchise', 'sales return'],
+      },
+      {
+        id: 'inv-wastage',
+        href: '/inventory/wastage',
+        label: 'Wastage Entry',
+        description: 'Spoilage, expired stock & staff meal tracking',
+        permission: 'web.inventory.manage',
+        iconKey: 'trash',
+        keywords: ['spoilage', 'expired', 'damaged', 'staff meal', 'waste'],
+      },
+      {
+        id: 'inv-audit',
+        href: '/inventory/stock-audit',
+        label: 'Closing & Stock Audit',
+        description: 'Opening/closing counts, physical audit & ledger',
+        permission: 'web.inventory.manage',
+        iconKey: 'clipboard',
+        keywords: ['opening', 'closing', 'physical', 'variance', 'ledger', 'audit'],
       },
       {
         id: 'inv-low',
         href: '/inventory/low-stock',
         label: 'Low Stock Alerts',
-        description: 'Items at or below reorder level',
+        description: 'Reorder alerts & expiring batches',
         permission: 'web.inventory.manage',
         iconKey: 'alert',
-        keywords: ['reorder', 'shortage', 'critical'],
-      },
-    ],
-  },
-  {
-    id: 'procurement',
-    label: 'Procurement',
-    description: 'Suppliers, POs & goods receipts',
-    iconKey: 'truck',
-    group: 'Catalog & Stock',
-    matchPrefixes: ['/procurement'],
-    children: [
-      {
-        id: 'proc-suppliers',
-        href: '/procurement/suppliers',
-        label: 'Suppliers',
-        description: 'Vendor directory & terms',
-        permission: 'web.procurement.manage',
-        iconKey: 'users',
-        keywords: ['vendors', 'contacts'],
+        keywords: ['reorder', 'shortage', 'critical', 'expiry'],
       },
       {
-        id: 'proc-orders',
-        href: '/procurement/orders',
-        label: 'Purchase Orders',
-        description: 'Draft & issued POs',
-        permission: 'web.procurement.manage',
-        iconKey: 'file',
-        keywords: ['po', 'orders', 'buy'],
-      },
-      {
-        id: 'proc-grns',
-        href: '/procurement/grns',
-        label: 'Goods Receipts (GRN)',
-        description: 'Received stock & payment status',
-        permission: 'web.procurement.manage',
-        iconKey: 'truck',
-        keywords: ['grn', 'receiving', 'bills'],
+        id: 'inv-settings',
+        href: '/inventory/settings',
+        label: 'Inventory Settings',
+        description: 'Tracking, costing, PO, audit & series controls',
+        permission: 'web.settings.manage',
+        iconKey: 'settings',
+        keywords: ['settings', 'config', 'edit setting', 'period lock', 'coco', 'fofo'],
       },
     ],
   },
@@ -209,6 +313,15 @@ export const NAV_SECTIONS: NavSection[] = [
         permission: 'web.reports.view',
         iconKey: 'chart',
         keywords: ['revenue', 'gst', 'analytics'],
+      },
+      {
+        id: 'rep-gst',
+        href: '/reports/gst',
+        label: 'GST / GSTR-1',
+        description: 'Table 13, B2B/B2C, Credit Notes & HSN',
+        permission: 'web.reports.view',
+        iconKey: 'file',
+        keywords: ['gst', 'gstr1', 'table 13', 'hsn', 'sac', 'credit notes', 'filing'],
       },
       {
         id: 'rep-tenders',
@@ -292,8 +405,17 @@ export const NAV_SECTIONS: NavSection[] = [
     description: 'Floorplan, billing & terminals',
     iconKey: 'settings',
     group: 'Administration',
-    matchPrefixes: ['/floorplan', '/billing', '/devices', '/link', '/license'],
+    matchPrefixes: ['/floorplan', '/billing', '/settings/outlet', '/integrations', '/devices', '/link', '/license'],
     children: [
+      {
+        id: 'setup-outlet-profile',
+        href: '/settings/outlet',
+        label: 'Outlet Profile & Modes',
+        description: 'Restaurant preset, channels & terminal profiles',
+        permission: 'web.settings.manage',
+        iconKey: 'sliders',
+        keywords: ['type', 'archetype', 'qsr', 'fine dine', 'cafe', 'bar', 'bakery', 'cloud kitchen', 'modes', 'channels'],
+      },
       {
         id: 'setup-floorplan',
         href: '/floorplan',
@@ -311,6 +433,15 @@ export const NAV_SECTIONS: NavSection[] = [
         permission: 'web.settings.manage',
         iconKey: 'file',
         keywords: ['gst', 'receipt', 'upi', 'kot', 'print'],
+      },
+      {
+        id: 'setup-integrations',
+        href: '/integrations',
+        label: 'Integrations',
+        description: 'Payments, accounting, messaging & APIs',
+        permission: 'web.settings.manage',
+        iconKey: 'sliders',
+        keywords: ['integrations', 'upi', 'edc', 'tally', 'zoho', 'whatsapp', 'sms', 'webhooks', 'api'],
       },
       {
         id: 'setup-devices',
@@ -367,34 +498,21 @@ export function findActiveSection(
   return null;
 }
 
-export interface Crumb {
-  label: string;
-  href?: string;
-}
-
-export function buildBreadcrumbs(
+export function findActiveLeaf(
   pathname: string,
   sections: NavSection[],
-): Crumb[] {
+): NavLeafItem | null {
   if (pathname === '/') {
-    return [{ label: 'Dashboard' }];
+    return NAV_HOME;
   }
   if (pathname === NAV_ACCOUNT.href || pathname.startsWith(`${NAV_ACCOUNT.href}/`)) {
-    return [{ label: 'Home', href: '/' }, { label: NAV_ACCOUNT.label }];
+    return NAV_ACCOUNT;
   }
-  const sec = findActiveSection(pathname, sections);
-  if (!sec) {
-    return [{ label: 'Home', href: '/' }];
+  for (const sec of sections) {
+    const match = sec.children.find(
+      (c) => pathname === c.href || pathname.startsWith(`${c.href}/`),
+    );
+    if (match) return match;
   }
-  const leaf = sec.children.find(
-    (c) => pathname === c.href || pathname.startsWith(`${c.href}/`),
-  );
-  if (leaf) {
-    return [
-      { label: 'Home', href: '/' },
-      { label: sec.label, href: sec.children[0]?.href },
-      { label: leaf.label },
-    ];
-  }
-  return [{ label: 'Home', href: '/' }, { label: sec.label }];
+  return null;
 }

@@ -11,7 +11,6 @@ import {
   requireStationActive,
   verifyStationPop,
 } from '@/lib/station/auth';
-import { emitOutletEvent } from '@/lib/station/events';
 import { ensureOutletDefaults } from '@/lib/station/outlet-defaults';
 import { parseTs, parseUuid } from '@/lib/station/pos-sync';
 import {
@@ -47,7 +46,10 @@ export async function POST(req: Request) {
       throw StationError.badRequest('MISSING_TARGET', 'Valid UUID target_id is required.');
     }
     const targetType = (body.target_type ?? 'ITEM').trim().toUpperCase();
-    const isAvailable = Boolean(body.is_available);
+    if (typeof body.is_available !== 'boolean') {
+      throw StationError.badRequest('INVALID_AVAILABILITY', 'is_available must be a boolean.');
+    }
+    const isAvailable = body.is_available;
     let turnOnAt: Date | null = null;
     if (!isAvailable && body.auto_turn_on_at) {
       try {
@@ -113,10 +115,15 @@ export async function POST(req: Request) {
         .set({ catalogVersion: sql`${outletSyncCursors.catalogVersion} + 1` })
         .where(eq(outletSyncCursors.outletId, station.outletId))
         .returning({ ver: outletSyncCursors.catalogVersion });
+      await tx.execute(
+        sql`SELECT pg_notify('outlet_events', ${JSON.stringify({
+          outlet_id: station.outletId,
+          event_type: 'CATALOG_UPDATED',
+          ts: Math.floor(Date.now() / 1000),
+        })})`,
+      );
       return Number(cur?.ver ?? 1);
     });
-
-    emitOutletEvent(station.outletId, 'CATALOG_UPDATED');
 
     return stationJson(
       {

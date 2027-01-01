@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Nightly PostgreSQL 19 backup script (03:00 AM IST = 21:30 UTC)
 # Crontab:
-#   30 21 * * * /opt/rasava/vps/scripts/backup-pg.sh >> /var/log/rasava-backup.log 2>&1
+#   30 21 * * * /opt/rasava/backend/scripts/backup-pg.sh >> /var/log/rasava-backup.log 2>&1
 
 BACKUP_DIR="${BACKUP_DIR:-/opt/rasava/backups}"
 CONTAINER_NAME="${CONTAINER_NAME:-rasava-pg19}"

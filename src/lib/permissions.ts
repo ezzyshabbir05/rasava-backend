@@ -11,7 +11,7 @@ export interface PermissionDef {
 
 /**
  * Canonical unified permission registry shared across Next.js 16 Dashboard
- * and Rust Master Station sync (`vps/api/src/auth/permissions.rs`).
+ * and Rust POS Bridge (`pos-desktop/bridge/src/permissions.rs`).
  *
  * - `web.access`: Gates signing in to the Web Dashboard.
  * - `pos.access`: Gates syncing & signing in to the local POS Terminal.
@@ -253,7 +253,7 @@ export const PERMISSION_REGISTRY = [
     scope: 'pos',
     category: 'POS · Menu Studio & Stock',
     label: 'Manage dish availability',
-    description: 'Mark dishes, variations, or add-ons out of stock on the terminal.',
+    description: 'Mark dishes, variations, or add-ons unavailable on the terminal.',
     isDangerous: false,
   },
   {

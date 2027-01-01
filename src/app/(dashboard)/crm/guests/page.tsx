@@ -39,7 +39,7 @@ export default async function CrmGuestsPage() {
           <Table>
             <TableHeader><TableRow>
               <TableHead>Guest</TableHead><TableHead>Phone</TableHead><TableHead>Khata Balance</TableHead>
-              <TableHead>Credit Limit</TableHead><TableHead>Status</TableHead>
+              <TableHead>Credit Limit</TableHead><TableHead className="text-center">Status</TableHead>
             </TableRow></TableHeader>
             <TableBody>
               {rows.length === 0 ? (
@@ -50,7 +50,7 @@ export default async function CrmGuestsPage() {
                   <TableCell className="font-mono text-xs">{c.phone}</TableCell>
                   <TableCell className="tabular-nums">{formatINR(Number(c.creditBalanceMinor))}</TableCell>
                   <TableCell className="tabular-nums">{formatINR(Number(c.creditLimitMinor))}</TableCell>
-                  <TableCell>
+                  <TableCell className="text-center">
                     {c.isBlocked ? (
                       <Badge variant="destructive">Blocked</Badge>
                     ) : c.isCreditAllowed ? (

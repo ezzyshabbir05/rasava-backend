@@ -46,13 +46,13 @@ test('filterPosPermissions enforces strict hash-sync minimization gate', () => {
   assert.deepEqual(cashier.posPermissions, ['pos.order', 'pos.settle']);
 });
 
-test('buildStaffSyncBundle omits web-only user password hashes and always includes immutable owner', () => {
+test('buildStaffSyncBundle omits web-only users, omits users without POS PIN, and never emits password_hash', () => {
   const bundle = buildStaffSyncBundle(
     {
       id: 'owner-uuid',
       username: 'owner',
       fullName: 'Tenant Owner',
-      password: '$argon2id$owner-hash',
+      posPinHash: '$argon2id$owner-pos-pin-hash',
       updatedAt: new Date('2026-12-01T00:00:00Z'),
     },
     [
@@ -61,7 +61,7 @@ test('buildStaffSyncBundle omits web-only user password hashes and always includ
         userId: 'user-acct',
         username: 'accountant1',
         fullName: 'Demo Accountant',
-        password: '$argon2id$SECRET-WEB-ONLY-HASH',
+        posPinHash: '$argon2id$SHOULD-NOT-SYNC-WEB-ONLY',
         title: 'Accountant',
         maxDiscountBps: 0,
         maxVoidMinor: 0,
@@ -69,11 +69,23 @@ test('buildStaffSyncBundle omits web-only user password hashes and always includ
         permissions: ['web.access', 'web.reports.view'],
       },
       {
+        accessId: 'acc-nopin',
+        userId: 'user-nopin',
+        username: 'waiter_nopin',
+        fullName: 'Waiter No Pin',
+        posPinHash: '',
+        title: 'Waiter',
+        maxDiscountBps: 0,
+        maxVoidMinor: 0,
+        version: 1,
+        permissions: ['pos.access', 'pos.order'],
+      },
+      {
         accessId: 'acc-biller',
         userId: 'user-biller',
         username: 'biller1',
         fullName: 'Demo Biller',
-        password: '$argon2id$biller-hash',
+        posPinHash: '$argon2id$biller-pos-pin-hash',
         title: 'Biller',
         maxDiscountBps: 1000,
         maxVoidMinor: 0,
@@ -84,17 +96,18 @@ test('buildStaffSyncBundle omits web-only user password hashes and always includ
   );
   const serialized = JSON.stringify(bundle);
 
-  // Accountant's password hash must NEVER appear anywhere in the POS sync payload
-  assert.ok(!serialized.includes('SECRET-WEB-ONLY-HASH'));
+  assert.ok(!serialized.includes('password_hash'));
+  assert.ok(!serialized.includes('SHOULD-NOT-SYNC-WEB-ONLY'));
   assert.ok(!serialized.includes('user-acct'));
-  assert.ok(!serialized.includes('acc-acct'));
+  assert.ok(!serialized.includes('user-nopin'));
 
-  // Owner & POS-enabled biller ARE included with exact expected flags
   assert.equal(bundle.staff.length, 2);
   assert.equal(bundle.roles.length, 2);
   assert.equal(bundle.staff[0]!.username, 'owner');
+  assert.equal(bundle.staff[0]!.pos_pin_hash, '$argon2id$owner-pos-pin-hash');
   assert.equal(bundle.roles[0]!.is_owner_role, true);
   assert.equal(bundle.staff[1]!.username, 'biller1');
+  assert.equal(bundle.staff[1]!.pos_pin_hash, '$argon2id$biller-pos-pin-hash');
   assert.deepEqual(bundle.roles[1]!.permissions, ['pos.order', 'pos.settle']);
 });
 

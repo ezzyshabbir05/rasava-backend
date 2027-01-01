@@ -15,9 +15,9 @@ export default async function StaffMembersPage() {
         description="Universal accounts with explicit multi-outlet visibility and per-outlet Web/POS permissions."
       />
       <StaffClient
+        key={outlet.outletId}
         activeOutletId={outlet.outletId}
         actorUserId={ctx.userId}
-        actorIsOwner={ctx.isOwner}
         actorCanMultiOutlet={ctx.canAccessMultipleOutlets}
         manageableOutlets={data.manageableOutlets}
         members={data.members}

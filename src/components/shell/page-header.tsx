@@ -1,19 +1,15 @@
+/**
+ * Page titles and subtitles are rendered centrally by AppShell.
+ * This component intentionally never renders headings or titles — only
+ * optional body-level toolbar actions for legacy pages that still pass them.
+ */
 export function PageHeader({
-  title,
-  description,
   actions,
 }: {
-  title: string;
+  title?: string;
   description?: string;
   actions?: React.ReactNode;
 }) {
-  return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0 space-y-1">
-        <h1 className="truncate text-2xl leading-tight font-semibold tracking-tight">{title}</h1>
-        {description && <p className="text-sm text-muted-foreground">{description}</p>}
-      </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
-    </div>
-  );
+  if (!actions) return null;
+  return <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>;
 }

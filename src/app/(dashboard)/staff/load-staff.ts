@@ -37,6 +37,7 @@ export async function loadStaffData(ctx: AuthContext) {
       isOwner: users.isOwner,
       canAccessMultipleOutlets: users.canAccessMultipleOutlets,
       primaryOutletId: users.primaryOutletId,
+      posPinHash: users.posPinHash,
       isActive: users.isActive,
     })
     .from(users)
@@ -125,6 +126,7 @@ export async function loadStaffData(ctx: AuthContext) {
       isOwner: u.isOwner,
       canAccessMultipleOutlets: u.isOwner || u.canAccessMultipleOutlets,
       primaryOutletId: u.primaryOutletId,
+      hasPosPin: Boolean(u.posPinHash),
       isActive: u.isActive,
       outletAccess: accessByUser.get(u.id) ?? [],
     }));

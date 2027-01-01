@@ -12,16 +12,24 @@ import {
   outletSyncCursors,
   paymentMethods,
 } from '../../db/schema/index.ts';
+import { CHANNEL_TEMPLATES, getArchetypePreset } from '../outlet-capabilities.ts';
 import { generateUuidV7 } from './crypto.ts';
 
 /**
- * Idempotently seeds India-first defaults for a tenant & outlet via Drizzle ORM.
+ * Idempotently seeds India-first, archetype-driven defaults for a tenant & outlet via Drizzle ORM.
  */
 export async function ensureOutletDefaults(
   tx: DbOrTx,
   tenantId: string,
   outletId: string,
 ): Promise<void> {
+  const [ot] = await tx
+    .select({ outletType: outlets.outletType })
+    .from(outlets)
+    .where(eq(outlets.id, outletId))
+    .limit(1);
+  const preset = getArchetypePreset(ot?.outletType);
+
   await tx
     .insert(outletSyncCursors)
     .values({ outletId, tenantId })
@@ -29,45 +37,56 @@ export async function ensureOutletDefaults(
 
   await tx
     .insert(outletSettings)
-    .values({ outletId, tenantId })
+    .values({
+      outletId,
+      tenantId,
+      taxPricingMode: preset.settingsDefaults.taxPricingMode,
+      autoPrintBill: preset.settingsDefaults.autoPrintBill,
+      autoPrintKot: preset.settingsDefaults.autoPrintKot,
+      inventoryMode: preset.settingsDefaults.inventoryMode,
+      autoUnavailableOnZeroStock: preset.settingsDefaults.autoUnavailableOnZeroStock,
+      kdsWarningMinutes: preset.settingsDefaults.kdsWarningMinutes,
+      kdsOverdueMinutes: preset.settingsDefaults.kdsOverdueMinutes,
+      receiptShowHsn: preset.settingsDefaults.receiptShowHsn,
+      operationalConfig: preset.config,
+    })
     .onConflictDoNothing({ target: outletSettings.outletId });
 
-  for (const [code, label, requiresTable, requiresAddress, requiresPhone, displayOrder] of [
-    ['DINE_IN', 'Dine-In', true, false, false, 1],
-    ['TAKEAWAY', 'Takeaway', false, false, false, 2],
-    ['DELIVERY', 'Delivery', false, true, true, 3],
-  ] as const) {
+  // Seed core channel templates plus any channel referenced by this archetype.
+  const seedCodes = new Set(['DINE_IN', 'TAKEAWAY', 'DELIVERY', ...preset.enabledChannels]);
+  for (const code of seedCodes) {
+    const tpl = CHANNEL_TEMPLATES[code];
+    if (!tpl) continue;
     await tx
       .insert(orderChannels)
       .values({
         id: generateUuidV7(),
         tenantId,
-        code,
-        label,
-        requiresTable,
-        requiresAddress,
-        requiresPhone,
-        displayOrder,
+        code: tpl.code,
+        label: tpl.label,
+        requiresTable: tpl.requiresTable,
+        requiresAddress: tpl.requiresAddress,
+        requiresPhone: tpl.requiresPhone,
+        requiresRider: tpl.requiresRider,
+        paymentTimingOverride: tpl.paymentTimingOverride,
+        kitchenHandlingHint: tpl.kitchenHandlingHint,
+        taxSupplyType: tpl.taxSupplyType,
+        autoApplyPackingCharges: tpl.autoApplyPackingCharges,
+        channelShortPrefix: tpl.channelShortPrefix,
+        allowDiscounts: tpl.allowDiscounts,
+        displayOrder: tpl.displayOrder,
       })
       .onConflictDoNothing({ target: [orderChannels.tenantId, orderChannels.code] });
-  }
 
-  const [ot] = await tx
-    .select({ outletType: outlets.outletType })
-    .from(outlets)
-    .where(eq(outlets.id, outletId))
-    .limit(1);
-  const outletType = ot?.outletType ?? 'DINE_IN';
-  const dineInDefault = !['CLOUD_KITCHEN', 'QSR', 'BAKERY'].includes(outletType);
-
-  for (const [orderChannelCode, displayOrder, isEnabled] of [
-    ['DINE_IN', 1, dineInDefault],
-    ['TAKEAWAY', 2, true],
-    ['DELIVERY', 3, true],
-  ] as const) {
     await tx
       .insert(outletOrderChannels)
-      .values({ outletId, orderChannelCode, tenantId, isEnabled, displayOrder })
+      .values({
+        outletId,
+        orderChannelCode: tpl.code,
+        tenantId,
+        isEnabled: preset.enabledChannels.includes(tpl.code),
+        displayOrder: tpl.displayOrder,
+      })
       .onConflictDoNothing({
         target: [outletOrderChannels.outletId, outletOrderChannels.orderChannelCode],
       });
@@ -108,15 +127,17 @@ export async function ensureOutletDefaults(
       });
   }
 
-  for (const [code, name, displayOrder] of [
-    ['MAIN', 'Main Kitchen', 1],
-    ['TANDOOR', 'Tandoor', 2],
-    ['BAR', 'Bar & Beverages', 3],
-    ['DESSERT', 'Desserts', 4],
-  ] as const) {
+  for (const [idx, st] of preset.stations.entries()) {
     await tx
       .insert(kitchenStations)
-      .values({ id: generateUuidV7(), tenantId, outletId, code, name, displayOrder })
+      .values({
+        id: generateUuidV7(),
+        tenantId,
+        outletId,
+        code: st.code,
+        name: st.name,
+        displayOrder: idx + 1,
+      })
       .onConflictDoNothing({ target: [kitchenStations.outletId, kitchenStations.code] });
   }
 
@@ -133,14 +154,13 @@ export async function ensureOutletDefaults(
       .onConflictDoNothing({ target: [cancellationReasons.tenantId, cancellationReasons.reason] });
   }
 
-  const [preset] = await tx
+  const [presetNote] = await tx
     .select({ cnt: count() })
     .from(cookingInstructionPresets)
     .where(and(eq(cookingInstructionPresets.tenantId, tenantId), isNull(cookingInstructionPresets.outletId)));
-  if (Number(preset?.cnt ?? 0) === 0) {
-    const labels = ['Jain', 'No Onion / Garlic', 'Less Spicy', 'Extra Spicy', 'No Sugar', 'Kids Mild'];
+  if (Number(presetNote?.cnt ?? 0) === 0) {
     await tx.insert(cookingInstructionPresets).values(
-      labels.map((label, i) => ({
+      preset.cookingNotes.map((label, i) => ({
         id: generateUuidV7(),
         tenantId,
         outletId: null,

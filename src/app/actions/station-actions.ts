@@ -1,6 +1,5 @@
 'use server';
 
-import { createHash } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { db } from '@/db';
@@ -14,13 +13,11 @@ import {
 import { notifyOutletEvent, recordAudit, withTenantTx } from '@/db/rls';
 import { requireOutletPermission } from '@/lib/authz';
 import { isValidPairingCode } from '@/lib/validators';
-import { normalizePairingCode } from '@/lib/format';
+import { codePrefix, hashUserCode } from '@/lib/station/pairing-code';
+import { deriveEffectiveStatus, parseLicenseStatus } from '@/lib/station/licensing';
+import { checkPairingRateLimit, recordPairingAttempt } from '@/lib/station/station-ops';
+import { StationError } from '@/lib/station/protocol';
 import type { ActionResult } from './auth-actions';
-
-function hashUserCode(raw: string): string {
-  const clean = normalizePairingCode(raw);
-  return createHash('sha256').update(clean).digest('hex');
-}
 
 export interface PairingLookupDto {
   requestId: string;
@@ -32,6 +29,7 @@ export interface PairingLookupDto {
   expiresAt: string;
   currentStationStatus: string | null;
   currentStationCode: string | null;
+  activeLanClientsCount: number;
 }
 
 export async function lookupPairingCodeAction(
@@ -39,10 +37,22 @@ export async function lookupPairingCodeAction(
   rawCode: string,
 ): Promise<ActionResult<PairingLookupDto>> {
   const { ctx } = await requireOutletPermission(outletId, 'web.devices.manage');
+  const rateKey = `user:${ctx.userId}`;
+  try {
+    await checkPairingRateLimit(db, 'LOOKUP', rateKey, 10, 10, 25);
+  } catch (err) {
+    if (err instanceof StationError) {
+      return { ok: false, error: err.message };
+    }
+    throw err;
+  }
+
   if (!isValidPairingCode(rawCode)) {
+    await recordPairingAttempt(db, 'LOOKUP', rateKey, null, 'BAD_FORMAT', outletId);
     return { ok: false, error: 'Pairing code must be 6 characters (XXX-XXX) without 0, O, 1, or I.' };
   }
   const hash = hashUserCode(rawCode);
+  const prefix = codePrefix(rawCode);
 
   const [r] = await db
     .select({
@@ -59,19 +69,34 @@ export async function lookupPairingCodeAction(
     .where(eq(pairingRequests.userCodeHash, hash))
     .limit(1);
 
-  if (!r) return { ok: false, error: 'Pairing code not found or expired.' };
+  if (!r) {
+    await recordPairingAttempt(db, 'LOOKUP', rateKey, prefix, 'NOT_FOUND', outletId);
+    return { ok: false, error: 'Pairing code not found or expired.' };
+  }
   if (r.status !== 'PENDING' || r.expiresAt.getTime() <= Date.now()) {
+    await recordPairingAttempt(db, 'LOOKUP', rateKey, prefix, 'INACTIVE', outletId);
     return { ok: false, error: `This pairing code is no longer active (${r.status}).` };
   }
+  await recordPairingAttempt(db, 'LOOKUP', rateKey, prefix, 'SUCCESS', outletId);
 
   const st = await withTenantTx(ctx.tenantId, async (tx) => {
     const [row] = await tx
-      .select({ status: outletMasterStations.status, stationCode: outletMasterStations.stationCode })
+      .select({
+        status: outletMasterStations.status,
+        stationCode: outletMasterStations.stationCode,
+        lanClientsSnapshot: outletMasterStations.lanClientsSnapshot,
+      })
       .from(outletMasterStations)
       .where(eq(outletMasterStations.outletId, outletId))
       .limit(1);
     return row ?? null;
   });
+
+  const activeLanClientsCount = Array.isArray(st?.lanClientsSnapshot)
+    ? st.lanClientsSnapshot.filter(
+        (c) => c && typeof c === 'object' && (c as { status?: string }).status === 'ACTIVE',
+      ).length
+    : 0;
 
   return {
     ok: true,
@@ -85,6 +110,7 @@ export async function lookupPairingCodeAction(
       expiresAt: r.expiresAt.toISOString(),
       currentStationStatus: st?.status ?? null,
       currentStationCode: st?.stationCode ?? null,
+      activeLanClientsCount,
     },
   };
 }
@@ -95,55 +121,25 @@ export async function approvePairingCodeAction(params: {
   replaceExisting: boolean;
 }): Promise<ActionResult<{ stationCode: string }>> {
   const { ctx, outlet } = await requireOutletPermission(params.outletId, 'web.devices.manage');
+  const rateKey = `user:${ctx.userId}`;
+  try {
+    await checkPairingRateLimit(db, 'APPROVE', rateKey, 10, 10, 25);
+  } catch (err) {
+    if (err instanceof StationError) {
+      return { ok: false, error: err.message };
+    }
+    throw err;
+  }
+
   if (!isValidPairingCode(params.rawCode)) {
+    await recordPairingAttempt(db, 'APPROVE', rateKey, null, 'BAD_FORMAT', params.outletId);
     return { ok: false, error: 'Invalid pairing code format.' };
   }
   const hash = hashUserCode(params.rawCode);
+  const prefix = codePrefix(params.rawCode);
 
-  const readiness = await withTenantTx(ctx.tenantId, async (tx) => {
-    const [lic] = await tx
-      .select({
-        status: outletLicenses.status,
-        validUntil: outletLicenses.validUntil,
-        graceUntil: outletLicenses.graceUntil,
-      })
-      .from(outletLicenses)
-      .where(eq(outletLicenses.outletId, params.outletId))
-      .limit(1);
-
-    const now = Date.now();
-    const allowsPos =
-      lic &&
-      (lic.status === 'ACTIVE' || lic.status === 'GRACE_PERIOD') &&
-      (!lic.graceUntil || lic.graceUntil.getTime() >= now);
-
-    const [st] = await tx
-      .select({
-        id: outletMasterStations.id,
-        stationCode: outletMasterStations.stationCode,
-        status: outletMasterStations.status,
-      })
-      .from(outletMasterStations)
-      .where(eq(outletMasterStations.outletId, params.outletId))
-      .for('update');
-
-    return { allowsPos: Boolean(allowsPos), station: st ?? null };
-  });
-
-  if (!readiness.allowsPos) {
-    return { ok: false, error: 'Activate outlet licensing before linking a Host Terminal.' };
-  }
-  if (!readiness.station) {
-    return { ok: false, error: 'Outlet Master Station record missing.' };
-  }
-  if (readiness.station.status === 'ACTIVE' && !params.replaceExisting) {
-    return {
-      ok: false,
-      error: `Host Terminal ${readiness.station.stationCode} is already active. Confirm replacement to continue.`,
-    };
-  }
-
-  const result = await db.transaction(async (tx) => {
+  const result = await withTenantTx(ctx.tenantId, async (tx) => {
+    // Lock order matches /pairing/poll: pairing_requests -> outlet_licenses -> outlet_master_stations.
     const [req] = await tx
       .select({
         id: pairingRequests.id,
@@ -155,7 +151,52 @@ export async function approvePairingCodeAction(params: {
       .for('update');
 
     if (!req || req.status !== 'PENDING' || req.expiresAt.getTime() <= Date.now()) {
-      return { ok: false as const, error: 'Pairing code expired or already used.' };
+      return { ok: false as const, error: 'Pairing code expired or already used.', outcome: 'NOT_FOUND' };
+    }
+
+    const [lic] = await tx
+      .select({
+        status: outletLicenses.status,
+        validUntil: outletLicenses.validUntil,
+        graceUntil: outletLicenses.graceUntil,
+      })
+      .from(outletLicenses)
+      .where(eq(outletLicenses.outletId, params.outletId))
+      .for('update');
+
+    const effectiveStatus = lic
+      ? deriveEffectiveStatus(
+          parseLicenseStatus(lic.status),
+          lic.validUntil,
+          lic.graceUntil,
+          new Date(),
+        )
+      : 'PENDING_ACTIVATION';
+    const allowsPos = effectiveStatus === 'ACTIVE' || effectiveStatus === 'GRACE_PERIOD';
+
+    if (!allowsPos) {
+      return { ok: false as const, error: 'Activate outlet licensing before linking a Host Terminal.', outcome: 'LICENSE_INACTIVE' };
+    }
+
+    const [st] = await tx
+      .select({
+        id: outletMasterStations.id,
+        stationCode: outletMasterStations.stationCode,
+        status: outletMasterStations.status,
+      })
+      .from(outletMasterStations)
+      .where(eq(outletMasterStations.outletId, params.outletId))
+      .for('update');
+
+    if (!st) {
+      return { ok: false as const, error: 'Outlet Master Station record missing.', outcome: 'MISSING_STATION' };
+    }
+    if (st.status === 'ACTIVE' && !params.replaceExisting) {
+      return {
+        ok: false as const,
+        error: `Host Terminal ${st.stationCode} is already active. Confirm replacement to continue.`,
+        outcome: 'NEEDS_REPLACE',
+      };
     }
 
     await tx
@@ -186,24 +227,28 @@ export async function approvePairingCodeAction(params: {
       actorUserId: ctx.userId,
       actorRole: outlet.title,
       action:
-        readiness.station!.status === 'ACTIVE'
+        st.status === 'ACTIVE'
           ? 'STATION_PAIRING_APPROVE_REPLACE'
           : 'STATION_PAIRING_APPROVE',
       entityType: 'pairing_request',
       entityId: req.id,
-      metadata: { stationCode: readiness.station!.stationCode },
+      metadata: { stationCode: st.stationCode },
     });
 
-    return { ok: true as const };
+    return { ok: true as const, stationCode: st.stationCode };
   });
 
-  if (!result.ok) return result;
+  if (!result.ok) {
+    await recordPairingAttempt(db, 'APPROVE', rateKey, prefix, result.outcome, params.outletId);
+    return { ok: false, error: result.error };
+  }
+  await recordPairingAttempt(db, 'APPROVE', rateKey, prefix, 'SUCCESS', params.outletId);
 
   revalidatePath('/devices');
   return {
     ok: true,
-    data: { stationCode: readiness.station.stationCode },
-    message: `Approved link for ${readiness.station.stationCode}.`,
+    data: { stationCode: result.stationCode },
+    message: `Approved link for ${result.stationCode}.`,
   };
 }
 
@@ -211,15 +256,46 @@ export async function rejectPairingCodeAction(
   outletId: string,
   rawCode: string,
 ): Promise<ActionResult> {
-  await requireOutletPermission(outletId, 'web.devices.manage');
+  const { ctx, outlet } = await requireOutletPermission(outletId, 'web.devices.manage');
+  const rateKey = `user:${ctx.userId}`;
+  try {
+    await checkPairingRateLimit(db, 'REJECT', rateKey, 10, 10, 25);
+  } catch (err) {
+    if (err instanceof StationError) {
+      return { ok: false, error: err.message };
+    }
+    throw err;
+  }
+
   if (!isValidPairingCode(rawCode)) {
+    await recordPairingAttempt(db, 'REJECT', rateKey, null, 'BAD_FORMAT', outletId);
     return { ok: false, error: 'Invalid pairing code format.' };
   }
   const hash = hashUserCode(rawCode);
-  await db
-    .update(pairingRequests)
-    .set({ status: 'REJECTED', rejectedReason: 'Declined from dashboard' })
-    .where(and(eq(pairingRequests.userCodeHash, hash), eq(pairingRequests.status, 'PENDING')));
+  const prefix = codePrefix(rawCode);
+  const rejected = await withTenantTx(ctx.tenantId, async (tx) => {
+    const [row] = await tx
+      .update(pairingRequests)
+      .set({ status: 'REJECTED', rejectedReason: 'Declined from dashboard' })
+      .where(and(eq(pairingRequests.userCodeHash, hash), eq(pairingRequests.status, 'PENDING')))
+      .returning({ id: pairingRequests.id });
+    if (!row) return null;
+    await recordAudit(tx, {
+      tenantId: ctx.tenantId,
+      outletId,
+      actorUserId: ctx.userId,
+      actorRole: outlet.title,
+      action: 'STATION_PAIRING_REJECT',
+      entityType: 'pairing_request',
+      entityId: row.id,
+    });
+    return row;
+  });
+  if (!rejected) {
+    await recordPairingAttempt(db, 'REJECT', rateKey, prefix, 'NOT_FOUND', outletId);
+    return { ok: false, error: 'Pairing code expired or already processed.' };
+  }
+  await recordPairingAttempt(db, 'REJECT', rateKey, prefix, 'SUCCESS', outletId);
   return { ok: true, message: 'Pairing request rejected.' };
 }
 
@@ -227,15 +303,34 @@ export async function revokeStationAction(outletId: string): Promise<ActionResul
   const { ctx, outlet } = await requireOutletPermission(outletId, 'web.devices.manage');
   try {
     await withTenantTx(ctx.tenantId, async (tx) => {
-      const [st] = await tx
+      const [prev] = await tx
+        .select({
+          id: outletMasterStations.id,
+          stationCode: outletMasterStations.stationCode,
+          hostname: outletMasterStations.hostname,
+          hardwareIdHash: outletMasterStations.hardwareIdHash,
+        })
+        .from(outletMasterStations)
+        .where(and(eq(outletMasterStations.outletId, outletId), eq(outletMasterStations.status, 'ACTIVE')))
+        .for('update');
+
+      if (!prev) throw new Error('STATION_NOT_ACTIVE');
+
+      await tx
         .update(outletMasterStations)
         .set({ status: 'REVOKED', hardwareIdHash: null, devicePubkeyB64: null })
-        .where(and(eq(outletMasterStations.outletId, outletId), eq(outletMasterStations.status, 'ACTIVE')))
-        .returning({ id: outletMasterStations.id, stationCode: outletMasterStations.stationCode });
+        .where(eq(outletMasterStations.id, prev.id));
 
-      if (!st) throw new Error('STATION_NOT_ACTIVE');
-
-      await tx.delete(masterStationTokens).where(eq(masterStationTokens.stationId, st.id));
+      await tx.delete(masterStationTokens).where(eq(masterStationTokens.stationId, prev.id));
+      await tx
+        .update(pairingRequests)
+        .set({ status: 'EXPIRED' })
+        .where(
+          and(
+            eq(pairingRequests.approvedOutletId, outletId),
+            eq(pairingRequests.status, 'APPROVED'),
+          ),
+        );
       await tx
         .update(outletLicenses)
         .set({ licenseVersion: sql`${outletLicenses.licenseVersion} + 1` })
@@ -243,10 +338,12 @@ export async function revokeStationAction(outletId: string): Promise<ActionResul
       await tx.insert(masterStationEvents).values({
         tenantId: ctx.tenantId,
         outletId,
-        stationId: st.id,
+        stationId: prev.id,
         eventType: 'REVOKED',
         actorUserId: ctx.userId,
         actorRole: outlet.title,
+        hostname: prev.hostname,
+        hardwareIdHash: prev.hardwareIdHash,
         reason: 'Revoked from dashboard',
       });
       await notifyOutletEvent(tx, outletId, 'STATION_REVOKED');
@@ -257,8 +354,8 @@ export async function revokeStationAction(outletId: string): Promise<ActionResul
         actorRole: outlet.title,
         action: 'STATION_REVOKE',
         entityType: 'master_station',
-        entityId: st.id,
-        metadata: { stationCode: st.stationCode },
+        entityId: prev.id,
+        metadata: { stationCode: prev.stationCode },
       });
     });
   } catch (e) {

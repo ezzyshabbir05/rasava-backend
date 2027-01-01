@@ -19,7 +19,6 @@ const VALID_EVENT_TYPES = new Set([
   'STAFF_UPDATED',
   'TABLES_UPDATED',
   'INVENTORY_UPDATED',
-  'OUTLET_UPDATED',
   'LICENSE_UPDATED',
   'STATION_REVOKED',
   'RESYNC',
@@ -101,25 +100,35 @@ async function runListenerLoop(): Promise<void> {
   if (!connStr) return;
 
   while (true) {
-    const client = new Client({ connectionString: connStr });
+    const client = new Client({
+      connectionString: connStr,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+    });
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
     try {
       await client.connect();
       await client.query('LISTEN outlet_events');
       console.info('[station-events] listening on PostgreSQL channel outlet_events');
 
       await new Promise<void>((resolve) => {
+        pingTimer = setInterval(() => {
+          void client.query('SELECT 1').catch(() => resolve());
+        }, 30_000);
+        if (pingTimer.unref) pingTimer.unref();
+
         client.on('notification', (msg) => {
           if (msg.channel !== 'outlet_events' || !msg.payload) return;
-          if (msg.payload.includes('RULES_UPDATED')) {
-            void reloadRulesCache();
-            return;
-          }
           try {
             const parsed = JSON.parse(msg.payload) as {
               outlet_id?: string;
               event_type?: string;
               ts?: number;
             };
+            if (parsed.event_type === 'RULES_UPDATED') {
+              void reloadRulesCache();
+              return;
+            }
             if (!parsed.outlet_id || !parsed.event_type || !VALID_EVENT_TYPES.has(parsed.event_type)) {
               return;
             }
@@ -139,6 +148,7 @@ async function runListenerLoop(): Promise<void> {
     } catch (err) {
       console.warn('[station-events] listener error, retrying in 3s:', err);
     } finally {
+      if (pingTimer) clearInterval(pingTimer);
       await client.end().catch(() => undefined);
     }
     await new Promise((r) => setTimeout(r, 3000));

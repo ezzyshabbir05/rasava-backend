@@ -1,11 +1,10 @@
 import { and, asc, eq } from 'drizzle-orm';
-import { menuCategories, menuItems } from '@/db/schema';
+import { kitchenStations, menuCategories, menuItems } from '@/db/schema';
 import { requireOutletPermission, requireWebAccess } from '@/lib/authz';
 import { withTenantTx } from '@/db/rls';
-import { PageHeader } from '@/components/shell/page-header';
-import { MenuClient } from '../menu-client';
+import { DishesClient } from './dishes-client';
 
-export const metadata = { title: 'Dishes' };
+export const metadata = { title: 'Base Menu' };
 
 export default async function MenuDishesPage() {
   const base = await requireWebAccess();
@@ -18,14 +17,25 @@ export default async function MenuDishesPage() {
       .where(and(eq(menuCategories.outletId, outlet.outletId), eq(menuCategories.isActive, true)))
       .orderBy(asc(menuCategories.displayOrder), asc(menuCategories.name));
 
+    const stations = await tx
+      .select({ code: kitchenStations.code, name: kitchenStations.name })
+      .from(kitchenStations)
+      .where(and(eq(kitchenStations.outletId, outlet.outletId), eq(kitchenStations.isActive, true)));
+
+    const stationNameByCode = new Map(stations.map((s) => [s.code, s.name]));
+
     const items = await tx
       .select({
         id: menuItems.id,
+        categoryId: menuItems.categoryId,
         categoryName: menuCategories.name,
         name: menuItems.name,
+        shortCode: menuItems.shortCode,
         dietaryType: menuItems.dietaryType,
         basePriceMinor: menuItems.basePriceMinor,
         gstRateBps: menuItems.gstRateBps,
+        isTaxInclusive: menuItems.isTaxInclusive,
+        kitchenStation: menuItems.kitchenStation,
         isAvailable: menuItems.isAvailable,
       })
       .from(menuItems)
@@ -35,14 +45,20 @@ export default async function MenuDishesPage() {
 
     return {
       categories,
-      items: items.map((i) => ({ ...i, basePriceMinor: Number(i.basePriceMinor) })),
+      items: items.map((i) => ({
+        ...i,
+        basePriceMinor: Number(i.basePriceMinor),
+        kitchenStationName: stationNameByCode.get(i.kitchenStation) ?? i.kitchenStation,
+      })),
     };
   });
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Dishes" description="Create menu items, set GST rates, and sync live pricing to POS." />
-      <MenuClient outletId={outlet.outletId} categories={data.categories} items={data.items} />
-    </div>
+    <DishesClient
+      outletId={outlet.outletId}
+      outletCode={outlet.outletCode}
+      categories={data.categories}
+      items={data.items}
+    />
   );
 }

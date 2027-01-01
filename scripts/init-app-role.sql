@@ -1,7 +1,7 @@
 -- =====================================================================
 -- Provision dedicated non-superuser runtime role for Rasava API.
 -- Run ONCE as PostgreSQL superuser after running migrations:
---   psql "$MIGRATION_DATABASE_URL" -v app_password="'STRONG_RANDOM_PASSWORD'" -f vps/scripts/init-app-role.sql
+--   psql "$MIGRATION_DATABASE_URL" -v app_password="'STRONG_RANDOM_PASSWORD'" -f scripts/init-app-role.sql
 --
 -- Then point the API container's DATABASE_URL at rasava_app:
 --   postgres://rasava_app:<STRONG_RANDOM_PASSWORD>@postgres:5432/rasava_pos
@@ -34,5 +34,10 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT EXECUTE ON FUNCTIONS TO rasava_app;
 
--- Keep migration history read-only to the app role.
-REVOKE INSERT, UPDATE, DELETE ON TABLE _sqlx_migrations FROM rasava_app;
+-- Keep migration history read-only to the app role (safe if run before migrate.ts).
+DO $$
+BEGIN
+  IF to_regclass('public._sqlx_migrations') IS NOT NULL THEN
+    REVOKE INSERT, UPDATE, DELETE ON TABLE _sqlx_migrations FROM rasava_app;
+  END IF;
+END $$;

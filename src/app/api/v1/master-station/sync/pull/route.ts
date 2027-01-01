@@ -2,14 +2,19 @@ import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import {
   cancellationReasons,
   cookingInstructionPresets,
+  happyHourRules,
   kitchenStations,
   orderChannels,
   outletOrderChannels,
   outletPaymentMethods,
+  outlets,
   outletSettings,
   outletSyncCursors,
   paymentMethods,
+  terminalProfiles,
+  virtualBrands,
 } from '@/db/schema';
+import { resolveOperationalConfig } from '@/lib/outlet-capabilities';
 import { withAdminTx } from '@/db/rls';
 import {
   authenticateStation,
@@ -91,16 +96,24 @@ export async function GET(req: Request) {
       };
 
       if (cursors.settings_version > settingsSince) {
+        const [outletRow] = await tx
+          .select({ outletType: outlets.outletType })
+          .from(outlets)
+          .where(eq(outlets.id, station.outletId))
+          .limit(1);
+
         const [rawSettings] = await tx
           .select({
             outlet_id: outletSettings.outletId,
             gst_registration_type: outletSettings.gstRegistrationType,
+            specified_premises_18pct: outletSettings.specifiedPremises18pct,
             tax_pricing_mode: outletSettings.taxPricingMode,
             rounding_mode: outletSettings.roundingMode,
             discount_base: outletSettings.discountBase,
             invoice_number_template: outletSettings.invoiceNumberTemplate,
             kot_prefix: outletSettings.kotPrefix,
             kot_daily_reset: outletSettings.kotDailyReset,
+            kot_copies: outletSettings.kotCopies,
             session_ttl_hours: outletSettings.sessionTtlHours,
             kds_warning_minutes: outletSettings.kdsWarningMinutes,
             kds_overdue_minutes: outletSettings.kdsOverdueMinutes,
@@ -122,7 +135,10 @@ export async function GET(req: Request) {
             inventory_mode: outletSettings.inventoryMode,
             inventory_deduction_mode: outletSettings.inventoryDeductionMode,
             auto_unavailable_on_zero_stock: outletSettings.autoUnavailableOnZeroStock,
+            inventory_blind_count: outletSettings.inventoryBlindCount,
+            inventory_allow_negative_stock: outletSettings.inventoryAllowNegativeStock,
             price_alert_threshold_bps: outletSettings.priceAlertThresholdBps,
+            operational_config: outletSettings.operationalConfig,
             version: outletSettings.version,
             updated_at: outletSettings.updatedAt,
           })
@@ -130,13 +146,25 @@ export async function GET(req: Request) {
           .where(eq(outletSettings.outletId, station.outletId))
           .limit(1);
 
+        const resolvedConfig = resolveOperationalConfig(
+          outletRow?.outletType,
+          rawSettings?.operational_config,
+        );
+
         const chRows = await tx
           .select({
             code: orderChannels.code,
-            label: orderChannels.label,
+            label: sql<string>`COALESCE(${outletOrderChannels.displayLabel}, ${orderChannels.label})`,
             requires_table: orderChannels.requiresTable,
             requires_address: orderChannels.requiresAddress,
             requires_phone: orderChannels.requiresPhone,
+            requires_rider: orderChannels.requiresRider,
+            payment_timing_override: sql<string>`COALESCE(${outletOrderChannels.paymentTimingOverride}, ${orderChannels.paymentTimingOverride})`,
+            kitchen_handling_hint: orderChannels.kitchenHandlingHint,
+            tax_supply_type: orderChannels.taxSupplyType,
+            auto_apply_packing_charges: sql<boolean>`COALESCE(${outletOrderChannels.autoApplyPackingCharges}, ${orderChannels.autoApplyPackingCharges})`,
+            channel_short_prefix: orderChannels.channelShortPrefix,
+            allow_discounts: sql<boolean>`COALESCE(${outletOrderChannels.allowDiscounts}, ${orderChannels.allowDiscounts})`,
             is_active: sql<boolean>`COALESCE(${outletOrderChannels.isEnabled}, ${orderChannels.isActive})`,
             display_order: sql<number>`COALESCE(${outletOrderChannels.displayOrder}, ${orderChannels.displayOrder})`,
           })
@@ -216,12 +244,64 @@ export async function GET(req: Request) {
           )
           .orderBy(asc(cookingInstructionPresets.displayOrder));
 
+        const tpRows = await tx
+          .select({
+            id: terminalProfiles.id,
+            code: terminalProfiles.code,
+            name: terminalProfiles.name,
+            default_pos_mode: terminalProfiles.defaultPosMode,
+            default_channel_code: terminalProfiles.defaultChannelCode,
+            allowed_routes: terminalProfiles.allowedRoutes,
+            allowed_station_codes: terminalProfiles.allowedStationCodes,
+            pos_density: terminalProfiles.posDensity,
+            is_default: terminalProfiles.isDefault,
+            is_active: terminalProfiles.isActive,
+            version: terminalProfiles.version,
+          })
+          .from(terminalProfiles)
+          .where(eq(terminalProfiles.outletId, station.outletId))
+          .orderBy(asc(terminalProfiles.name));
+
+        const vbRows = await tx
+          .select({
+            id: virtualBrands.id,
+            code: virtualBrands.code,
+            name: virtualBrands.name,
+            channel_codes: virtualBrands.channelCodes,
+            accent_label: virtualBrands.accentLabel,
+            display_order: virtualBrands.displayOrder,
+            is_active: virtualBrands.isActive,
+            version: virtualBrands.version,
+          })
+          .from(virtualBrands)
+          .where(eq(virtualBrands.outletId, station.outletId))
+          .orderBy(asc(virtualBrands.displayOrder), asc(virtualBrands.name));
+
+        const hhRows = await tx
+          .select({
+            id: happyHourRules.id,
+            name: happyHourRules.name,
+            days_of_week: happyHourRules.daysOfWeek,
+            start_time: happyHourRules.startTime,
+            end_time: happyHourRules.endTime,
+            discount_bps: happyHourRules.discountBps,
+            category_ids: happyHourRules.categoryIds,
+            channel_codes: happyHourRules.channelCodes,
+            is_active: happyHourRules.isActive,
+            version: happyHourRules.version,
+          })
+          .from(happyHourRules)
+          .where(eq(happyHourRules.outletId, station.outletId))
+          .orderBy(asc(happyHourRules.name));
+
         const discountsList = await loadOutletDiscountsTx(tx, station.tenantId, station.outletId);
 
         out.settings_bundle = {
+          outlet_type: outletRow?.outletType ?? 'DINE_IN',
           outlet_settings: rawSettings
             ? {
                 ...rawSettings,
+                operational_config: resolvedConfig,
                 version: Number(rawSettings.version),
                 updated_at: new Date(rawSettings.updated_at).toISOString(),
               }
@@ -234,6 +314,9 @@ export async function GET(req: Request) {
           cancellation_reasons: crRows,
           cooking_instructions: ciRows,
           discounts: discountsList,
+          terminal_profiles: tpRows.map((tp) => ({ ...tp, version: Number(tp.version) })),
+          virtual_brands: vbRows.map((vb) => ({ ...vb, version: Number(vb.version) })),
+          happy_hour_rules: hhRows.map((hh) => ({ ...hh, version: Number(hh.version) })),
         };
       }
 
@@ -241,7 +324,11 @@ export async function GET(req: Request) {
         out.staff_bundle = await loadStaffSyncBundle(tx, station.tenantId, station.outletId);
       }
       if (cursors.catalog_version > catalogSince) {
-        out.catalog_bundle = await loadCatalogBundle(tx, station.tenantId, station.outletId);
+        const { bundle, newCatalogVersion } = await loadCatalogBundle(tx, station.tenantId, station.outletId);
+        out.catalog_bundle = bundle;
+        if (newCatalogVersion !== null) {
+          cursors.catalog_version = newCatalogVersion;
+        }
       }
       if (cursors.tables_version > tablesSince) {
         out.tables_bundle = await loadTablesBundle(tx, station.outletId);

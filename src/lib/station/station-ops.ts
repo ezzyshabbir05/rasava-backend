@@ -1,4 +1,4 @@
-import { and, count, eq, gt, ne, sql } from 'drizzle-orm';
+import { and, count, eq, gt, sql } from 'drizzle-orm';
 import type { DbOrTx } from '@/db';
 import { masterStationEvents, pairingAttempts } from '@/db/schema';
 import { generateUuidV7 } from './crypto.ts';
@@ -52,7 +52,9 @@ export async function recordPairingAttempt(
       outcome,
       outletId,
     })
-    .catch(() => undefined);
+    .catch((err) => {
+      console.error('[pairing-rate-limit] failed to record pairing attempt:', err);
+    });
 }
 
 export async function checkPairingRateLimit(
