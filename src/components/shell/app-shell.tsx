@@ -1,63 +1,74 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
 import { useTheme } from 'next-themes';
-import { AnimatePresence, motion } from 'motion/react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  Cancel01Icon,
+  ArrowUpDownIcon,
+  Award01Icon,
   ComputerIcon,
   Link01Icon,
   Logout01Icon,
-  Menu01Icon,
   Moon02Icon,
   Search01Icon,
   Settings01Icon,
   Sun03Icon,
-  Award01Icon,
 } from '@hugeicons/core-free-icons';
-import { switchActiveOutlet, signOutAction } from '@/app/actions/auth-actions';
+import { signOutAction, switchActiveOutlet } from '@/app/actions/auth-actions';
+import { Kbd } from '@/components/kino/kbd';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSection,
+  SidebarMenuSectionTrigger,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
+  SidebarProvider,
+  SidebarTrigger,
+} from '@/components/kino/sidebar';
+import {
+  UserMenu,
+  UserMenuContent,
+  UserMenuGroup,
+  UserMenuHeader,
+  UserMenuItem,
+  UserMenuItemIcon,
+  UserMenuSeparator,
+  UserMenuTrigger,
+  UserMenuWorkspace,
+  UserMenuWorkspaces,
+} from '@/components/kino/user-menu';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
-  findActiveLeaf,
-  findActiveSection,
-  NAV_ACCOUNT,
-  type NavLeafItem,
-  type NavSection,
-} from './nav-config';
-import { NavIcon } from './nav-icons';
 import type { OutletAssignmentSummary } from '@/lib/authz';
+import type { ShellCounts } from '@/lib/shell-queries';
+import { CommandPalette, type SavedViewItem } from './command-palette';
+import { findActiveLeaf, findActiveSection, type NavSection } from './nav-config';
+import { NavIcon } from './nav-icons';
 
 function getInitials(name: string): string {
-  return name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() ?? '')
-    .join('') || 'U';
+  return (
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() ?? '')
+      .join('') || 'U'
+  );
 }
 
 const GROUP_ORDER: NavSection['group'][] = [
@@ -67,14 +78,17 @@ const GROUP_ORDER: NavSection['group'][] = [
   'Administration',
 ];
 
-const SLIDE_SPRING = {
-  type: 'tween' as const,
-  duration: 0.2,
-  ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
+const HUB_HREFS: Record<string, string> = {
+  operations: '/operations',
+  menu: '/menu',
+  inventory: '/inventory',
+  reports: '/reports',
+  crm: '/crm',
 };
 
 export function AppShell({
   tenantName,
+  planLabel,
   userName,
   userHandle,
   activeOutlet,
@@ -82,9 +96,12 @@ export function AppShell({
   canSwitchOutlets,
   showHome,
   sections,
+  shellCounts,
+  visibility,
   children,
 }: {
   tenantName: string;
+  planLabel: string;
   userName: string;
   userHandle: string;
   activeOutlet: OutletAssignmentSummary;
@@ -92,99 +109,29 @@ export function AppShell({
   canSwitchOutlets: boolean;
   showHome: boolean;
   sections: NavSection[];
+  shellCounts: ShellCounts;
+  visibility: { kots: boolean; inventory: boolean };
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
   const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
-  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [activeSectionId, setActiveSectionId] = useState<string | null>(
-    () => findActiveSection(pathname, sections)?.id ?? null,
-  );
-  // +1 = drilling forward (right -> left), -1 = going back (left -> right)
-  const [direction, setDirection] = useState<1 | -1>(1);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() => {
+    const matched = findActiveSection(pathname, sections);
+    return matched ? { [matched.id]: true } : {};
+  });
 
-  // Sync drill-down level whenever URL changes directly (links, back/forward, refresh)
+  // Auto-expand the section containing the current route on navigation
   useEffect(() => {
     const matched = findActiveSection(pathname, sections);
     if (matched) {
-      if (matched.id !== activeSectionId) {
-        setDirection(1);
-        setActiveSectionId(matched.id);
-      }
-    } else if (pathname === '/' || pathname === '/settings') {
-      if (activeSectionId !== null) {
-        setDirection(-1);
-        setActiveSectionId(null);
-      }
+      setOpenSections((prev) => (prev[matched.id] ? prev : { ...prev, [matched.id]: true }));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname, sections]);
 
-  // Keyboard shortcut: `/` focuses sidebar search when not typing in an input
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      e.preventDefault();
-      searchInputRef.current?.focus();
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  const currentSection = useMemo(
-    () => sections.find((s) => s.id === activeSectionId) ?? null,
-    [sections, activeSectionId],
-  );
-
-  const activeLeaf = useMemo(
-    () => findActiveLeaf(pathname, sections),
-    [pathname, sections],
-  );
-
-  const flatSearchItems = useMemo(() => {
-    const list: Array<{ item: NavLeafItem; parentLabel?: string }> = [];
-    if (showHome) {
-      list.push({
-        item: {
-          id: 'home',
-          href: '/',
-          label: 'Dashboard',
-          description: 'Outlet KPIs, station health & quick status',
-          iconKey: 'home',
-          keywords: ['overview', 'home', 'kpi', 'summary'],
-        },
-      });
-    }
-    for (const sec of sections) {
-      for (const child of sec.children) {
-        list.push({ item: child, parentLabel: sec.label });
-      }
-    }
-    list.push({ item: NAV_ACCOUNT });
-    return list;
-  }, [sections, showHome]);
-
-  const searchResults = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    return flatSearchItems.filter(({ item, parentLabel }) => {
-      const hay = [
-        item.label,
-        item.description ?? '',
-        parentLabel ?? '',
-        ...(item.keywords ?? []),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
-    });
-  }, [query, flatSearchItems]);
+  const activeLeaf = useMemo(() => findActiveLeaf(pathname, sections), [pathname, sections]);
 
   const groupedSections = useMemo(
     () =>
@@ -195,16 +142,43 @@ export function AppShell({
     [sections],
   );
 
-  function drillInto(sectionId: string) {
-    setDirection(1);
-    setActiveSectionId(sectionId);
-    setQuery('');
-  }
-
-  function goBack() {
-    setDirection(-1);
-    setActiveSectionId(null);
-  }
+  const savedViews = useMemo<SavedViewItem[]>(() => {
+    const list: SavedViewItem[] = [
+      {
+        id: 'sv-unpaid',
+        label: 'Unpaid invoices',
+        href: '/operations/invoices',
+        count: shellCounts.unpaidInvoices,
+        iconKey: 'file',
+      },
+      {
+        id: 'sv-orders',
+        label: 'Open orders',
+        href: '/operations/orders',
+        count: shellCounts.openOrders,
+        iconKey: 'receipt',
+      },
+    ];
+    if (visibility.kots) {
+      list.push({
+        id: 'sv-kots',
+        label: 'Active KOTs',
+        href: '/operations/kots',
+        count: shellCounts.activeKots,
+        iconKey: 'chef',
+      });
+    }
+    if (visibility.inventory) {
+      list.push({
+        id: 'sv-low-stock',
+        label: 'Low stock',
+        href: '/inventory/low-stock',
+        count: shellCounts.lowStock,
+        iconKey: 'alert',
+      });
+    }
+    return list;
+  }, [shellCounts, visibility]);
 
   async function onOutletChange(nextOutletId: string) {
     if (nextOutletId === activeOutlet.outletId) return;
@@ -214,381 +188,359 @@ export function AppShell({
 
   const initials = getInitials(userName);
 
-  const sidebarInner = (
-    <div className="flex h-full flex-col">
-      {/* Brand Logo */}
-      <div className="flex h-14 shrink-0 items-center border-b border-sidebar-border px-4">
-        <Link href="/" className="flex items-center" onClick={() => setMobileOpen(false)}>
-          <Image
-            src="/Logo.svg"
-            alt={tenantName}
-            width={479}
-            height={135}
-            priority
-            className="h-6 w-auto dark:invert"
-          />
-        </Link>
-      </div>
-
-      {/* Outlet Switcher (shown only when multi-outlet access is enabled & user has 2+ web outlets) */}
-      {canSwitchOutlets && (
-        <div className="shrink-0 px-3 pt-3">
-          <Select value={activeOutlet.outletId} onValueChange={onOutletChange}>
-            <SelectTrigger>
-              <SelectValue placeholder="Select outlet" />
-            </SelectTrigger>
-            <SelectContent>
-              {assignments.map((a) => (
-                <SelectItem key={a.outletId} value={a.outletId}>
-                  {a.tradeName}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      )}
-
-      {/* Back button (pinned above search, matching Cloudflare drill-down layout) */}
-      {currentSection && (
-        <div className="shrink-0 px-3 pt-3">
-          <Button
-            type="button"
-            size="sm"
-            variant="default"
-            className="group w-full justify-start"
-            onClick={goBack}
-          >
-            <HugeiconsIcon
-              icon={ArrowLeft01Icon}
-              className="size-4 shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5"
-            />
-            <span className="truncate">Back</span>
-          </Button>
-        </div>
-      )}
-
-      {/* Sidebar Search Bar */}
-      <div className="shrink-0 px-3 pt-3 pb-1">
-        <div className="relative">
-          <HugeiconsIcon
-            icon={Search01Icon}
-            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            ref={searchInputRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search pages…"
-            aria-label="Search navigation"
-            className="pr-9 pl-9"
-          />
-          {query ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setQuery('')}
-              aria-label="Clear search"
-              className="absolute top-1/2 right-1 -translate-y-1/2"
-            >
-              <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-            </Button>
-          ) : (
-            <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border bg-muted px-1.5 py-0.5 font-mono text-xs leading-none text-muted-foreground">
-              /
-            </kbd>
-          )}
-        </div>
-      </div>
-
-      {/* Navigation Body (Search results OR Animated Cloudflare drill-down) */}
-      <div className="relative flex-1 overflow-x-hidden overflow-y-auto px-3 py-3">
-        {query.trim() ? (
-          <motion.div
-            key="search-results"
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.14 }}
-            className="space-y-1"
-          >
-            <div className="px-2 pb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-              Results ({searchResults.length})
-            </div>
-            {searchResults.length === 0 ? (
-              <div className="px-2 py-6 text-center text-xs text-muted-foreground">
-                No pages match &ldquo;{query.trim()}&rdquo;
-              </div>
-            ) : (
-              searchResults.map(({ item, parentLabel }) => {
-                const active =
-                  item.href === '/'
-                    ? pathname === '/'
-                    : pathname === item.href || pathname.startsWith(`${item.href}/`);
-                return (
-                  <Button
-                    key={item.id}
-                    asChild
-                    size="sm"
-                    variant={active ? 'secondary' : 'ghost'}
-                    className="h-auto w-full justify-start py-1.5 text-left"
-                  >
-                    <Link
-                      href={item.href}
-                      onClick={() => {
-                        setQuery('');
-                        setMobileOpen(false);
-                      }}
-                    >
-                      <NavIcon iconKey={item.iconKey} className="mt-0.5 size-4 shrink-0 self-start" />
-                      <div className="min-w-0">
-                        <div className="truncate leading-tight">{item.label}</div>
-                        {parentLabel && (
-                          <div className="truncate text-xs font-normal text-muted-foreground">
-                            {parentLabel}
-                          </div>
-                        )}
-                      </div>
-                    </Link>
-                  </Button>
-                );
-              })
-            )}
-          </motion.div>
-        ) : (
-          <AnimatePresence mode="wait" initial={false} custom={direction}>
-            {currentSection === null ? (
-              <motion.nav
-                key="root-level"
-                custom={direction}
-                initial={{ opacity: 0, x: direction > 0 ? 22 : -22 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: direction > 0 ? -22 : 22 }}
-                transition={SLIDE_SPRING}
-                className="space-y-4"
-              >
-                {showHome && (
-                  <div className="space-y-0.5">
-                    <Button
-                      asChild
-                      size="sm"
-                      variant={pathname === '/' ? 'secondary' : 'ghost'}
-                      className="w-full justify-start"
-                    >
-                      <Link href="/" onClick={() => setMobileOpen(false)}>
-                        <NavIcon iconKey="home" />
-                        <span className="truncate">Dashboard</span>
-                      </Link>
-                    </Button>
-                  </div>
-                )}
-
-                {groupedSections.map(({ group, items }) => (
-                  <div key={group} className="space-y-0.5">
-                    <div className="px-3 pb-1 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                      {group}
-                    </div>
-                    {items.map((sec) => {
-                      const containsActive = sec.children.some(
-                        (c) => pathname === c.href || pathname.startsWith(`${c.href}/`),
-                      );
-                      return (
-                        <Button
-                          key={sec.id}
-                          type="button"
-                          size="sm"
-                          variant={containsActive ? 'secondary' : 'ghost'}
-                          className="group w-full justify-between"
-                          onClick={() => drillInto(sec.id)}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <NavIcon iconKey={sec.iconKey} />
-                            <span className="truncate">{sec.label}</span>
-                          </span>
-                          <HugeiconsIcon
-                            icon={ArrowRight01Icon}
-                            className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5"
-                          />
-                        </Button>
-                      );
-                    })}
-                  </div>
-                ))}
-              </motion.nav>
-            ) : (
-              <motion.nav
-                key={`section-${currentSection.id}`}
-                custom={direction}
-                initial={{ opacity: 0, x: direction > 0 ? 22 : -22 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: direction > 0 ? -22 : 22 }}
-                transition={SLIDE_SPRING}
-                className="space-y-2"
-              >
-                {/* Child Links */}
-                <div className="space-y-0.5">
-                  {currentSection.children.map((child) => {
-                    const active =
-                      pathname === child.href || pathname.startsWith(`${child.href}/`);
-                    return (
-                      <Button
-                        key={child.id}
-                        asChild
-                        size="sm"
-                        variant={active ? 'secondary' : 'ghost'}
-                        className="w-full justify-start"
-                      >
-                        <Link href={child.href} onClick={() => setMobileOpen(false)}>
-                          <NavIcon iconKey={child.iconKey} />
-                          <span className="truncate">{child.label}</span>
-                        </Link>
-                      </Button>
-                    );
-                  })}
-                </div>
-              </motion.nav>
-            )}
-          </AnimatePresence>
-        )}
-      </div>
-    </div>
+  const outletMonogram = (
+    <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-background">
+      <Image
+        src="/Rasava_Logo_Circle.svg"
+        alt={tenantName}
+        width={20}
+        height={20}
+        className="size-4.5 object-contain invert dark:invert-0"
+      />
+    </span>
   );
 
   return (
-    <div className="flex min-h-dvh w-full">
-      {/* Non-collapsible fixed desktop sidebar (application-shell-01 frame) */}
-      <aside className="hidden w-[272px] shrink-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:block">
-        <div className="sticky top-0 h-dvh">{sidebarInner}</div>
-      </aside>
-
-      {/* Mobile slide-over drawer */}
-      <AnimatePresence>
-        {mobileOpen && (
-          <div className="fixed inset-0 z-50 flex lg:hidden">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16 }}
-              className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
-              onClick={() => setMobileOpen(false)}
-            />
-            <motion.aside
-              initial={{ x: '-100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '-100%' }}
-              transition={SLIDE_SPRING}
-              className="relative z-10 h-dvh w-[272px] border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-xl"
-            >
-              {sidebarInner}
-            </motion.aside>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Right Column: Sticky Header + Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 h-14 border-b bg-background/95 backdrop-blur">
-          <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
-            <div className="flex min-w-0 items-center gap-3">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="lg:hidden"
-                onClick={() => setMobileOpen(true)}
-                aria-label="Open navigation"
+    <SidebarProvider>
+      <div className="flex min-h-dvh w-full bg-sidebar text-sidebar-foreground">
+        <Sidebar variant="inset" collapsible="icon" aria-label="Primary navigation">
+          {/* Top Outlet / Plan Switcher */}
+          <SidebarHeader>
+            {canSwitchOutlets ? (
+              <UserMenu>
+                <UserMenuTrigger
+                  render={
+                    <SidebarMenuButton
+                      size="lg"
+                      tooltip={activeOutlet.tradeName}
+                      className="w-full justify-between"
+                    />
+                  }
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    {outletMonogram}
+                    <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]/sidebar:hidden">
+                      <span className="truncate text-xs font-semibold">
+                        {activeOutlet.tradeName}
+                      </span>
+                      <span className="truncate text-[11px] text-muted-foreground">
+                        {planLabel}
+                      </span>
+                    </span>
+                  </span>
+                  <HugeiconsIcon
+                    icon={ArrowUpDownIcon}
+                    className="size-3.5 shrink-0 text-muted-foreground group-data-[collapsible=icon]/sidebar:hidden"
+                  />
+                </UserMenuTrigger>
+                <UserMenuContent align="start" className="w-60">
+                  <UserMenuWorkspaces
+                    value={activeOutlet.outletId}
+                    onValueChange={(next) => void onOutletChange(String(next))}
+                  >
+                    {assignments.map((a) => (
+                      <UserMenuWorkspace
+                        key={a.outletId}
+                        value={a.outletId}
+                        description={a.title}
+                        logo={
+                          <span className="flex size-6 items-center justify-center rounded-md bg-muted text-[10px] font-semibold">
+                            {getInitials(a.tradeName)}
+                          </span>
+                        }
+                      >
+                        {a.tradeName}
+                      </UserMenuWorkspace>
+                    ))}
+                  </UserMenuWorkspaces>
+                </UserMenuContent>
+              </UserMenu>
+            ) : (
+              <SidebarMenuButton
+                size="lg"
+                tooltip={activeOutlet.tradeName}
+                render={<Link href="/" />}
+                className="w-full"
               >
-                <HugeiconsIcon icon={Menu01Icon} className="size-5" />
-              </Button>
-              <Separator
-                orientation="vertical"
-                className="hidden data-[orientation=vertical]:h-4 sm:block lg:hidden"
-              />
-              {activeLeaf && (
-                <h1 className="truncate text-sm font-semibold tracking-tight">
-                  {activeLeaf.label}
-                </h1>
-              )}
+                {outletMonogram}
+                <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]/sidebar:hidden">
+                  <span className="truncate text-xs font-semibold">
+                    {activeOutlet.tradeName}
+                  </span>
+                  <span className="truncate text-[11px] text-muted-foreground">
+                    {planLabel}
+                  </span>
+                </span>
+              </SidebarMenuButton>
+            )}
+          </SidebarHeader>
+
+          {/* Main Distributed Hierarchical Navigation */}
+          <SidebarContent>
+            {showHome && (
+              <SidebarGroup>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      isActive={pathname === '/'}
+                      tooltip="Dashboard"
+                      render={<Link href="/" />}
+                    >
+                      <NavIcon iconKey="home" />
+                      <span>Dashboard</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </SidebarMenu>
+              </SidebarGroup>
+            )}
+
+            {groupedSections.map(({ group, items }) => (
+              <SidebarGroup key={group}>
+                <SidebarGroupLabel>{group}</SidebarGroupLabel>
+                <SidebarMenu>
+                  {items.map((sec) => {
+                    const hubHref = HUB_HREFS[sec.id];
+                    const sectionActive =
+                      (hubHref && pathname === hubHref) ||
+                      sec.children.some(
+                        (c) => pathname === c.href || pathname.startsWith(`${c.href}/`),
+                      );
+                    const isOpen = Boolean(openSections[sec.id]);
+
+                    return (
+                      <SidebarMenuSection
+                        key={sec.id}
+                        open={isOpen}
+                        onOpenChange={(next) =>
+                          setOpenSections((prev) => ({ ...prev, [sec.id]: next }))
+                        }
+                      >
+                        <SidebarMenuSectionTrigger
+                          tooltip={sec.label}
+                          className={
+                            sectionActive
+                              ? 'font-medium text-foreground'
+                              : undefined
+                          }
+                        >
+                          <NavIcon iconKey={sec.iconKey} />
+                          <span>{sec.label}</span>
+                        </SidebarMenuSectionTrigger>
+                        <SidebarMenuSub>
+                          {hubHref && (
+                            <SidebarMenuSubItem>
+                              <SidebarMenuSubButton
+                                isActive={pathname === hubHref}
+                                render={<Link href={hubHref} />}
+                              >
+                                <span>Overview</span>
+                              </SidebarMenuSubButton>
+                            </SidebarMenuSubItem>
+                          )}
+                          {sec.children.map((child) => {
+                            const active =
+                              child.href === '/reports'
+                                ? pathname === '/reports'
+                                : pathname === child.href ||
+                                  pathname.startsWith(`${child.href}/`);
+                            return (
+                              <SidebarMenuSubItem key={child.id}>
+                                <SidebarMenuSubButton
+                                  isActive={active}
+                                  render={<Link href={child.href} />}
+                                >
+                                  <span>{child.label}</span>
+                                </SidebarMenuSubButton>
+                              </SidebarMenuSubItem>
+                            );
+                          })}
+                        </SidebarMenuSub>
+                      </SidebarMenuSection>
+                    );
+                  })}
+                </SidebarMenu>
+              </SidebarGroup>
+            ))}
+
+            {/* Saved Views (Live Count Pills) */}
+            <SidebarGroup>
+              <SidebarGroupLabel>Saved views</SidebarGroupLabel>
+              <SidebarMenu>
+                {savedViews.map((sv) => (
+                  <SidebarMenuItem key={sv.id}>
+                    <SidebarMenuButton
+                      isActive={pathname === sv.href}
+                      tooltip={`${sv.label} (${sv.count})`}
+                      render={<Link href={sv.href} />}
+                    >
+                      <NavIcon iconKey={sv.iconKey} />
+                      <span>{sv.label}</span>
+                      <SidebarMenuBadge className="tabular-nums">
+                        {sv.count}
+                      </SidebarMenuBadge>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroup>
+          </SidebarContent>
+
+          {/* Bottom User Profile Menu (No goal progress card per spec) */}
+          <SidebarFooter>
+            <UserMenu>
+              <UserMenuTrigger
+                render={
+                  <SidebarMenuButton
+                    size="lg"
+                    tooltip={userName}
+                    className="w-full justify-between"
+                  />
+                }
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Avatar className="size-7 shrink-0">
+                    <AvatarFallback className="text-[11px] font-semibold">
+                      {initials}
+                    </AvatarFallback>
+                  </Avatar>
+                  <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]/sidebar:hidden">
+                    <span className="truncate text-xs font-semibold">{userName}</span>
+                    <span className="truncate text-[11px] text-muted-foreground">
+                      @{userHandle}
+                    </span>
+                  </span>
+                </span>
+                <HugeiconsIcon
+                  icon={ArrowUpDownIcon}
+                  className="size-3.5 shrink-0 text-muted-foreground group-data-[collapsible=icon]/sidebar:hidden"
+                />
+              </UserMenuTrigger>
+              <UserMenuContent align="start" side="top" className="w-60">
+                <UserMenuHeader
+                  name={userName}
+                  email={`@${userHandle} · ${activeOutlet.title}`}
+                  avatar={
+                    <Avatar className="size-8 shrink-0">
+                      <AvatarFallback className="text-xs font-semibold">
+                        {initials}
+                      </AvatarFallback>
+                    </Avatar>
+                  }
+                />
+                <UserMenuSeparator />
+                <UserMenuGroup>
+                  <UserMenuItem render={<Link href="/settings" />}>
+                    <UserMenuItemIcon>
+                      <HugeiconsIcon icon={Settings01Icon} className="size-4" />
+                    </UserMenuItemIcon>
+                    Account &amp; Security
+                  </UserMenuItem>
+                  <UserMenuItem render={<Link href="/devices" />}>
+                    <UserMenuItemIcon>
+                      <HugeiconsIcon icon={ComputerIcon} className="size-4" />
+                    </UserMenuItemIcon>
+                    Master Station
+                  </UserMenuItem>
+                  <UserMenuItem render={<Link href="/link" />}>
+                    <UserMenuItemIcon>
+                      <HugeiconsIcon icon={Link01Icon} className="size-4" />
+                    </UserMenuItemIcon>
+                    Link Terminal
+                  </UserMenuItem>
+                  <UserMenuItem render={<Link href="/license" />}>
+                    <UserMenuItemIcon>
+                      <HugeiconsIcon icon={Award01Icon} className="size-4" />
+                    </UserMenuItemIcon>
+                    License
+                  </UserMenuItem>
+                </UserMenuGroup>
+                <UserMenuSeparator />
+                <UserMenuGroup>
+                  <UserMenuItem
+                    onSelect={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+                  >
+                    <UserMenuItemIcon>
+                      <HugeiconsIcon
+                        icon={resolvedTheme === 'dark' ? Sun03Icon : Moon02Icon}
+                        className="size-4"
+                      />
+                    </UserMenuItemIcon>
+                    Switch to {resolvedTheme === 'dark' ? 'light' : 'dark'} mode
+                  </UserMenuItem>
+                </UserMenuGroup>
+                <UserMenuSeparator />
+                <UserMenuItem
+                  className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                  onSelect={() => {
+                    void signOutAction();
+                  }}
+                >
+                  <UserMenuItemIcon>
+                    <HugeiconsIcon icon={Logout01Icon} className="size-4" />
+                  </UserMenuItemIcon>
+                  Sign out
+                </UserMenuItem>
+              </UserMenuContent>
+            </UserMenu>
+          </SidebarFooter>
+        </Sidebar>
+
+        {/* Rounded Inset Main Workspace Panel */}
+        <SidebarInset className="flex min-w-0 flex-1 flex-col bg-background md:m-2 md:ml-0 md:rounded-xl md:border md:border-border/80 md:shadow-xs">
+          <header className="sticky top-0 z-20 flex h-13 shrink-0 items-center justify-between gap-4 border-b border-border/70 bg-background/95 px-4 backdrop-blur md:rounded-t-xl sm:px-5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <SidebarTrigger />
+              <Separator orientation="vertical" className="data-[orientation=vertical]:h-4" />
+              <h1 className="truncate text-sm font-semibold tracking-tight">
+                {activeLeaf?.label ??
+                  (pathname === '/operations'
+                    ? 'Operations'
+                    : pathname === '/menu'
+                      ? 'Menu Management'
+                      : pathname === '/inventory'
+                        ? 'Inventory'
+                        : pathname === '/crm'
+                          ? 'Guests & Khata'
+                          : 'Dashboard')}
+              </h1>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
               <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-                aria-label="Toggle theme"
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCommandOpen(true)}
+                className="h-8 w-44 justify-between gap-2 px-2.5 text-xs font-normal text-muted-foreground sm:w-60"
               >
-                <HugeiconsIcon icon={Moon02Icon} className="size-4 dark:hidden" />
-                <HugeiconsIcon icon={Sun03Icon} className="hidden size-4 dark:block" />
+                <span className="flex items-center gap-1.5 truncate">
+                  <HugeiconsIcon icon={Search01Icon} className="size-3.5 shrink-0" />
+                  <span className="truncate">Search</span>
+                </span>
+                <span className="hidden items-center gap-0.5 sm:inline-flex">
+                  <Kbd>Ctrl</Kbd>
+                  <Kbd>K</Kbd>
+                </span>
               </Button>
-
-              {/* Profile dropdown */}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" className="rounded-full">
-                    <Avatar>
-                      <AvatarFallback>{initials}</AvatarFallback>
-                    </Avatar>
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-60">
-                  <DropdownMenuLabel className="p-0 font-normal">
-                    <div className="flex items-center gap-2.5 px-2 py-1.5 text-left text-sm">
-                      <Avatar className="shrink-0">
-                        <AvatarFallback>{initials}</AvatarFallback>
-                      </Avatar>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-semibold">{userName}</div>
-                        <div className="truncate text-xs text-muted-foreground">
-                          @{userHandle} · {activeOutlet.title}
-                        </div>
-                      </div>
-                    </div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem asChild>
-                    <Link href="/settings">
-                      <HugeiconsIcon icon={Settings01Icon} className="size-4" />
-                      Account &amp; Security
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/devices">
-                      <HugeiconsIcon icon={ComputerIcon} className="size-4" />
-                      Master Station
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/link">
-                      <HugeiconsIcon icon={Link01Icon} className="size-4" />
-                      Link Terminal
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/license">
-                      <HugeiconsIcon icon={Award01Icon} className="size-4" />
-                      License
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => {
-                      void signOutAction();
-                    }}
-                  >
-                    <HugeiconsIcon icon={Logout01Icon} className="size-4" />
-                    Sign out
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
             </div>
-          </div>
-        </header>
+          </header>
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-4 sm:px-6">
-          {children}
-        </main>
+          <div className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-4 sm:px-6 sm:py-5">
+            {children}
+          </div>
+        </SidebarInset>
       </div>
-    </div>
+
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        showHome={showHome}
+        sections={sections}
+        savedViews={savedViews}
+        assignments={assignments}
+        activeOutletId={activeOutlet.outletId}
+        canSwitchOutlets={canSwitchOutlets}
+      />
+    </SidebarProvider>
   );
 }

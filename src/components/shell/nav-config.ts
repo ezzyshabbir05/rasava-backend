@@ -306,6 +306,15 @@ export const NAV_SECTIONS: NavSection[] = [
     matchPrefixes: ['/reports'],
     children: [
       {
+        id: 'rep-hub',
+        href: '/reports',
+        label: 'Analytics Hub',
+        description: 'Unified revenue, tenders, Z-reports & GST',
+        permission: 'web.reports.view',
+        iconKey: 'chart',
+        keywords: ['analytics', 'reports', 'hub', 'overview', 'revenue'],
+      },
+      {
         id: 'rep-sales',
         href: '/reports/sales',
         label: 'Sales Summary',
@@ -508,11 +517,16 @@ export function findActiveLeaf(
   if (pathname === NAV_ACCOUNT.href || pathname.startsWith(`${NAV_ACCOUNT.href}/`)) {
     return NAV_ACCOUNT;
   }
+  let best: NavLeafItem | null = null;
   for (const sec of sections) {
-    const match = sec.children.find(
-      (c) => pathname === c.href || pathname.startsWith(`${c.href}/`),
-    );
-    if (match) return match;
+    for (const c of sec.children) {
+      if (pathname === c.href) return c;
+      if (pathname.startsWith(`${c.href}/`)) {
+        if (!best || c.href.length > best.href.length) {
+          best = c;
+        }
+      }
+    }
   }
-  return null;
+  return best;
 }

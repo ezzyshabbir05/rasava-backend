@@ -1,8 +1,9 @@
 import { eq } from 'drizzle-orm';
 import { outletSettings } from '@/db/schema';
 import { withTenantTx } from '@/db/rls';
-import { requireWebAccess, canSee } from '@/lib/authz';
+import { canSee, requireWebAccess } from '@/lib/authz';
 import { getModuleVisibility, resolveOperationalConfig } from '@/lib/outlet-capabilities';
+import { loadShellContext } from '@/lib/shell-queries';
 import { AppShell } from '@/components/shell/app-shell';
 import { NAV_HOME, NAV_SECTIONS } from '@/components/shell/nav-config';
 
@@ -26,6 +27,12 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const opConfig = resolveOperationalConfig(ctx.activeOutlet.outletType, visRow?.operationalConfig);
   const visibility = getModuleVisibility(opConfig, visRow?.inventoryMode ?? 'DISABLED');
 
+  const shellContext = await loadShellContext(
+    ctx.tenantId,
+    ctx.activeOutlet.outletId,
+    visibility.inventory,
+  );
+
   const isVisibleByCapability = (sectionId: string, childId: string): boolean => {
     if (childId === 'setup-floorplan') return visibility.floorplan;
     if (childId === 'ops-kots') return visibility.kots;
@@ -47,6 +54,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   return (
     <AppShell
       tenantName={ctx.tenantName}
+      planLabel={shellContext.planLabel}
       userName={ctx.fullName}
       userHandle={ctx.username}
       activeOutlet={ctx.activeOutlet}
@@ -54,6 +62,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
       canSwitchOutlets={ctx.canAccessMultipleOutlets && ctx.assignments.length > 1}
       showHome={showHome}
       sections={visibleSections}
+      shellCounts={shellContext.counts}
+      visibility={{ kots: visibility.kots, inventory: visibility.inventory }}
     >
       {children}
     </AppShell>
