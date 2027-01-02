@@ -580,7 +580,7 @@ export function BillingClient({ initial }: { initial: BillingSettingsView }) {
                 Current mode: <span className="font-medium text-foreground">{form.inventoryMode}</span>
               </div>
               <Button asChild variant="outline" size="sm">
-                <Link href="/inventory/settings">Open Inventory Settings</Link>
+                <Link href="/inventory-settings">Open Inventory Settings</Link>
               </Button>
             </CardContent>
           </Card>

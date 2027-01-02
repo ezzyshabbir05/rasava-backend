@@ -130,10 +130,10 @@ export async function upsertSupplierAction(
       return sid;
     });
 
-    revalidatePath('/inventory/suppliers');
-    revalidatePath('/inventory/purchase-orders');
-    revalidatePath('/inventory/purchases');
-    revalidatePath('/inventory/sales');
+    revalidatePath('/suppliers');
+    revalidatePath('/purchase-orders');
+    revalidatePath('/purchases');
+    revalidatePath('/raw-sales');
     return { ok: true, message: d.id ? 'Party updated.' : 'Party created.', data: { id } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to save party.' };
@@ -205,8 +205,8 @@ export async function recordSupplierPaymentAction(input: {
       }
     });
 
-    revalidatePath('/inventory/suppliers');
-    revalidatePath('/inventory/purchases');
+    revalidatePath('/suppliers');
+    revalidatePath('/purchases');
     return { ok: true, message: 'Payment recorded.' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to record payment.' };
@@ -290,7 +290,7 @@ export async function createIndentAction(
       return { id, indentNumber: num };
     });
 
-    revalidatePath('/inventory/indents');
+    revalidatePath('/indents');
     return { ok: true, message: `Indent ${res.indentNumber} created.`, data: res };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to create indent.' };
@@ -313,7 +313,7 @@ export async function updateIndentStatusAction(input: {
       })
       .where(and(eq(inventoryIndents.id, input.id), eq(inventoryIndents.outletId, input.outletId)));
   });
-  revalidatePath('/inventory/indents');
+  revalidatePath('/indents');
   return { ok: true, message: `Indent marked ${input.status.toLowerCase()}.` };
 }
 
@@ -404,8 +404,8 @@ export async function convertIndentToPoAction(input: {
       return num;
     });
 
-    revalidatePath('/inventory/indents');
-    revalidatePath('/inventory/purchase-orders');
+    revalidatePath('/indents');
+    revalidatePath('/purchase-orders');
     return { ok: true, message: `Draft PO ${poNumber} created from indent.`, data: { poNumber } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Conversion to PO failed.' };
@@ -504,7 +504,7 @@ export async function createPurchaseOrderAction(
       return { id: poId, poNumber };
     });
 
-    revalidatePath('/inventory/purchase-orders');
+    revalidatePath('/purchase-orders');
     return { ok: true, message: `Purchase Order ${res.poNumber} created.`, data: res };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to create PO.' };
@@ -527,7 +527,7 @@ export async function updatePoStatusAction(input: {
       })
       .where(and(eq(purchaseOrders.id, input.id), eq(purchaseOrders.outletId, input.outletId)));
   });
-  revalidatePath('/inventory/purchase-orders');
+  revalidatePath('/purchase-orders');
   return { ok: true, message: `PO marked ${input.status.toLowerCase()}.` };
 }
 
@@ -817,11 +817,11 @@ export async function createGrnAction(
       return num;
     });
 
-    revalidatePath('/inventory/purchases');
-    revalidatePath('/inventory/purchase-orders');
-    revalidatePath('/inventory/raw-materials');
-    revalidatePath('/inventory/low-stock');
-    revalidatePath('/inventory/suppliers');
+    revalidatePath('/purchases');
+    revalidatePath('/purchase-orders');
+    revalidatePath('/raw-materials');
+    revalidatePath('/low-stock');
+    revalidatePath('/suppliers');
     return { ok: true, message: `GRN ${grnNumber} posted to stock.`, data: { grnNumber } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to post GRN.' };
@@ -953,8 +953,8 @@ export async function createPurchaseReturnAction(
       return num;
     });
 
-    revalidatePath('/inventory/purchase-returns');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/purchase-returns');
+    revalidatePath('/raw-materials');
     return { ok: true, message: `Purchase return ${returnNumber} posted.`, data: { returnNumber } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Purchase return failed.' };

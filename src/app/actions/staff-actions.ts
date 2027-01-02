@@ -350,7 +350,8 @@ export async function createUserWithOutletAccessAction(
     throw err;
   }
 
-  revalidatePath('/staff');
+  revalidatePath('/members');
+  revalidatePath('/roles');
   revalidatePath('/');
   return {
     ok: true,
@@ -492,7 +493,8 @@ export async function upsertOutletAccessAction(
       .where(and(eq(users.id, userId), eq(users.tenantId, ctx.tenantId)));
   });
 
-  revalidatePath('/staff');
+  revalidatePath('/members');
+  revalidatePath('/roles');
   revalidatePath('/');
   return { ok: true, message: `Saved ${outlet.tradeName} permissions & synced to POS.` };
 }
@@ -563,7 +565,8 @@ export async function removeOutletAccessAction(
     .set({ primaryOutletId: fallback?.outletId ?? null })
     .where(and(eq(users.id, userId), eq(users.tenantId, ctx.tenantId), eq(users.primaryOutletId, outletId)));
 
-  revalidatePath('/staff');
+  revalidatePath('/members');
+  revalidatePath('/roles');
   revalidatePath('/');
   return { ok: true, message: `Removed access from ${outlet.tradeName}.` };
 }
@@ -701,7 +704,8 @@ export async function updateUserAccountSettingsAction(
     });
   });
 
-  revalidatePath('/staff');
+  revalidatePath('/members');
+  revalidatePath('/roles');
   return { ok: true, message: 'Account settings updated.' };
 }
 
@@ -772,7 +776,8 @@ export async function setUserPosPinAction(
     });
   });
 
-  revalidatePath('/staff');
+  revalidatePath('/members');
+  revalidatePath('/roles');
   return { ok: true, message: 'POS PIN updated and synced to terminals.' };
 }
 
@@ -836,7 +841,8 @@ export async function setUserGlobalActiveAction(
     });
   });
 
-  revalidatePath('/staff');
+  revalidatePath('/members');
+  revalidatePath('/roles');
   revalidatePath('/');
   return {
     ok: true,

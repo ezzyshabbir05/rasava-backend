@@ -24,6 +24,7 @@ export type NavIconKey =
   | 'scale'
   | 'trash'
   | 'clipboard'
+  | 'clock'
   | 'factory'
   | 'store';
 
@@ -66,11 +67,11 @@ export const NAV_SECTIONS: NavSection[] = [
     description: 'Checks, prep tickets & invoices',
     iconKey: 'receipt',
     group: 'Core',
-    matchPrefixes: ['/operations'],
+    matchPrefixes: ['/orders', '/kots', '/invoices'],
     children: [
       {
         id: 'ops-orders',
-        href: '/operations/orders',
+        href: '/orders',
         label: 'Orders',
         description: 'Open & completed guest checks',
         permission: 'web.operations.view',
@@ -79,7 +80,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'ops-kots',
-        href: '/operations/kots',
+        href: '/kots',
         label: 'Kitchen (KOTs)',
         description: 'Live prep tickets by station',
         permission: 'web.operations.view',
@@ -88,7 +89,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'ops-invoices',
-        href: '/operations/invoices',
+        href: '/invoices',
         label: 'Invoices',
         description: 'GST invoices & credit notes',
         permission: 'web.operations.view',
@@ -103,11 +104,11 @@ export const NAV_SECTIONS: NavSection[] = [
     description: 'Base catalog, add-ons, scheduling & channels',
     iconKey: 'menu',
     group: 'Catalog & Stock',
-    matchPrefixes: ['/menu'],
+    matchPrefixes: ['/dishes', '/categories', '/addons', '/availability', '/schedules', '/notes', '/channels'],
     children: [
       {
         id: 'menu-dishes',
-        href: '/menu/dishes',
+        href: '/dishes',
         label: 'Base Menu',
         description: 'Dishes, prices, GST slabs, kitchen routing & CSV tools',
         permission: 'web.menu.manage',
@@ -116,7 +117,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'menu-categories',
-        href: '/menu/categories',
+        href: '/categories',
         label: 'Categories',
         description: 'Organize menu sections',
         permission: 'web.menu.manage',
@@ -125,7 +126,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'menu-addons',
-        href: '/menu/addons',
+        href: '/addons',
         label: 'Add-on Groups',
         description: 'Reusable modifiers & toppings',
         permission: 'web.menu.manage',
@@ -134,16 +135,25 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'menu-availability',
-        href: '/menu/availability',
-        label: 'Availability & Scheduling',
-        description: 'Item ON/OFF & timed schedules',
+        href: '/availability',
+        label: 'Availability',
+        description: 'Instant ON/OFF controls & auto turn-on',
         permission: 'web.menu.manage',
         iconKey: 'sliders',
-        keywords: ['out of stock', 'unavailable', 'toggle', 'schedule', 'timing'],
+        keywords: ['out of stock', 'unavailable', 'toggle', 'pause'],
+      },
+      {
+        id: 'menu-schedules',
+        href: '/schedules',
+        label: 'Schedules',
+        description: 'Reusable dayparts & timed menu windows',
+        permission: 'web.menu.manage',
+        iconKey: 'clock',
+        keywords: ['schedule', 'timing', 'daypart', 'breakfast', 'lunch', 'dinner', 'hours'],
       },
       {
         id: 'menu-notes',
-        href: '/menu/notes',
+        href: '/notes',
         label: 'Special Notes Presets',
         description: 'POS autofill kitchen instructions',
         permission: 'web.menu.manage',
@@ -152,7 +162,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'menu-channels',
-        href: '/menu/channels',
+        href: '/channels',
         label: 'Multi-Menu & Channels',
         description: 'Area & channel price overrides',
         permission: 'web.menu.manage',
@@ -167,11 +177,26 @@ export const NAV_SECTIONS: NavSection[] = [
     description: 'Raw materials, recipes, purchasing, transfers & audits',
     iconKey: 'box',
     group: 'Catalog & Stock',
-    matchPrefixes: ['/inventory'],
+    matchPrefixes: [
+      '/raw-materials',
+      '/recipes',
+      '/conversions',
+      '/indents',
+      '/purchase-orders',
+      '/purchases',
+      '/purchase-returns',
+      '/suppliers',
+      '/transfers',
+      '/raw-sales',
+      '/wastage',
+      '/stock-audit',
+      '/low-stock',
+      '/inventory-settings',
+    ],
     children: [
       {
         id: 'inv-raw-materials',
-        href: '/inventory/raw-materials',
+        href: '/raw-materials',
         label: 'Raw Materials',
         description: 'Stock master, multi-unit factors & quick adjustments',
         permission: 'web.inventory.manage',
@@ -180,7 +205,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-recipes',
-        href: '/inventory/recipes',
+        href: '/recipes',
         label: 'Recipes & Semi-Finished',
         description: 'Dish BOMs, sub-recipes & production batches',
         permission: 'web.inventory.manage',
@@ -189,7 +214,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-conversions',
-        href: '/inventory/conversions',
+        href: '/conversions',
         label: 'Conversions',
         description: 'Bulk repack & raw-to-prepped yield conversions',
         permission: 'web.inventory.manage',
@@ -198,7 +223,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-indents',
-        href: '/inventory/indents',
+        href: '/indents',
         label: 'Indents / Requests',
         description: 'Raise purchase or central kitchen stock requests',
         permission: 'web.inventory.manage',
@@ -207,7 +232,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-po',
-        href: '/inventory/purchase-orders',
+        href: '/purchase-orders',
         label: 'Purchase Orders',
         description: 'Draft, approve & send vendor POs',
         permission: 'web.procurement.manage',
@@ -216,7 +241,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-purchases',
-        href: '/inventory/purchases',
+        href: '/purchases',
         label: 'Purchases / GRN',
         description: 'Receive stock against PO or direct cash/credit buy',
         permission: 'web.procurement.manage',
@@ -225,7 +250,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-purchase-returns',
-        href: '/inventory/purchase-returns',
+        href: '/purchase-returns',
         label: 'Purchase Returns',
         description: 'Supplier debit notes & GST reversals',
         permission: 'web.procurement.manage',
@@ -234,7 +259,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-suppliers',
-        href: '/inventory/suppliers',
+        href: '/suppliers',
         label: 'Suppliers & Parties',
         description: 'Vendors, buyers, price matrix & AP payments',
         permission: 'web.procurement.manage',
@@ -243,7 +268,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-transfers',
-        href: '/inventory/transfers',
+        href: '/transfers',
         label: 'Internal Transfers',
         description: 'Storage area & inter-outlet CK transfers',
         permission: 'web.inventory.manage',
@@ -252,7 +277,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-sales',
-        href: '/inventory/sales',
+        href: '/raw-sales',
         label: 'Raw Material Sales',
         description: 'B2B / franchise raw sales & credit returns',
         permission: 'web.inventory.manage',
@@ -261,7 +286,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-wastage',
-        href: '/inventory/wastage',
+        href: '/wastage',
         label: 'Wastage Entry',
         description: 'Spoilage, expired stock & staff meal tracking',
         permission: 'web.inventory.manage',
@@ -270,7 +295,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-audit',
-        href: '/inventory/stock-audit',
+        href: '/stock-audit',
         label: 'Closing & Stock Audit',
         description: 'Opening/closing counts, physical audit & ledger',
         permission: 'web.inventory.manage',
@@ -279,7 +304,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-low',
-        href: '/inventory/low-stock',
+        href: '/low-stock',
         label: 'Low Stock Alerts',
         description: 'Reorder alerts & expiring batches',
         permission: 'web.inventory.manage',
@@ -288,7 +313,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'inv-settings',
-        href: '/inventory/settings',
+        href: '/inventory-settings',
         label: 'Inventory Settings',
         description: 'Tracking, costing, PO, audit & series controls',
         permission: 'web.settings.manage',
@@ -303,20 +328,11 @@ export const NAV_SECTIONS: NavSection[] = [
     description: 'Revenue, tenders & Z-reports',
     iconKey: 'chart',
     group: 'Insights',
-    matchPrefixes: ['/reports'],
+    matchPrefixes: ['/sales-summary', '/gst', '/tenders', '/z-reports'],
     children: [
       {
-        id: 'rep-hub',
-        href: '/reports',
-        label: 'Analytics Hub',
-        description: 'Unified revenue, tenders, Z-reports & GST',
-        permission: 'web.reports.view',
-        iconKey: 'chart',
-        keywords: ['analytics', 'reports', 'hub', 'overview', 'revenue'],
-      },
-      {
         id: 'rep-sales',
-        href: '/reports/sales',
+        href: '/sales-summary',
         label: 'Sales Summary',
         description: 'Revenue, tax & discount totals',
         permission: 'web.reports.view',
@@ -325,7 +341,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'rep-gst',
-        href: '/reports/gst',
+        href: '/gst',
         label: 'GST / GSTR-1',
         description: 'Table 13, B2B/B2C, Credit Notes & HSN',
         permission: 'web.reports.view',
@@ -334,7 +350,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'rep-tenders',
-        href: '/reports/tenders',
+        href: '/tenders',
         label: 'Tender Breakdown',
         description: 'Cash, UPI, Card & Khata totals',
         permission: 'web.reports.view',
@@ -343,7 +359,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'rep-z',
-        href: '/reports/z-reports',
+        href: '/z-reports',
         label: 'Day-End (Z) Reports',
         description: 'Closed shifts & cash variance',
         permission: 'web.reports.view',
@@ -358,11 +374,11 @@ export const NAV_SECTIONS: NavSection[] = [
     description: 'Customer profiles & credit ledger',
     iconKey: 'users',
     group: 'Insights',
-    matchPrefixes: ['/crm'],
+    matchPrefixes: ['/guests', '/khata'],
     children: [
       {
         id: 'crm-guests',
-        href: '/crm/guests',
+        href: '/guests',
         label: 'Guest Directory',
         description: 'All synced guest profiles',
         permission: 'web.crm.manage',
@@ -371,7 +387,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'crm-khata',
-        href: '/crm/khata',
+        href: '/khata',
         label: 'Khata Balances',
         description: 'House credit limits & dues',
         permission: 'web.crm.manage',
@@ -386,11 +402,11 @@ export const NAV_SECTIONS: NavSection[] = [
     description: 'Universal users & RBAC permissions',
     iconKey: 'shield',
     group: 'Administration',
-    matchPrefixes: ['/staff'],
+    matchPrefixes: ['/members', '/roles'],
     children: [
       {
         id: 'staff-members',
-        href: '/staff/members',
+        href: '/members',
         label: 'Team Roster',
         description: 'Universal accounts across web & POS',
         permission: 'web.staff.manage',
@@ -399,7 +415,7 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: 'staff-roles',
-        href: '/staff/roles',
+        href: '/roles',
         label: 'Roles & Permissions',
         description: 'Web/POS access gates & limits',
         permission: 'web.staff.manage',
@@ -414,11 +430,11 @@ export const NAV_SECTIONS: NavSection[] = [
     description: 'Floorplan, billing & terminals',
     iconKey: 'settings',
     group: 'Administration',
-    matchPrefixes: ['/floorplan', '/billing', '/settings/outlet', '/integrations', '/devices', '/link', '/license'],
+    matchPrefixes: ['/tables', '/sections', '/billing', '/outlet', '/integrations', '/devices', '/link', '/license'],
     children: [
       {
         id: 'setup-outlet-profile',
-        href: '/settings/outlet',
+        href: '/outlet',
         label: 'Outlet Profile & Modes',
         description: 'Restaurant preset, channels & terminal profiles',
         permission: 'web.settings.manage',
@@ -426,13 +442,22 @@ export const NAV_SECTIONS: NavSection[] = [
         keywords: ['type', 'archetype', 'qsr', 'fine dine', 'cafe', 'bar', 'bakery', 'cloud kitchen', 'modes', 'channels'],
       },
       {
-        id: 'setup-floorplan',
-        href: '/floorplan',
-        label: 'Floorplan',
-        description: 'Dining sections & tables',
+        id: 'setup-tables',
+        href: '/tables',
+        label: 'Tables',
+        description: 'Dining tables & seating capacity',
         permission: 'web.floorplan.manage',
         iconKey: 'grid',
-        keywords: ['tables', 'sections', 'dining'],
+        keywords: ['tables', 'floorplan', 'dining', 'seats'],
+      },
+      {
+        id: 'setup-sections',
+        href: '/sections',
+        label: 'Sections',
+        description: 'Dining areas & display order',
+        permission: 'web.floorplan.manage',
+        iconKey: 'tag',
+        keywords: ['sections', 'areas', 'floorplan', 'hall', 'rooftop'],
       },
       {
         id: 'setup-billing',
@@ -485,7 +510,7 @@ export const NAV_SECTIONS: NavSection[] = [
 
 export const NAV_ACCOUNT: NavLeafItem = {
   id: 'account',
-  href: '/settings',
+  href: '/account',
   label: 'Account & Security',
   description: 'Profile, password & active sessions',
   iconKey: 'settings',

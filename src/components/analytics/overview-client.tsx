@@ -261,7 +261,7 @@ export function OverviewClient({
         amountLabel: formatINR(a.unpaidDueMinor),
         amountCaption: 'due',
         cta: 'Review invoices',
-        href: '/operations/invoices',
+        href: '/invoices',
       });
     }
 
@@ -277,7 +277,7 @@ export function OverviewClient({
         amountLabel: String(a.openShiftCount),
         amountCaption: 'open',
         cta: 'View Z-reports',
-        href: '/reports?tab=z-reports',
+        href: '/z-reports',
       });
     }
 
@@ -291,7 +291,7 @@ export function OverviewClient({
         amountLabel: formatSignedINR(a.netVarianceMinor),
         amountCaption: 'net variance',
         cta: 'Inspect closures',
-        href: '/reports?tab=z-reports',
+        href: '/z-reports',
       });
     }
 
@@ -305,7 +305,7 @@ export function OverviewClient({
         amountLabel: formatINR(a.creditNoteTotalMinor30d),
         amountCaption: 'reversed',
         cta: 'View revenue',
-        href: '/reports?tab=revenue',
+        href: '/sales-summary',
       });
     }
 
@@ -487,7 +487,7 @@ export function OverviewClient({
                 {data.recentClosures.slice(0, 3).map((z) => (
                   <Link
                     key={z.id}
-                    href="/reports?tab=z-reports"
+                    href="/z-reports"
                     className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-muted/40"
                   >
                     <div className="flex min-w-0 items-center gap-3">
@@ -523,7 +523,7 @@ export function OverviewClient({
                 {data.recentInvoices.slice(0, 3).map((inv) => (
                   <Link
                     key={inv.id}
-                    href="/operations/invoices"
+                    href="/invoices"
                     className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-muted/40"
                   >
                     <div className="flex min-w-0 items-center gap-3">
@@ -563,7 +563,7 @@ export function OverviewClient({
             <p className="text-xs text-muted-foreground">{win.dateRangeLabel}</p>
           </div>
           <Button variant="outline" size="sm" asChild>
-            <Link href="/reports">
+            <Link href="/sales-summary">
               View reports
               <HugeiconsIcon icon={ArrowRight01Icon} className="size-3.5" />
             </Link>

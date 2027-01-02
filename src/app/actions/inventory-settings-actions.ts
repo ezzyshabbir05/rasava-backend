@@ -71,7 +71,7 @@ export async function updateInventorySettingsAction(
     });
   });
 
-  revalidatePath('/inventory/settings');
+  revalidatePath('/inventory-settings');
   revalidatePath('/billing');
   revalidatePath('/', 'layout');
   return { ok: true, message: 'Inventory settings saved & synced to POS.' };
@@ -132,8 +132,8 @@ export async function updateOutletOwnershipAction(
     });
   });
 
-  revalidatePath('/settings/outlet');
-  revalidatePath('/inventory/settings');
+  revalidatePath('/outlet');
+  revalidatePath('/inventory-settings');
   revalidatePath('/', 'layout');
   return {
     ok: true,

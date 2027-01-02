@@ -56,7 +56,7 @@ export async function upsertVirtualBrandAction(
     await bumpCursorAndNotify(tx, ctx.tenantId, d.outletId, 'settings_version', 'SETTINGS_UPDATED');
   });
 
-  revalidatePath('/settings/outlet');
+  revalidatePath('/outlet');
   return { ok: true, message: `Saved virtual brand "${d.name}".` };
 }
 
@@ -73,7 +73,7 @@ export async function toggleVirtualBrandAction(
       .where(and(eq(virtualBrands.id, brandId), eq(virtualBrands.outletId, outletId)));
     await bumpCursorAndNotify(tx, ctx.tenantId, outletId, 'settings_version', 'SETTINGS_UPDATED');
   });
-  revalidatePath('/settings/outlet');
+  revalidatePath('/outlet');
   return { ok: true };
 }
 
@@ -116,7 +116,7 @@ export async function createHappyHourRuleAction(
     await bumpCursorAndNotify(tx, ctx.tenantId, d.outletId, 'settings_version', 'SETTINGS_UPDATED');
   });
 
-  revalidatePath('/settings/outlet');
+  revalidatePath('/outlet');
   return { ok: true, message: `Added Happy Hour rule "${d.name}".` };
 }
 
@@ -133,6 +133,6 @@ export async function toggleHappyHourRuleAction(
       .where(and(eq(happyHourRules.id, ruleId), eq(happyHourRules.outletId, outletId)));
     await bumpCursorAndNotify(tx, ctx.tenantId, outletId, 'settings_version', 'SETTINGS_UPDATED');
   });
-  revalidatePath('/settings/outlet');
+  revalidatePath('/outlet');
   return { ok: true };
 }

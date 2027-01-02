@@ -206,9 +206,9 @@ export async function upsertRawMaterialAction(
       return itemId;
     });
 
-    revalidatePath('/inventory/raw-materials');
-    revalidatePath('/inventory/low-stock');
-    revalidatePath('/inventory/recipes');
+    revalidatePath('/raw-materials');
+    revalidatePath('/low-stock');
+    revalidatePath('/recipes');
     return { ok: true, message: d.id ? 'Raw material updated.' : 'Raw material created.', data: { id } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to save raw material.' };
@@ -228,7 +228,7 @@ export async function toggleRawMaterialActiveAction(input: {
       .where(and(eq(inventoryItems.id, input.id), eq(inventoryItems.outletId, input.outletId)));
     await bumpCursorAndNotify(tx, ctx.tenantId, input.outletId, 'inventory_version', 'INVENTORY_UPDATED');
   });
-  revalidatePath('/inventory/raw-materials');
+  revalidatePath('/raw-materials');
   return { ok: true, message: input.isActive ? 'Item restored.' : 'Item archived.' };
 }
 
@@ -276,9 +276,9 @@ export async function quickAdjustStockAction(
       });
     });
 
-    revalidatePath('/inventory/raw-materials');
-    revalidatePath('/inventory/low-stock');
-    revalidatePath('/inventory/stock-audit');
+    revalidatePath('/raw-materials');
+    revalidatePath('/low-stock');
+    revalidatePath('/stock-audit');
     return { ok: true, message: 'Stock adjusted.' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Stock adjustment failed.' };
@@ -339,7 +339,7 @@ export async function bulkImportRawMaterialsAction(
     await bumpCursorAndNotify(tx, ctx.tenantId, d.outletId, 'inventory_version', 'INVENTORY_UPDATED');
   });
 
-  revalidatePath('/inventory/raw-materials');
+  revalidatePath('/raw-materials');
   return { ok: true, message: `Imported ${imported} raw material rows.`, data: { imported } };
 }
 
@@ -443,7 +443,7 @@ export async function saveRecipeAction(
       return rid;
     });
 
-    revalidatePath('/inventory/recipes');
+    revalidatePath('/recipes');
     return { ok: true, message: 'Recipe saved & synced.', data: { id: recipeId } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to save recipe.' };
@@ -458,7 +458,7 @@ export async function deleteRecipeAction(input: { outletId: string; id: string }
       .where(and(eq(recipes.id, input.id), eq(recipes.outletId, input.outletId)));
     await bumpCursorAndNotify(tx, ctx.tenantId, input.outletId, 'inventory_version', 'INVENTORY_UPDATED');
   });
-  revalidatePath('/inventory/recipes');
+  revalidatePath('/recipes');
   return { ok: true, message: 'Recipe removed.' };
 }
 
@@ -601,8 +601,8 @@ export async function createProductionBatchAction(
       return num;
     });
 
-    revalidatePath('/inventory/recipes');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/recipes');
+    revalidatePath('/raw-materials');
     return { ok: true, message: `Production batch ${batchNumber} posted.`, data: { batchNumber } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Production batch failed.' };
@@ -776,8 +776,8 @@ export async function createStockConversionAction(
       return num;
     });
 
-    revalidatePath('/inventory/conversions');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/conversions');
+    revalidatePath('/raw-materials');
     return { ok: true, message: `Conversion ${conversionNumber} posted.`, data: { conversionNumber } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Conversion failed.' };
@@ -871,8 +871,8 @@ export async function createWastageAction(
       return needsApproval ? 'PENDING_APPROVAL' : 'POSTED';
     });
 
-    revalidatePath('/inventory/wastage');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/wastage');
+    revalidatePath('/raw-materials');
     return {
       ok: true,
       message: status === 'PENDING_APPROVAL'
@@ -940,8 +940,8 @@ export async function reviewWastageAction(input: {
         });
       }
     });
-    revalidatePath('/inventory/wastage');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/wastage');
+    revalidatePath('/raw-materials');
     return { ok: true, message: input.decision === 'APPROVE' ? 'Wastage approved & posted.' : 'Wastage rejected.' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Review failed.' };
@@ -1050,7 +1050,7 @@ export async function createStockCountAction(
       return { id: scId, countNumber };
     });
 
-    revalidatePath('/inventory/stock-audit');
+    revalidatePath('/stock-audit');
     return { ok: true, message: `Audit draft ${res.countNumber} created.`, data: res };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to create audit.' };
@@ -1211,8 +1211,8 @@ export async function postStockCountAction(
       await bumpCursorAndNotify(tx, ctx.tenantId, d.outletId, 'inventory_version', 'INVENTORY_UPDATED');
     });
 
-    revalidatePath('/inventory/stock-audit');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/stock-audit');
+    revalidatePath('/raw-materials');
     return { ok: true, message: 'Stock count posted and variances adjusted.' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to post stock count.' };
@@ -1233,6 +1233,6 @@ export async function voidStockCountAction(input: { outletId: string; id: string
         ),
       );
   });
-  revalidatePath('/inventory/stock-audit');
+  revalidatePath('/stock-audit');
   return { ok: true, message: 'Audit draft voided.' };
 }

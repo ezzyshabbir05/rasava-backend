@@ -8,16 +8,9 @@ import {
   collapsibleRowClassName,
 } from '@/components/kino/collapsible'
 import { Drawer, DrawerContent, DrawerTitle } from '@/components/kino/drawer'
-import { KbdGroup } from '@/components/kino/kbd'
 import { ScrollArea } from '@/components/kino/scroll-area'
 import { Skeleton, SkeletonText } from '@/components/kino/skeleton'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipGroup,
-  TooltipShortcut,
-  TooltipTrigger,
-} from '@/components/kino/tooltip'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/kino/tooltip'
 import { IconPlaceholder } from '@/components/icon-placeholder'
 import { useControllable } from '@/lib/controllable'
 import { CutLines, CutTooltip, undescribed, useCut } from '@/lib/cut'
@@ -27,22 +20,18 @@ import {
   dockGapClassName,
   dockPanelClassName,
   type DockSide,
-  dockTrigger,
   useDock,
   useDockTrigger,
 } from '@/lib/dock'
-import { GLIDE_GROUP_CLOSE_DELAY } from '@/lib/glide'
 import {
   faintSunkColorClassName,
   rowLitClassName,
   rowTintPaintClassName,
 } from '@/lib/highlight'
 import { linkAt, opensElsewhere } from '@/lib/link-press'
-import { HOVER_DELAY } from '@/lib/popup'
 import { mergeRefs } from '@/lib/refs'
-import { collapseClassName, transitionsSettled } from '@/lib/resize'
+import { collapseClassName } from '@/lib/resize'
 import { SwapTextTitleContext } from '@/lib/swap'
-import { shortcuts } from '@ui-sdk/core/shortcuts'
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button'
 import {
   CollapsiblePanel as CollapsiblePanelPrimitive,
@@ -56,33 +45,25 @@ import {
   createContext,
   type MouseEvent,
   type MouseEventHandler,
-  type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
-  type RefObject,
   use,
   useEffect,
   useId,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
 } from 'react'
 
 import { cn } from '@/lib/utils'
 
 /*
- * A sidebar beside the page. Its rows are the Tree's: each takes a tint
- * under the pointer and with focus, at once, fading out on `exit`, and the
- * current page's row sinks, a step deeper. Each row keeps the
- * sidebar's whole width inside it, so a sidebar that narrows covers its
- * labels in place and nothing in a row moves. On a phone, it is a Drawer.
+ * A sidebar fixed beside the page on desktop, with rows that tint under the
+ * pointer and focus and sink on the current page. Under 48rem wide, it is a
+ * Drawer triggered by `SidebarTrigger`.
  */
 
 type SidebarSide = DockSide
-
-/** Toggles the sidebar from anywhere on the page. */
-const SIDEBAR_SHORTCUT = 'mod+b'
 
 const SidebarContext = createContext<Dock | null>(null)
 
@@ -93,35 +74,17 @@ function useSidebar() {
 }
 
 /**
- * How the panel that holds the parts shows them: `collapsed` as an icon
- * rail, and `rail` once its edge has reached the rail's width.
- */
-const SurfaceContext = createContext({ collapsed: false, rail: false })
-
-/**
- * Holds whether the sidebar is open, and lays it out beside the page:
- * `SidebarInset` holds the page and scrolls. It is as tall as the screen
- * unless `className` says otherwise. Under 48rem wide, the sidebar is a Drawer.
+ * Lays out the sidebar beside the page: `SidebarInset` holds the page and
+ * scrolls. Under 48rem wide, the sidebar is a mobile Drawer.
  */
 function SidebarProvider({
-  open: openProp,
-  defaultOpen = true,
-  onOpenChange,
-  shortcut = SIDEBAR_SHORTCUT,
   className,
   children,
   ref,
   ...props
-}: ComponentProps<'div'> & {
-  /** Whether the sidebar is docked open, when you hold the state. */
-  open?: boolean
-  defaultOpen?: boolean
-  onOpenChange?: (open: boolean) => void
-  /** The keys that toggle it from anywhere on the page, as ui-sdk writes them (`'mod+b'`), or null for none. */
-  shortcut?: string | null
-}) {
+}: ComponentProps<'div'>) {
   const [box, setBox] = useState<HTMLDivElement | null>(null)
-  const dock = useDock({ open: openProp, defaultOpen, onOpenChange, shortcut, box })
+  const dock = useDock({ box })
   const boxRef = useMemo(() => mergeRefs(setBox, ref), [ref])
 
   return (
@@ -129,7 +92,6 @@ function SidebarProvider({
       <div
         ref={boxRef}
         data-slot='sidebar-provider'
-        data-state={dock.open ? 'expanded' : 'collapsed'}
         className={cn(
           dockBoxClassName,
           // Named for the parts a page lays out beside the sidebar too.
@@ -182,99 +144,27 @@ const sidebarGutter = 'px-(--control-padding)'
 
 /**
  * The panel that holds the parts: the sidebar's landmark, named by its
- * `aria-label`. `collapsed` shows it as an icon rail, its rows named by
- * their tooltips.
+ * `aria-label`.
  */
 function SidebarSurface({
-  collapsed,
-  rail = false,
   className,
   children,
   ref,
   ...props
-}: ComponentProps<'nav'> & { collapsed: boolean; rail?: boolean }) {
-  const navRef = useRef<HTMLElement>(null)
-  const surfaceRef = useMemo(() => mergeRefs(navRef, ref), [ref])
-
-  // What hides in the rail can't keep focus: it goes to the row it belongs to.
-  useEffect(() => {
-    const nav = navRef.current
-    const active = document.activeElement
-    if (!collapsed || !nav || !(active instanceof HTMLElement) || !nav.contains(active))
-      return
-    const row = railHome(active)
-    if (row && row !== active) row.focus({ preventScroll: true })
-  }, [collapsed])
-
+}: ComponentProps<'nav'>) {
   return (
-    <SurfaceContext value={{ collapsed, rail }}>
-      <nav
-        ref={surfaceRef}
-        data-slot='sidebar-surface'
-        data-state={collapsed ? 'collapsed' : 'expanded'}
-        className={cn(
-          'group/sidebar text-sidebar-foreground flex h-full min-h-0 w-full min-w-0 flex-col',
-          className,
-        )}
-        {...props}
-      >
-        {/* The rail's tooltips are one, which slides from row to row. */}
-        <TooltipGroup>{children}</TooltipGroup>
-      </nav>
-    </SurfaceContext>
+    <nav
+      ref={ref}
+      data-slot='sidebar-surface'
+      className={cn(
+        'group/sidebar text-sidebar-foreground flex h-full min-h-0 w-full min-w-0 flex-col',
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </nav>
   )
-}
-
-/** Where focus on `element` goes once the sidebar is a rail: the row that stays, or itself. */
-function railHome(element: HTMLElement): HTMLElement | null {
-  // First, since a widget's or a list's own rows hide with it.
-  const whole = element.closest(HIDDEN_WHOLE)
-  if (whole) {
-    // The row before it that shows, or the first when it leads.
-    const rows = [
-      ...(whole
-        .closest('[data-slot=sidebar-surface]')
-        ?.querySelectorAll<HTMLElement>('[data-sidebar-menu-button]') ?? []),
-    ].filter((row) => !row.closest(HIDDEN_WHOLE))
-    const before = rows.filter(
-      (row) => row.compareDocumentPosition(whole) & Node.DOCUMENT_POSITION_FOLLOWING,
-    )
-    const row = before.filter(inView).at(-1) ?? before.at(-1) ?? rows[0]
-    return row ? railHome(row) : null
-  }
-  const sub = element.closest('[data-sidebar-menu-sub]')
-  if (sub) {
-    return (
-      sub.parentElement?.querySelector<HTMLElement>(
-        ':scope > [data-sidebar-menu-section-trigger]',
-      ) ?? null
-    )
-  }
-  if (element.matches('[data-sidebar-menu-action]')) {
-    return (
-      element.parentElement?.querySelector<HTMLElement>(
-        ':scope > [data-sidebar-menu-button]',
-      ) ?? null
-    )
-  }
-  if (element.matches('[data-sidebar-group-action]')) {
-    return (
-      element
-        .closest('[data-slot=sidebar-group]')
-        ?.querySelector<HTMLElement>('[data-sidebar-menu-button]') ?? null
-    )
-  }
-  return element
-}
-
-/** The parts the rail hides whole, with every row in them. */
-const HIDDEN_WHOLE = '[data-sidebar-widget], [data-sidebar-list]'
-
-/** Whether a row isn't scrolled out of the rows' area. */
-function inView(row: HTMLElement) {
-  const area = row.closest('[data-sidebar-content]')?.getBoundingClientRect()
-  const { top, bottom } = row.getBoundingClientRect()
-  return !area || (top >= area.top - 1 && bottom <= area.bottom + 1)
 }
 
 /**
@@ -300,7 +190,6 @@ function SidebarSheet({
       >
         <DrawerTitle className='sr-only'>{label}</DrawerTitle>
         <SidebarSurface
-          collapsed={false}
           aria-label={label}
           // Without a header to end short of it, the rows start below the close button, less the content's own gutter.
           className='group-data-close-button/panel-surface:[&:not(:has(>[data-slot=sidebar-header]:first-child))]:pt-[calc(var(--surface-padding-lg)-6px+var(--control-height-sm)-var(--control-padding))]'
@@ -312,20 +201,9 @@ function SidebarSheet({
   )
 }
 
-/**
- * Rows that clip what passes their sides, as the edge of a narrowing sidebar
- * covers their labels in place.
- */
 function RowArea({ className, children }: { className?: string; children: ReactNode }) {
-  const { collapsed } = use(SurfaceContext)
   return (
-    <div
-      data-state={collapsed ? 'collapsed' : 'expanded'}
-      className={cn(
-        'relative isolate min-w-0 overflow-x-clip contain-inline-size',
-        className,
-      )}
-    >
+    <div className={cn('relative isolate min-w-0 overflow-x-clip', className)}>
       {children}
     </div>
   )
@@ -366,14 +244,7 @@ function SidebarFooter({ className, children, ...props }: ComponentProps<'div'>)
   )
 }
 
-/** In the rail a list gives its height to the rows over it, once its own rows have faded. */
-const givesHeightInRail =
-  'group-data-[state=collapsed]/sidebar:[transition:flex-grow_0s_var(--motion-exit-duration),min-height_0s_var(--motion-exit-duration),max-height_0s_var(--motion-exit-duration)] motion-reduce:group-data-[state=collapsed]/sidebar:[transition:none]'
-
-const contentOverListClassName = cn(
-  'max-h-1/2 flex-initial group-data-[state=collapsed]/sidebar:max-h-full group-data-[state=collapsed]/sidebar:grow',
-  givesHeightInRail,
-)
+const contentOverListClassName = 'max-h-1/2 flex-initial'
 
 /**
  * The groups of rows, between the header and the footer. It scrolls when
@@ -428,23 +299,14 @@ function SidebarList({ className, children, ...props }: ComponentProps<'div'>) {
   return (
     <div
       className={cn(
-        'flex min-h-[min(4*var(--control-height),33%)] shrink-0 grow basis-0 flex-col overflow-x-clip contain-inline-size group-data-[state=collapsed]/sidebar:min-h-0 group-data-[state=collapsed]/sidebar:grow-0',
-        givesHeightInRail,
-        // The gap over its first group is the one between two groups, of which the rows above hold `py-1`.
+        'flex min-h-[min(4*var(--control-height),33%)] shrink-0 grow basis-0 flex-col overflow-x-clip',
         '[--sidebar-content-top:calc(var(--surface-gap)-var(--spacing))]',
         className,
       )}
       {...props}
       data-sidebar-list=''
     >
-      <div
-        className={cn(
-          'flex min-h-0 w-full flex-1 flex-col in-data-[slot=sidebar]:w-[calc(var(--sidebar-width,16rem)-1px)]',
-          hiddenInRail,
-        )}
-      >
-        {children}
-      </div>
+      <div className='flex min-h-0 w-full flex-1 flex-col'>{children}</div>
     </div>
   )
 }
@@ -473,25 +335,15 @@ function SidebarGroup({ className, children, ...props }: ComponentProps<'div'>) 
   )
 }
 
-/**
- * The width a row's content keeps in a docked sidebar whatever the sidebar's
- * own width, so nothing is laid out again as it folds to its rail: the
- * sidebar's, inside its gutters and the row's padding. Anywhere else (its
- * Drawer, or a list drawn with its rows in a popover or a window) nothing
- * folds, so the content fits its row.
- */
-const contentWidth =
-  'w-full in-data-[slot=sidebar]:w-[calc(var(--sidebar-width,16rem)-1px-2*var(--control-padding)-(var(--control-height)-1rem))]'
+const contentWidth = 'w-full'
 
 /** A heading's look: a group's, and a run of a section's rows'. */
 const headingClassName =
   'text-muted-foreground flex h-(--control-height-sm) items-center text-xs font-medium'
 
 /**
- * A group's heading. In the rail its words fade and a short line takes its
- * place, so the rows below stay where they are. Given `open`, it is a
- * disclosure button that shows and hides the group's rows, its chevron
- * turning down while they show.
+ * A group's heading. Given `open`, it is a disclosure button that shows and
+ * hides the group's rows, its chevron turning down while they show.
  */
 function SidebarGroupLabel({
   className,
@@ -506,24 +358,14 @@ function SidebarGroupLabel({
   onOpenChange?: ComponentProps<typeof CollapsiblePrimitive>['onOpenChange']
 }) {
   const group = use(GroupContext)
-  const { rail } = use(SurfaceContext)
   useLayoutEffect(() => {
     if (!group) return
     group.labelled(true)
     return () => group.labelled(false)
   }, [group])
   const toggles = open !== undefined
-  // In the rail its words fade, and its chevron with them.
-  const fadesInRail =
-    'transition-opacity duration-(--motion-enter-duration) ease-(--motion-enter-easing) group-data-[state=collapsed]/sidebar:opacity-0 group-data-[state=collapsed]/sidebar:duration-(--motion-exit-duration) group-data-[state=collapsed]/sidebar:ease-(--motion-exit-easing)'
   const words = (
-    <span
-      data-cut
-      className={cn(
-        'truncate',
-        toggles ? 'min-w-0' : cn('shrink-0', fadesInRail, contentWidth),
-      )}
-    >
+    <span data-cut className={cn('truncate', toggles ? 'min-w-0' : 'w-full')}>
       {children}
     </span>
   )
@@ -535,33 +377,24 @@ function SidebarGroupLabel({
         headingClassName,
         'relative shrink-0 overflow-hidden',
         !toggles && rowPadding,
-        // The line drawn in the rail, as wide as an icon, under where the words were.
-        'after:bg-line after:pointer-events-none after:absolute after:start-[calc((var(--control-height)-1rem)/2)] after:w-4 after:top-1/2 after:h-px after:opacity-0 after:transition-opacity after:duration-(--motion-exit-duration) after:ease-(--motion-exit-easing) forced-colors:after:bg-[CanvasText] group-data-[state=collapsed]/sidebar:after:opacity-100 group-data-[state=collapsed]/sidebar:after:duration-(--motion-enter-duration) group-data-[state=collapsed]/sidebar:after:ease-(--motion-enter-easing)',
         className,
       )}
       {...props}
     >
-      {/* A long heading truncates, and shows whole under the pointer; in the rail it is hidden. */}
       {toggles ? (
         <CutTooltip
-          disabled={rail}
           render={
             <CollapsibleTriggerPrimitive
-              // In the rail its words are gone, so it leaves the tab order.
-              tabIndex={rail ? -1 : undefined}
               data-sidebar-group-toggle=''
               className={cn(
-                'group/collapsible-trigger hover:text-sidebar-foreground flex h-full shrink-0 items-center gap-1 rounded-(--control-radius-capped) text-start',
+                'group/collapsible-trigger hover:text-sidebar-foreground flex h-full w-full items-center gap-1 rounded-(--control-radius-capped) text-start',
                 rowPadding,
-                // As wide as a row whatever the sidebar's own width, so its words don't reflow as the rail closes.
-                'w-[calc(var(--sidebar-width,16rem)-1px-2*var(--control-padding))]',
                 rowLitClassName,
                 rowTintPaintClassName,
-                // Inset, since the list scrolls and would clip a ring past its edge.
                 'focus-visible:ring-ring/50 focus-visible:ring-3 focus-visible:ring-inset forced-colors:focus-visible:-outline-offset-2 focus-visible:outline-hidden',
               )}
             >
-              <span className={cn('flex min-w-0 items-center gap-1', fadesInRail)}>
+              <span className='flex min-w-0 items-center gap-1'>
                 {words}
                 <CollapsibleIndicator className='size-3' />
               </span>
@@ -569,15 +402,10 @@ function SidebarGroupLabel({
           }
         />
       ) : (
-        <CutTooltip
-          // In the rail the heading is hidden.
-          disabled={rail}
-          render={words}
-        />
+        <CutTooltip render={words} />
       )}
     </div>
   )
-  // A disclosure with no panel of its own: the rows it shows and hides are yours.
   return toggles ? (
     <CollapsiblePrimitive open={open} onOpenChange={onOpenChange} render={label} />
   ) : (
@@ -586,47 +414,23 @@ function SidebarGroupLabel({
 }
 
 /**
- * What hides in the rail, such as a row's menu: it fades, then leaves the
- * tab order, and comes back the other way.
- */
-const hiddenInRail =
-  'transition-[opacity,visibility] duration-(--motion-enter-duration) ease-(--motion-enter-easing) group-data-[state=collapsed]/sidebar:invisible group-data-[state=collapsed]/sidebar:opacity-0 group-data-[state=collapsed]/sidebar:duration-(--motion-exit-duration) group-data-[state=collapsed]/sidebar:ease-(--motion-exit-easing)'
-
-/**
- * A card of your own among the rows, such as a goal or a plan's usage. It
- * keeps the open sidebar's width as the sidebar folds, and in the rail it
- * hides and gives up its height. A button in it that goes somewhere calls
- * `useCloseSheet()`, as a row does by itself.
+ * A card of your own among the rows, such as a goal or a plan's usage.
  */
 function SidebarWidget({ className, children, ...props }: ComponentProps<'div'>) {
   return (
     <div
-      className={cn(
-        // `content-end`: a row under 1fr is shorter than the grid it sizes, and would leave its foot.
-        'grid shrink-0 grid-rows-[1fr] content-end transition-[grid-template-rows] duration-(--motion-layout-duration) ease-(--motion-layout-easing) group-data-[state=collapsed]/sidebar:grid-rows-[0fr] motion-reduce:transition-none',
-        className,
-      )}
+      className={cn('flex shrink-0 flex-col', className)}
       {...props}
       data-sidebar-widget=''
     >
-      {/* Cut only while it folds and opens, so at rest a shadow or a focus ring shows whole; from its top, so a card at the sidebar's foot fades where it stands. */}
-      <div className='flex min-h-0 flex-col justify-end [transition:overflow_0s_var(--motion-layout-duration)_allow-discrete] group-data-[state=collapsed]/sidebar:overflow-clip group-data-[state=collapsed]/sidebar:transition-none motion-reduce:transition-none'>
-        <div
-          className={cn(
-            'w-full shrink-0 in-data-[slot=sidebar]:w-[calc(var(--sidebar-width,16rem)-1px-2*var(--control-padding))]',
-            hiddenInRail,
-          )}
-        >
-          {children}
-        </div>
-      </div>
+      {children}
     </div>
   )
 }
 
 /**
  * A small button at the end of a group's heading, such as one that adds a
- * project. Give it an `aria-label`. It stays put as the sidebar narrows.
+ * project. Give it an `aria-label`.
  */
 function SidebarGroupAction({ className, ...props }: ComponentProps<typeof Button>) {
   return (
@@ -635,8 +439,6 @@ function SidebarGroupAction({ className, ...props }: ComponentProps<typeof Butto
       size='icon-xs'
       className={cn(
         'absolute top-[calc((var(--control-height-sm)-var(--control-height-xs))/2)] end-[calc((var(--control-height-sm)-var(--control-height-xs))/2)]',
-        'in-data-[slot=sidebar]:end-auto in-data-[slot=sidebar]:start-[calc(var(--sidebar-width,16rem)-1px-2*var(--control-padding)-var(--control-height-xs)-(var(--control-height-sm)-var(--control-height-xs))/2)]',
-        hiddenInRail,
         className,
       )}
       {...props}
@@ -677,8 +479,6 @@ const sidebarRowVariants = cva(
     // At rest a row's label is a step softer than the current page's.
     '[--sidebar-rest:76%] dark:[--sidebar-rest:92%] text-[color-mix(in_oklab,var(--sidebar-foreground)_var(--sidebar-rest),var(--sidebar))]',
     rowPadding,
-    // In the rail it is its icon's square from the start, so its tint and the current page's take the rail's shape as the edge moves; the edge covers the rest.
-    'group-data-[state=collapsed]/sidebar:w-(--control-height) group-data-[state=collapsed]/sidebar:overflow-visible',
     // Its tint under the pointer and with focus shows at once and fades out on `exit`, and stays
     // while its action is in use; the current page sinks, a step deeper, so the two never read as one.
     rowLitClassName,
@@ -712,8 +512,6 @@ const rowContentClassName = cn(
   // A label too long for the row is cut short; its tooltip shows it whole.
   // A span leading another, such as a workspace's logo before its name, is a picture: it keeps its size.
   '[&>span:not([data-slot]):not(:first-child:has(+span:not([data-slot])))]:min-w-0 [&>span:not([data-slot]):not(:first-child:has(+span:not([data-slot])))]:flex-1 [&>span:not([data-slot]):not(:first-child:has(+span:not([data-slot])))]:truncate',
-  // In the rail, all but the icon fade as the edge covers them, so no letter shows beside it.
-  '[&>*:not(:first-child)]:transition-opacity [&>*:not(:first-child)]:duration-(--motion-enter-duration) [&>*:not(:first-child)]:ease-(--motion-enter-easing) group-data-[state=collapsed]/sidebar:[&>*:not(:first-child)]:opacity-0 group-data-[state=collapsed]/sidebar:[&>*:not(:first-child)]:duration-(--motion-exit-duration) group-data-[state=collapsed]/sidebar:[&>*:not(:first-child)]:ease-(--motion-exit-easing)',
   // Room for the row's menu, when it has one: a row with a value at its end lets the menu cover the value instead, except on a touch screen, where the menu always shows.
   'group-has-data-sidebar-menu-action/sidebar-item:not-has-data-sidebar-menu-meta:pe-[calc(var(--control-height-xs)+--spacing(1))] pointer-coarse:group-has-data-sidebar-menu-action/sidebar-item:pe-[calc(var(--control-height-xs)+--spacing(1))]',
 )
@@ -754,25 +552,19 @@ function useCloseOnNavigate(onClickCapture?: MouseEventHandler<HTMLButtonElement
 }
 
 /**
- * The row's tooltip names it where its label doesn't show whole: in the
- * icon rail, where the label is covered, with `tooltip`, and while a long
- * label is cut short, with the cut text, such as a name over an email.
- * Elsewhere, and while the row's own menu is open, it doesn't open.
+ * The row's tooltip shows when a long label is cut short.
  */
-function RowTooltip({ tooltip, row }: { tooltip?: ReactNode; row: ReactElement }) {
-  // From where the rail's edge stops, so it opens beside the icon.
-  const { rail } = use(SurfaceContext)
+function RowTooltip({ tooltip: _tooltip, row }: { tooltip?: ReactNode; row: ReactElement }) {
   const [element, setElement] = useState<HTMLElement | null>(null)
   const cut = useCut(element, rowLabels)
-  const names = rail ? Boolean(tooltip) : cut.length > 0
+  const names = cut.length > 0
   const menuOpen = useRowMenuOpen(element, names)
   return (
     <SwapTextTitleContext value={false}>
       <Tooltip disabled={!names || menuOpen}>
-        {/* Its name holds the whole label already, covered or cut. */}
         <TooltipTrigger ref={setElement} render={undescribed(row)} />
         <TooltipContent side='end'>
-          {rail ? tooltip : <CutLines lines={cut} />}
+          <CutLines lines={cut} />
         </TooltipContent>
       </Tooltip>
     </SwapTextTitleContext>
@@ -806,12 +598,7 @@ function useRowMenuOpen(row: HTMLElement | null, watched: boolean): boolean {
 const rowLabels =
   ':scope > span > span:not([data-slot]):not(:has(> span, [data-cut])), :scope > span > span:not([data-slot]) > span:not(.sr-only):not(:has([data-cut])), [data-cut]'
 
-/** A large row's content: its picture glides back to the middle of the rail, where the icons above sit. */
-const largeRowContentClassName = cn(
-  'in-data-[slot=sidebar]:w-[calc(var(--sidebar-width,16rem)-1px-2*var(--control-padding)-(var(--control-height-lg)-var(--control-height-sm)))] items-center',
-  '[&>:first-child]:transition-transform [&>:first-child]:duration-(--motion-layout-duration) [&>:first-child]:ease-(--motion-layout-easing) motion-reduce:[&>:first-child]:transition-none',
-  'group-data-[state=collapsed]/sidebar:[&>:first-child]:translate-x-[calc(var(--dir)*(var(--control-height)-var(--control-height-lg))/2)]',
-)
+const largeRowContentClassName = 'items-center'
 
 /**
  * A row: a link to a page (`render={<a href='…' />}`) or a button. `isActive`
@@ -959,9 +746,7 @@ function SidebarMenuAction({ className, ...props }: ComponentProps<typeof Button
       size='icon-xs'
       className={cn(
         'absolute top-[calc((var(--control-height)-var(--control-height-xs))/2)] z-30 end-[calc((var(--control-height)-var(--control-height-xs))/2)]',
-        'in-data-[slot=sidebar]:end-auto in-data-[slot=sidebar]:start-[calc(var(--sidebar-width,16rem)-1px-2*var(--control-padding)-var(--control-height-xs)-(var(--control-height)-var(--control-height-xs))/2)]',
         'opacity-0 group-hover/sidebar-item:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100',
-        hiddenInRail,
         className,
       )}
       {...props}
@@ -972,8 +757,7 @@ function SidebarMenuAction({ className, ...props }: ComponentProps<typeof Button
 
 /**
  * A row that opens to show more rows, by the disclosure pattern: its
- * chevron turns down as they open on the Collapsible's height. In the rail
- * its rows fold away, and pressing it opens the sidebar and the section.
+ * chevron turns down as they open on the Collapsible's height.
  */
 function SidebarMenuSection({
   open: openProp,
@@ -984,27 +768,12 @@ function SidebarMenuSection({
 }: Omit<ComponentProps<typeof CollapsiblePrimitive>, 'className' | 'render'> & {
   className?: string
 }) {
-  const { collapsed } = use(SurfaceContext)
-  const sidebar = use(SidebarContext)
   const [open, setOpen] = useControllable(openProp, defaultOpen, onOpenChange)
   return (
     <CollapsiblePrimitive
       render={<SidebarMenuItem className={className} />}
-      // In the rail its rows are folded away, so it reads as closed, and
-      // opens again as it was when the sidebar does.
-      open={collapsed ? false : open}
-      onOpenChange={(next, details) => {
-        // In the rail, it shows what's inside: the sidebar opens, and the
-        // section with it, never closing what the rail only folded away.
-        if (collapsed) {
-          sidebar?.setOpen(true)
-          if (!next) {
-            details.cancel()
-            return
-          }
-        }
-        setOpen(next, details)
-      }}
+      open={open}
+      onOpenChange={setOpen}
       {...props}
     />
   )
@@ -1018,7 +787,7 @@ function SidebarMenuSectionTrigger({
 }: Omit<ComponentProps<typeof CollapsibleTriggerPrimitive>, 'className' | 'children'> & {
   className?: string
   children?: ReactNode
-  /** Its name in the rail, usually its label. */
+  /** Its name, shown while a long label is cut short. */
   tooltip?: ReactNode
 }) {
   const row = (
@@ -1029,11 +798,11 @@ function SidebarMenuSectionTrigger({
         'group/collapsible-trigger',
         // Open over rows in groups, it stays at the top while they scroll under it, as their headings do, on the sidebar's ground, its tint laid over it.
         'group-has-data-[slot=sidebar-menu-sub-group]/sidebar-item:data-open:bg-sidebar group-has-data-[slot=sidebar-menu-sub-group]/sidebar-item:data-open:sticky group-has-data-[slot=sidebar-menu-sub-group]/sidebar-item:data-open:top-0 group-has-data-[slot=sidebar-menu-sub-group]/sidebar-item:data-open:z-40',
-        // While it hides the current page, closed or in the rail, it shows that page's sunk fill.
-        'not-data-open:group-has-[[aria-current=page]]/sidebar-item:bg-(--sunk) not-data-open:group-has-[[aria-current=page]]/sidebar-item:text-sidebar-foreground group-data-[state=collapsed]/sidebar:group-has-[[aria-current=page]]/sidebar-item:bg-(--sunk) group-data-[state=collapsed]/sidebar:group-has-[[aria-current=page]]/sidebar-item:text-sidebar-foreground',
+        // While it hides the current page, closed, it shows that page's sunk fill.
+        'not-data-open:group-has-[[aria-current=page]]/sidebar-item:bg-(--sunk) not-data-open:group-has-[[aria-current=page]]/sidebar-item:text-sidebar-foreground',
         // Its icon takes full ink with it.
-        'not-data-open:group-has-[[aria-current=page]]/sidebar-item:[&>span>svg:first-child]:text-sidebar-foreground group-data-[state=collapsed]/sidebar:group-has-[[aria-current=page]]/sidebar-item:[&>span>svg:first-child]:text-sidebar-foreground',
-        // Under forced colours, it takes the current page's highlight while it hides that page, closed or in the rail.
+        'not-data-open:group-has-[[aria-current=page]]/sidebar-item:[&>span>svg:first-child]:text-sidebar-foreground',
+        // Under forced colours, it takes the current page's highlight while it hides that page, closed.
         'forced-colors:not-data-open:group-has-[[aria-current=page]]/sidebar-item:bg-[Highlight] forced-colors:not-data-open:group-has-[[aria-current=page]]/sidebar-item:text-[HighlightText] forced-colors:not-data-open:group-has-[[aria-current=page]]/sidebar-item:forced-color-adjust-none forced-colors:not-data-open:group-has-[[aria-current=page]]/sidebar-item:[&_*:not([data-slot=avatar],[data-slot=avatar]_*)]:text-[HighlightText] forced-colors:not-data-open:group-has-[[aria-current=page]]/sidebar-item:**:data-[slot=badge]:bg-transparent',
         className,
       )}
@@ -1050,42 +819,18 @@ function SidebarMenuSectionTrigger({
 
 /**
  * A section's rows, under a line from its icon, their labels level with
- * its label. They fold away in the rail.
+ * its label.
  */
 function SidebarMenuSub({ className, children, ...props }: ComponentProps<'ul'>) {
-  const ref = useRef<HTMLUListElement>(null)
-
-  // Its height in px, which the rail can fold from: ui-sdk leaves an open
-  // panel at `auto`, which CSS can't move. Rows that come and go move it too.
-  useEffect(() => {
-    const list = ref.current
-    const panel = list?.parentElement
-    if (!list || !panel) return
-    let last = -1
-    const observer = new ResizeObserver(([entry]) => {
-      const height = entry.borderBoxSize[0].blockSize
-      if (Math.abs(height - last) < 0.5) return
-      last = height
-      panel.style.setProperty('--sidebar-menu-sub-height', `${height}px`)
-    })
-    observer.observe(list)
-    return () => observer.disconnect()
-  }, [])
-
   return (
     <CollapsiblePanelPrimitive
       // Kept while closed, so its section knows when it holds the current page.
       keepMounted
       data-sidebar-menu-sub=''
       // Clipped down the page only, so a focus ring inside keeps its sides.
-      className={cn(
-        collapseClassName,
-        'overflow-y-clip [--collapse-height:var(--sidebar-menu-sub-height,var(--collapsible-panel-height))]',
-        'group-data-[state=collapsed]/sidebar:invisible group-data-[state=collapsed]/sidebar:h-0 group-data-[state=collapsed]/sidebar:transition-[height,visibility] group-data-[state=collapsed]/sidebar:duration-(--motion-layout-duration) group-data-[state=collapsed]/sidebar:ease-(--motion-layout-easing) group-data-[state=collapsed]/sidebar:*:opacity-0 group-data-[state=collapsed]/sidebar:*:duration-(--motion-exit-duration) group-data-[state=collapsed]/sidebar:*:ease-(--motion-exit-easing) motion-reduce:group-data-[state=collapsed]/sidebar:transition-none',
-      )}
+      className={cn(collapseClassName, 'overflow-y-clip')}
     >
       <ul
-        ref={ref}
         className={cn(
           collapsibleNestedClassName,
           'before:start-[calc((var(--control-height)-1rem)/2+--spacing(2))]',
@@ -1200,47 +945,24 @@ function SidebarMenuSubButton({
       onClickCapture={closeOnNavigate}
       {...props}
     >
-      <span
-        className={cn(
-          rowContentClassName,
-          // A sub-row's content: the row's width, less its indent.
-          'w-full in-data-[slot=sidebar]:w-[calc(var(--sidebar-width,16rem)-1px-2*var(--control-padding)-(var(--control-height)-1rem)-1.5rem)]',
-        )}
-      >
-        {children}
-      </span>
+      <span className={cn(rowContentClassName, 'w-full')}>{children}</span>
     </ButtonPrimitive>
   )
   return <RowTooltip tooltip={tooltip} row={row} />
 }
 
-/** The icon rail's width: a row's height, a gutter either side and the sidebar's border. */
-// A menu's or a popover's trigger while it is open, never a section that has expanded.
-const OPEN_POPUP = '[aria-haspopup][aria-expanded=true]'
-
-const railVariable =
-  '[--sidebar-rail:var(--sidebar-width-icon,calc(var(--control-height)+2*var(--control-padding)+1px))]'
-
-type SidebarCollapsible = 'icon' | 'offcanvas'
-
 /**
  * `sidebar` draws its edge; `inset` leaves it out, for a page that sits
- * beside it as a card, and keeps a gutter for the card when it's out of sight.
+ * beside it as a card.
  */
 type SidebarVariant = 'sidebar' | 'inset'
 
-type Peek = 'off' | 'open' | 'closing'
-
 /**
- * The sidebar beside the page, which docks to `side`. Collapsed, `icon`
- * narrows it to its icons, its rows named by tooltips; `offcanvas` slides it
- * away, and resting the pointer on the screen's edge brings it back over the
- * page for a moment. Either way the page beside it moves on `layout`. On a
- * phone it is a Drawer from the same side.
+ * The sidebar fixed beside the page at `side`. On a phone (under 48rem wide)
+ * it is a Drawer from the same side.
  */
 function Sidebar({
   side = 'start',
-  collapsible = 'icon',
   variant = 'sidebar',
   'aria-label': label = 'Main',
   className,
@@ -1249,122 +971,34 @@ function Sidebar({
 }: ComponentProps<'nav'> & {
   /** The edge it docks to: `start` and `end` follow the text direction. */
   side?: SidebarSide
-  /** How it collapses: to its icons, or out of sight. */
-  collapsible?: SidebarCollapsible
   /** Whether it draws its edge, or leaves it out for a page set beside it as a card. */
   variant?: SidebarVariant
 }) {
-  const { open, id, sheet } = useSidebar()
-  const icon = collapsible === 'icon'
-  const gapRef = useRef<HTMLDivElement>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
-
-  // An icon rail takes its own width only once the edge has reached it, and
-  // the sidebar's whole width as soon as it opens, so nothing inside is laid
-  // out again while the edge moves: the panel is clipped to the edge instead.
-  const [rail, setRail] = useState(!open)
-  const [wasOpen, setWasOpen] = useState(open)
-  // Offcanvas, collapsed: whether it peeks over the page.
-  const [peek, setPeek] = useState<Peek>('off')
-  if (open !== wasOpen) {
-    setWasOpen(open)
-    if (open) {
-      setRail(false)
-      setPeek('off')
-    }
-  }
-  // Never a rail while open, whatever an earlier collapse left behind.
-  const railed = icon && !open && rail
-
-  useEffect(() => {
-    const gap = gapRef.current
-    if (open || !icon || !gap || rail) return
-    let current = true
-    void transitionsSettled(gap, { property: 'width' }).then(() => {
-      if (current) setRail(true)
-    })
-    return () => {
-      current = false
-    }
-  }, [open, icon, rail])
-
-  const peeking = usePeek({
-    enabled: !icon && !open,
-    peek,
-    setPeek,
-    panelRef,
-    id,
-  })
-  // Slid away, or sliding: it still catches the pointer, which turns it back.
-  const away = !icon && !open && peek !== 'open'
-  const hidden = !icon && !open && peek === 'off'
+  const { id, sheet } = useSidebar()
 
   return (
     <>
-      {/* The page's room for it, which moves on `layout` as it collapses. */}
       <div
-        ref={gapRef}
         aria-hidden
         data-slot='sidebar-gap'
-        data-state={open ? 'expanded' : 'collapsed'}
         data-side={side}
-        data-collapsible={collapsible}
         data-variant={variant}
         className={cn(
           dockGapClassName,
-          '[--dock-width:var(--sidebar-width,16rem)] data-[collapsible=icon]:data-[state=collapsed]:w-(--sidebar-rail)',
-          // Inset, out of sight: the page, a card, keeps the sidebar's gutter from the edge.
-          'data-[variant=inset]:data-[collapsible=offcanvas]:data-[state=collapsed]:w-(--control-padding)',
-          // An icon rail's edge is the gap's; an offcanvas panel draws its own.
-          'data-[collapsible=icon]:bg-sidebar data-[variant=sidebar]:data-[collapsible=icon]:data-[side=end]:border-s border-line data-[variant=sidebar]:data-[collapsible=icon]:data-[side=start]:border-e forced-colors:border-[CanvasText]',
-          railVariable,
+          'bg-sidebar [--dock-width:var(--sidebar-width,16rem)] data-[variant=sidebar]:data-[side=end]:border-s border-line data-[variant=sidebar]:data-[side=start]:border-e forced-colors:border-[CanvasText]',
         )}
       />
-      {!icon && !open ? (
-        <div
-          aria-hidden
-          data-slot='sidebar-edge'
-          data-side={side}
-          className='absolute inset-y-0 z-20 hidden w-2 data-[side=end]:end-(--sidebar-edge-inset,0px) data-[side=start]:start-0 @3xl/dock:block'
-          style={{
-            ['--sidebar-edge-inset' as string]: `${peeking.scrollbar}px`,
-          }}
-          {...peeking.edge}
-        />
-      ) : null}
       <div
-        ref={panelRef}
         data-slot='sidebar'
-        data-state={open ? 'expanded' : 'collapsed'}
         data-side={side}
-        data-collapsible={collapsible}
         data-variant={variant}
-        data-rail={railed ? '' : undefined}
-        data-peek={peek === 'off' ? undefined : peek}
-        data-hidden={away ? '' : undefined}
-        inert={hidden}
         className={cn(
           dockPanelClassName,
-          'bg-sidebar [--dock-width:var(--sidebar-width,16rem)]',
-          railVariable,
-          // Icon: as wide as its gap, inside the gap's border, clipped to the moving edge, on the side `--dir` says.
-          'data-[collapsible=icon]:w-[calc(var(--sidebar-width,16rem)-1px)] data-[collapsible=icon]:data-rail:w-[calc(var(--sidebar-rail)-1px)]',
-          'data-[collapsible=icon]:[clip-path:inset(0)] data-[collapsible=icon]:transition-[clip-path] data-[collapsible=icon]:duration-(--motion-layout-duration) data-[collapsible=icon]:ease-(--motion-layout-easing) data-[collapsible=icon]:data-rail:transition-none motion-reduce:data-[collapsible=icon]:transition-none',
-          'data-[collapsible=icon]:data-[state=collapsed]:data-[side=start]:[clip-path:inset(0_calc((100%-var(--sidebar-rail)+1px)*(1+var(--dir))/2)_0_calc((100%-var(--sidebar-rail)+1px)*(1-var(--dir))/2))] data-[collapsible=icon]:data-[state=collapsed]:data-[side=end]:[clip-path:inset(0_calc((100%-var(--sidebar-rail)+1px)*(1-var(--dir))/2)_0_calc((100%-var(--sidebar-rail)+1px)*(1+var(--dir))/2))]',
-          // Offcanvas: it draws its own edge, and moves with the page on `layout`; it peeks in on `enter` and away on `exit`. Inset, it draws one only while it peeks over the page.
-          'data-[variant=sidebar]:data-[collapsible=offcanvas]:data-[side=end]:border-s border-line data-[variant=sidebar]:data-[collapsible=offcanvas]:data-[side=start]:border-e data-peek:data-[side=end]:border-s data-peek:data-[side=start]:border-e',
-          'data-[collapsible=offcanvas]:transition-[box-shadow,translate] data-[collapsible=offcanvas]:data-hidden:transition-[box-shadow,translate,visibility] data-[collapsible=offcanvas]:duration-(--motion-layout-duration) data-[collapsible=offcanvas]:ease-[var(--motion-layout-fade-easing),var(--motion-layout-easing)] data-[peek=closing]:duration-(--motion-exit-duration) data-[peek=closing]:ease-[var(--motion-exit-fade-easing),var(--motion-exit-easing)] data-[peek=open]:duration-(--motion-enter-duration) data-[peek=open]:ease-[var(--motion-enter-fade-easing),var(--motion-enter-easing)] data-peek:shadow-xl motion-reduce:data-[collapsible=offcanvas]:transition-[box-shadow] motion-reduce:data-[collapsible=offcanvas]:data-hidden:transition-[box-shadow]',
+          'bg-sidebar w-[calc(var(--sidebar-width,16rem)-1px)] [--dock-width:var(--sidebar-width,16rem)]',
           className,
         )}
-        {...peeking.panel}
       >
-        <SidebarSurface
-          id={sheet ? undefined : id}
-          collapsed={icon && !open}
-          rail={railed}
-          aria-label={label}
-          {...props}
-        >
+        <SidebarSurface id={sheet ? undefined : id} aria-label={label} {...props}>
           {children}
         </SidebarSurface>
       </div>
@@ -1376,141 +1010,7 @@ function Sidebar({
 }
 
 /**
- * An offcanvas sidebar's peek: resting the pointer on the screen's edge for
- * 200ms brings it over the page, and it slides away once the pointer leaves
- * it, unless a menu inside is open or the keyboard is working in it. A pointer
- * back before it has gone turns it round at once. Escape sends it away.
- */
-function usePeek({
-  enabled,
-  peek,
-  setPeek,
-  panelRef,
-  id,
-}: {
-  enabled: boolean
-  peek: Peek
-  setPeek: (update: Peek | ((now: Peek) => Peek)) => void
-  panelRef: RefObject<HTMLDivElement | null>
-  id: string
-}) {
-  const openTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  // The pointer is over the panel: it stays.
-  const inside = useRef(false)
-  const [scrollbar, setScrollbar] = useState(0)
-
-  const clearTimers = () => {
-    clearTimeout(openTimer.current)
-    clearTimeout(closeTimer.current)
-  }
-  const trigger = () => dockTrigger(id)
-
-  const close = () => {
-    clearTimers()
-    const panel = panelRef.current
-    if (!panel) return
-    if (panel.querySelector(OPEN_POPUP) || panel.querySelector(':focus-visible')) return
-    // A row pressed inside it holds focus, which would fall to the page once it hides.
-    if (panel.contains(document.activeElement)) trigger()?.focus({ preventScroll: true })
-    setPeek((now) => (now === 'open' ? 'closing' : now))
-  }
-  const scheduleClose = () => {
-    clearTimeout(closeTimer.current)
-    closeTimer.current = setTimeout(close, GLIDE_GROUP_CLOSE_DELAY)
-  }
-
-  // Once it has slid away, it is gone.
-  useEffect(() => {
-    const panel = panelRef.current
-    if (peek !== 'closing' || !panel) return
-    let current = true
-    void transitionsSettled(panel, { property: 'translate' }).then(() => {
-      if (current) setPeek((now) => (now === 'closing' ? 'off' : now))
-    })
-    return () => {
-      current = false
-    }
-  }, [peek, panelRef, setPeek])
-
-  // While it peeks: Escape sends it away, and a menu inside that closes with the pointer elsewhere lets it go.
-  useEffect(() => {
-    const panel = panelRef.current
-    if (peek !== 'open' || !panel) return
-    const menus = new MutationObserver(() => {
-      if (!inside.current && !panel.querySelector(OPEN_POPUP)) scheduleClose()
-    })
-    menus.observe(panel, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['aria-expanded'],
-    })
-    // A popup open above it takes Escape first.
-    const unregister = shortcuts.register(
-      'escape',
-      () => {
-        const focused = panel.contains(document.activeElement)
-        setPeek('closing')
-        if (focused) trigger()?.focus()
-      },
-      { layer: panel, allowInInput: true },
-    )
-    return () => {
-      unregister()
-      menus.disconnect()
-    }
-  })
-
-  useEffect(() => clearTimers, [])
-
-  // On the end edge, the strip sits inside the page's scrollbar, which stays in reach.
-  useLayoutEffect(() => {
-    const inset = panelRef.current?.parentElement?.querySelector<HTMLElement>(
-      ':scope > [data-slot=sidebar-inset]',
-    )
-    if (!enabled || !inset) return
-    const measure = () => setScrollbar(inset.offsetWidth - inset.clientWidth)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(inset)
-    return () => observer.disconnect()
-  }, [enabled, panelRef])
-
-  return {
-    scrollbar,
-    edge: {
-      onPointerEnter: (event: ReactPointerEvent<HTMLElement>) => {
-        if (!enabled || event.pointerType === 'touch') return
-        clearTimeout(closeTimer.current)
-        if (peek === 'open') return
-        clearTimeout(openTimer.current)
-        if (peek === 'closing') setPeek('open')
-        else openTimer.current = setTimeout(() => setPeek('open'), HOVER_DELAY)
-      },
-      onPointerLeave: () => {
-        clearTimeout(openTimer.current)
-        if (peek === 'open' && !inside.current) scheduleClose()
-      },
-    },
-    panel: {
-      onPointerEnter: (event: ReactPointerEvent<HTMLElement>) => {
-        if (!enabled || event.pointerType === 'touch') return
-        inside.current = true
-        clearTimeout(closeTimer.current)
-        if (peek === 'closing') setPeek('open')
-      },
-      onPointerLeave: (event: ReactPointerEvent<HTMLElement>) => {
-        if (event.pointerType === 'touch') return
-        inside.current = false
-        if (enabled && peek === 'open') scheduleClose()
-      },
-    },
-  }
-}
-
-/**
- * Opens and closes the sidebar, or the Drawer on a phone. Its tooltip shows
- * the shortcut, so with none it has no tooltip.
+ * Opens and closes the mobile sidebar Drawer (hidden on desktop >= 48rem).
  */
 function SidebarTrigger({
   className,
@@ -1519,49 +1019,30 @@ function SidebarTrigger({
   ...props
 }: ComponentProps<typeof Button>) {
   const dock = useSidebar()
-  const { open, sheet } = dock
   const trigger = useDockTrigger(dock, { onClick, ref })
-  const label = sheet ? 'Open sidebar' : open ? 'Collapse sidebar' : 'Expand sidebar'
   return (
-    <Tooltip disabled={!dock.shortcut}>
-      <TooltipTrigger
-        render={
-          <Button
-            data-sidebar-trigger=''
-            variant='faint'
-            size='icon-sm'
-            aria-label={label}
-            {...trigger}
-            className={cn(
-              // The page may load as wide as a phone's, which the provider learns only once it is measured: its expanded look lands at once, never fading on load.
-              'not-data-mounted:transition-none',
-              // A docked sidebar stays expanded: that is where it is, not a press, so the button keeps its rest look and tints only under the pointer.
-              'aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-hover aria-expanded:hover:text-foreground',
-              className,
-            )}
-            {...props}
-          />
-        }
-      >
-        <IconPlaceholder
-          lucide='PanelLeftIcon'
-          tabler='IconLayoutSidebar'
-          hugeicons='SidebarLeftIcon'
-          phosphor='SidebarIcon'
-          remixicon='RiSideBarLine'
-          aria-hidden
-          className='[scale:var(--dir)_1]'
-        />
-      </TooltipTrigger>
-      <TooltipContent>
-        {label}
-        {dock.shortcut ? (
-          <TooltipShortcut>
-            <KbdGroup keys={dock.shortcut} />
-          </TooltipShortcut>
-        ) : null}
-      </TooltipContent>
-    </Tooltip>
+    <Button
+      data-sidebar-trigger=''
+      variant='faint'
+      size='icon-sm'
+      aria-label='Open sidebar'
+      {...trigger}
+      className={cn(
+        'not-data-mounted:transition-none @3xl/dock:hidden',
+        className,
+      )}
+      {...props}
+    >
+      <IconPlaceholder
+        lucide='PanelLeftIcon'
+        tabler='IconLayoutSidebar'
+        hugeicons='SidebarLeftIcon'
+        phosphor='SidebarIcon'
+        remixicon='RiSideBarLine'
+        aria-hidden
+        className='[scale:var(--dir)_1]'
+      />
+    </Button>
   )
 }
 
@@ -1593,7 +1074,6 @@ export {
   SidebarWidget,
   useCloseSheet,
   useSidebar,
-  type SidebarCollapsible,
   type SidebarSide,
   type SidebarVariant,
 }

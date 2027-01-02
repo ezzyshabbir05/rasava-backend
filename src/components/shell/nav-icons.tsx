@@ -8,6 +8,7 @@ import {
   Award01Icon,
   ChefHatIcon,
   ClipboardIcon,
+  Clock01Icon,
   ComputerIcon,
   Delete02Icon,
   DeliveryTruck01Icon,
@@ -54,6 +55,7 @@ const MAP = {
   scale: WeightScale01Icon,
   trash: Delete02Icon,
   clipboard: ClipboardIcon,
+  clock: Clock01Icon,
   factory: FactoryIcon,
   store: Store01Icon,
 } as const;

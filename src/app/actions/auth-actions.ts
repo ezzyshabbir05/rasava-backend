@@ -191,8 +191,9 @@ export async function setOwnPosPinAction(
     });
   });
 
-  revalidatePath('/settings');
-  revalidatePath('/staff');
+  revalidatePath('/account');
+  revalidatePath('/members');
+  revalidatePath('/roles');
   return { ok: true, message: 'POS PIN updated and synced to terminals.' };
 }
 
@@ -249,7 +250,7 @@ export async function changePasswordAction(
     });
   });
 
-  revalidatePath('/settings');
+  revalidatePath('/account');
   return { ok: true, message: 'Web password updated and other sessions signed out.' };
 }
 
@@ -262,6 +263,6 @@ export async function revokeSessionAction(sessionId: string): Promise<ActionResu
   if (deleted.length === 0) {
     return { ok: false, error: 'Session not found.' };
   }
-  revalidatePath('/settings');
+  revalidatePath('/account');
   return { ok: true, message: 'Session signed out.' };
 }

@@ -189,8 +189,8 @@ export async function createStockTransferAction(
       return num;
     });
 
-    revalidatePath('/inventory/transfers');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/transfers');
+    revalidatePath('/raw-materials');
     return { ok: true, message: `Transfer ${transferNumber} recorded.`, data: { transferNumber } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Transfer failed.' };
@@ -378,8 +378,8 @@ export async function receiveInterOutletTransferAction(input: {
       await bumpCursorAndNotify(tx, ctx.tenantId, trf.toOutletId, 'inventory_version', 'INVENTORY_UPDATED');
     });
 
-    revalidatePath('/inventory/transfers');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/transfers');
+    revalidatePath('/raw-materials');
     return { ok: true, message: 'Transfer received into destination stock.' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to receive transfer.' };
@@ -526,8 +526,8 @@ export async function createRawMaterialSaleAction(
       return num;
     });
 
-    revalidatePath('/inventory/sales');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/raw-sales');
+    revalidatePath('/raw-materials');
     return { ok: true, message: `Raw material invoice ${invoiceNumber} posted.`, data: { invoiceNumber } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Raw material sale failed.' };
@@ -668,8 +668,8 @@ export async function createRawMaterialSaleReturnAction(
       return num;
     });
 
-    revalidatePath('/inventory/sales');
-    revalidatePath('/inventory/raw-materials');
+    revalidatePath('/raw-sales');
+    revalidatePath('/raw-materials');
     return { ok: true, message: `Sales return ${returnNumber} posted.`, data: { returnNumber } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Sales return failed.' };

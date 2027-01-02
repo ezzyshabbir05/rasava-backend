@@ -34,7 +34,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   );
 
   const isVisibleByCapability = (sectionId: string, childId: string): boolean => {
-    if (childId === 'setup-floorplan') return visibility.floorplan;
+    if (childId === 'setup-tables' || childId === 'setup-sections') return visibility.floorplan;
     if (childId === 'ops-kots') return visibility.kots;
     if (sectionId === 'inventory') return visibility.inventory;
     if (sectionId === 'procurement') return visibility.procurement;

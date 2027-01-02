@@ -155,9 +155,9 @@ export async function applyArchetypePresetAction(
   });
 
   revalidatePath('/', 'layout');
-  revalidatePath('/settings/outlet');
+  revalidatePath('/outlet');
   revalidatePath('/billing');
-  revalidatePath('/menu/channels');
+  revalidatePath('/channels');
   return { ok: true, message: `Applied "${preset.label}" profile & synced to POS.` };
 }
 
@@ -209,7 +209,7 @@ export async function updateOperationalConfigAction(
   });
 
   revalidatePath('/', 'layout');
-  revalidatePath('/settings/outlet');
+  revalidatePath('/outlet');
   return { ok: true, message: 'Outlet workflow settings saved & synced to POS.' };
 }
 
@@ -298,8 +298,8 @@ export async function updateOutletChannelAction(
   });
 
   if (res.ok) {
-    revalidatePath('/settings/outlet');
-    revalidatePath('/menu/channels');
+    revalidatePath('/outlet');
+    revalidatePath('/channels');
   }
   return res;
 }
@@ -401,7 +401,7 @@ export async function upsertTerminalProfileAction(
       await bumpCursorAndNotify(tx, ctx.tenantId, d.outletId, 'settings_version', 'SETTINGS_UPDATED');
       return { ok: true, message: `Saved terminal profile "${d.name}".` };
     });
-    if (res.ok) revalidatePath('/settings/outlet');
+    if (res.ok) revalidatePath('/outlet');
     return res;
   } catch (err) {
     const pgCode = (err as { code?: string; cause?: { code?: string } })?.code ??

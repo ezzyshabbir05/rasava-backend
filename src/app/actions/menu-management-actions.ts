@@ -27,13 +27,13 @@ import {
 import type { ActionResult } from './auth-actions';
 
 function revalidateMenu() {
-  revalidatePath('/menu');
-  revalidatePath('/menu/dishes');
-  revalidatePath('/menu/categories');
-  revalidatePath('/menu/addons');
-  revalidatePath('/menu/availability');
-  revalidatePath('/menu/notes');
-  revalidatePath('/menu/channels');
+  revalidatePath('/dishes');
+  revalidatePath('/categories');
+  revalidatePath('/addons');
+  revalidatePath('/availability');
+  revalidatePath('/schedules');
+  revalidatePath('/notes');
+  revalidatePath('/channels');
 }
 
 function parseAutoTurnOnAt(raw: string | null | undefined): Date | null {

@@ -78,14 +78,6 @@ const GROUP_ORDER: NavSection['group'][] = [
   'Administration',
 ];
 
-const HUB_HREFS: Record<string, string> = {
-  operations: '/operations',
-  menu: '/menu',
-  inventory: '/inventory',
-  reports: '/reports',
-  crm: '/crm',
-};
-
 export function AppShell({
   tenantName,
   planLabel,
@@ -147,14 +139,14 @@ export function AppShell({
       {
         id: 'sv-unpaid',
         label: 'Unpaid invoices',
-        href: '/operations/invoices',
+        href: '/invoices',
         count: shellCounts.unpaidInvoices,
         iconKey: 'file',
       },
       {
         id: 'sv-orders',
         label: 'Open orders',
-        href: '/operations/orders',
+        href: '/orders',
         count: shellCounts.openOrders,
         iconKey: 'receipt',
       },
@@ -163,7 +155,7 @@ export function AppShell({
       list.push({
         id: 'sv-kots',
         label: 'Active KOTs',
-        href: '/operations/kots',
+        href: '/kots',
         count: shellCounts.activeKots,
         iconKey: 'chef',
       });
@@ -172,7 +164,7 @@ export function AppShell({
       list.push({
         id: 'sv-low-stock',
         label: 'Low stock',
-        href: '/inventory/low-stock',
+        href: '/low-stock',
         count: shellCounts.lowStock,
         iconKey: 'alert',
       });
@@ -203,7 +195,7 @@ export function AppShell({
   return (
     <SidebarProvider>
       <div className="flex min-h-dvh w-full bg-sidebar text-sidebar-foreground">
-        <Sidebar variant="inset" collapsible="icon" aria-label="Primary navigation">
+        <Sidebar variant="inset" aria-label="Primary navigation">
           {/* Top Outlet / Plan Switcher */}
           <SidebarHeader>
             {canSwitchOutlets ? (
@@ -219,7 +211,7 @@ export function AppShell({
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     {outletMonogram}
-                    <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]/sidebar:hidden">
+                    <span className="grid min-w-0 flex-1 text-left leading-tight">
                       <span className="truncate text-xs font-semibold">
                         {activeOutlet.tradeName}
                       </span>
@@ -230,7 +222,7 @@ export function AppShell({
                   </span>
                   <HugeiconsIcon
                     icon={ArrowUpDownIcon}
-                    className="size-3.5 shrink-0 text-muted-foreground group-data-[collapsible=icon]/sidebar:hidden"
+                    className="size-3.5 shrink-0 text-muted-foreground"
                   />
                 </UserMenuTrigger>
                 <UserMenuContent align="start" className="w-60">
@@ -263,7 +255,7 @@ export function AppShell({
                 className="w-full"
               >
                 {outletMonogram}
-                <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]/sidebar:hidden">
+                <span className="grid min-w-0 flex-1 text-left leading-tight">
                   <span className="truncate text-xs font-semibold">
                     {activeOutlet.tradeName}
                   </span>
@@ -299,12 +291,9 @@ export function AppShell({
                 <SidebarGroupLabel>{group}</SidebarGroupLabel>
                 <SidebarMenu>
                   {items.map((sec) => {
-                    const hubHref = HUB_HREFS[sec.id];
-                    const sectionActive =
-                      (hubHref && pathname === hubHref) ||
-                      sec.children.some(
-                        (c) => pathname === c.href || pathname.startsWith(`${c.href}/`),
-                      );
+                    const sectionActive = sec.children.some(
+                      (c) => pathname === c.href || pathname.startsWith(`${c.href}/`),
+                    );
                     const isOpen = Boolean(openSections[sec.id]);
 
                     return (
@@ -327,22 +316,10 @@ export function AppShell({
                           <span>{sec.label}</span>
                         </SidebarMenuSectionTrigger>
                         <SidebarMenuSub>
-                          {hubHref && (
-                            <SidebarMenuSubItem>
-                              <SidebarMenuSubButton
-                                isActive={pathname === hubHref}
-                                render={<Link href={hubHref} />}
-                              >
-                                <span>Overview</span>
-                              </SidebarMenuSubButton>
-                            </SidebarMenuSubItem>
-                          )}
                           {sec.children.map((child) => {
                             const active =
-                              child.href === '/reports'
-                                ? pathname === '/reports'
-                                : pathname === child.href ||
-                                  pathname.startsWith(`${child.href}/`);
+                              pathname === child.href ||
+                              pathname.startsWith(`${child.href}/`);
                             return (
                               <SidebarMenuSubItem key={child.id}>
                                 <SidebarMenuSubButton
@@ -403,7 +380,7 @@ export function AppShell({
                       {initials}
                     </AvatarFallback>
                   </Avatar>
-                  <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]/sidebar:hidden">
+                  <span className="grid min-w-0 flex-1 text-left leading-tight">
                     <span className="truncate text-xs font-semibold">{userName}</span>
                     <span className="truncate text-[11px] text-muted-foreground">
                       @{userHandle}
@@ -412,7 +389,7 @@ export function AppShell({
                 </span>
                 <HugeiconsIcon
                   icon={ArrowUpDownIcon}
-                  className="size-3.5 shrink-0 text-muted-foreground group-data-[collapsible=icon]/sidebar:hidden"
+                  className="size-3.5 shrink-0 text-muted-foreground"
                 />
               </UserMenuTrigger>
               <UserMenuContent align="start" side="top" className="w-60">
@@ -429,7 +406,7 @@ export function AppShell({
                 />
                 <UserMenuSeparator />
                 <UserMenuGroup>
-                  <UserMenuItem render={<Link href="/settings" />}>
+                  <UserMenuItem render={<Link href="/account" />}>
                     <UserMenuItemIcon>
                       <HugeiconsIcon icon={Settings01Icon} className="size-4" />
                     </UserMenuItemIcon>
@@ -489,19 +466,12 @@ export function AppShell({
         <SidebarInset className="flex min-w-0 flex-1 flex-col bg-background md:m-2 md:ml-0 md:rounded-xl md:border md:border-border/80 md:shadow-xs">
           <header className="sticky top-0 z-20 flex h-13 shrink-0 items-center justify-between gap-4 border-b border-border/70 bg-background/95 px-4 backdrop-blur md:rounded-t-xl sm:px-5">
             <div className="flex min-w-0 items-center gap-2.5">
-              <SidebarTrigger />
-              <Separator orientation="vertical" className="data-[orientation=vertical]:h-4" />
+              <div className="flex items-center gap-2.5 @3xl/dock:hidden">
+                <SidebarTrigger />
+                <Separator orientation="vertical" className="data-[orientation=vertical]:h-4" />
+              </div>
               <h1 className="truncate text-sm font-semibold tracking-tight">
-                {activeLeaf?.label ??
-                  (pathname === '/operations'
-                    ? 'Operations'
-                    : pathname === '/menu'
-                      ? 'Menu Management'
-                      : pathname === '/inventory'
-                        ? 'Inventory'
-                        : pathname === '/crm'
-                          ? 'Guests & Khata'
-                          : 'Dashboard')}
+                {activeLeaf?.label ?? 'Dashboard'}
               </h1>
             </div>
 
